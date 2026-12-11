@@ -94,7 +94,7 @@ final class LiveTranslationSettingsChecks {
         await("translation settings open directly", () -> !textViews(page(), "添加模型配置", true).isEmpty());
         ui(() -> {
             equal(1, ((ArrayDeque<?>) field("pages").get(activity)).size(),
-                    "translation settings are the root page without a patcher category screen");
+                    "translation settings are the root page");
             onlyText(page(), TITLE);
             onlyText(page(), "自动翻译收到的评论");
             onlyText(page(), "发送评论翻译按钮");

@@ -16,7 +16,7 @@ TikTok LIVE 翻译是独立模块，包名为 `com.huayu.tiktoklivetranslate`，
 
 本模块使用专属配置文件与 Android Keystore 密钥标识。首次使用需要在本模块中添加模型配置与 API Key。
 
-核心代码提供 `exportPublic()`／`importPublic()` 开发接口，用于读写公共配置 JSON；当前设置界面没有导入或导出按钮。公共 JSON 包含模型名称、协议、地址、目标语言、翻译开关、并发数、提示词、超时、译文颜色、思考参数和 User-Agent，**不包含 API Key 字段**。这些公共字段仍会保留用户填写的内容，提示词、地址、User-Agent 或自定义 JSON 等字段也可能包含用户自行填入的秘密。从其他模块或设备经开发接口迁移公共配置，不会迁移密钥，仍需在本模块中重新填写 API Key。
+核心代码提供 `exportPublic()`／`importPublic()` 开发接口，用于读写公共配置 JSON；当前设置界面没有导入或导出按钮。公共 JSON 包含模型名称、协议、地址、目标语言、翻译开关、并发数、提示词、超时、译文颜色、思考参数和 User-Agent，**不包含 API Key 字段**。这些公共字段仍会保留用户填写的内容，提示词、地址、User-Agent 或自定义 JSON 等字段也可能包含用户自行填入的秘密。从其他设备经开发接口迁移公共配置，不会迁移密钥，仍需在本模块中重新填写 API Key。
 
 正式使用的配置保存在 TikTok 的私有存储中，密钥由 Android Keystore 加密。Debug 独立设置入口属于本模块自己的应用进程，其配置与 TikTok 内的正式配置分开。
 

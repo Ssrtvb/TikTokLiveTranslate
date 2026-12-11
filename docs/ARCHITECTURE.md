@@ -100,7 +100,7 @@ API Key 使用 Android Keystore 的 **`tiktoklivetranslate.liveTranslation.v1`**
 
 `RuntimeLog` 将模块诊断写入框架日志及宿主缓存中的 `tlt-runtime.log`，每次启动轮换上一份为 `tlt-runtime-prev.log`，当前日志上限 256 KiB。`FeatureStatus` 记录安装步骤状态。日志不构成评论或密钥备份。
 
-测试源码分为 JVM 逻辑／HTTP mock，以及使用真实 Android View、Editable、窗口和本地 HTTP mock 的 instrumentation。真实 TikTok 和外部 API 验证单独记录，原工程的测试或真实 TikTok 记录不自动成为本项目的通过证据。当前版本的通过数量、构建、签名、交付产物及直播交互范围见 [验收记录](VERIFICATION.md)。失败重试未纳入本轮真实 API 验证。
+测试源码分为 JVM 逻辑／HTTP mock，以及使用真实 Android View、Editable、窗口和本地 HTTP mock 的 instrumentation。真实 TikTok 和外部 API 验证单独记录，仅统计本项目实际执行的验证，不将不同测试范围的结果混用。当前版本的通过数量、构建、签名、交付产物及直播交互范围见 [验收记录](VERIFICATION.md)。失败重试未纳入本轮真实 API 验证。
 
 可复用的 `scripts/verify-android.py` 安装已构建的 Debug 与 androidTest APK、运行 instrumentation 场景，并收集日志、结果 JSON 和截图，使用方法见 [README](../README.md#从源码构建)。脚本支持 `--skip-retry` 排除重试场景；JVM 通过 `-PskipRetryTests=true` 排除相应测试。Debug 与正式版包名相同、证书不同，脚本不能直接覆盖已安装的正式版，应使用测试设备或先卸载本模块。脚本本身不卸载包、不修改 TikTok 配置或框架模块开关；卸载本模块不会清除 TikTok 数据，独立 Debug 沙箱则随卸载移除。测试的设置与密钥属于该 Debug 沙箱。
 
