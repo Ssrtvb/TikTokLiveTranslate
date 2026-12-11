@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TikTok LIVE 翻译</string>
+    <string name="module_description">独立的 TikTok 直播评论与回复翻译模块，在 TikTok 内打开设置。</string>
+</resources>

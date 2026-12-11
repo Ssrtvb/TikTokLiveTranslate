@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TikTok LIVE Translate</string>
+    <string name="module_description">Independent LIVE comment and reply translation for TikTok. Open settings inside TikTok.</string>
+</resources>

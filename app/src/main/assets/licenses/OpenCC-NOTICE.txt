@@ -1,0 +1,51 @@
+OpenCC (Open Chinese Convert), version 1.1.9
+https://github.com/BYVoid/OpenCC/tree/ver.1.1.9
+OpenCC by BYVoid (Carbo Kuo) and contributors.
+Licensed under the Apache License, Version 2.0; see OpenCC-LICENSE.txt.
+The upstream version has no root NOTICE file.
+
+This application includes modified character data derived from OpenCC's STCharacters.txt,
+TSCharacters.txt, TWVariants.txt and HKVariants.txt. No OpenCC executable, converter or runtime
+is included. The derived sets only detect unambiguous Chinese script evidence locally; they
+never convert the user's text. All source candidates shared between scripts remain neutral.
+TW/HK regional forms remove simplified evidence. Cantonese 晒 and 吓 are also neutral.
+
+Pinned source root:
+https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/
+SHA-256 of the unmodified source files:
+STCharacters.txt  ed1d268e0ad028511dcf5b0089faed0a980ad332449ec11d481ceefde6879f41
+TSCharacters.txt  6b5a0a799bea2bb22c001f635eaa3fc2904310f0c08addbff275477a80ecf09a
+TWVariants.txt  30e6f8395edbfdd74e293fd8b9c62105d787c849fbb208d2a7832eac696734d7
+HKVariants.txt  c3c93c35885902ba2b12a3235a7761b00fb2b027f36aa8314db2f6b6ad51d374
+
+Reproduce the sets in OpenCcChineseScriptData.java with Python 3:
+
+from hashlib import sha256
+from urllib.request import urlopen
+base = "https://raw.githubusercontent.com/BYVoid/OpenCC/ver.1.1.9/data/dictionary/"
+# Verify each downloaded byte sequence against the SHA-256 values above before decoding.
+def load(name):
+    data = urlopen(base + name + ".txt").read()
+    mapping = {}
+    for line in data.decode("utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, value = line.split("\t")
+        candidates = set(value.split())
+        assert len(key) == 1 and all(len(word) == 1 for word in candidates)
+        mapping[key] = candidates
+    return mapping
+outputs = lambda mapping: set().union(*mapping.values())
+st, ts = load("STCharacters"), load("TSCharacters")
+regional = set()
+for name in ("TWVariants", "HKVariants"):
+    mapping = load(name)
+    regional |= set(mapping) | outputs(mapping)
+simplified = set(st) - outputs(st) - set(ts) - regional - set("晒吓")
+traditional = set(ts) - outputs(ts) - set(st)
+assert len(simplified) == 3771 and len(traditional) == 4093
+assert not simplified & traditional
+# Sort by Unicode code point; concatenate chunks of 64 code points as Java string literals.
+# Iterate/query as code points, not UTF-16 chars; both sets contain supplementary Han.
+print("".join(sorted(simplified)))
+print("".join(sorted(traditional)))
