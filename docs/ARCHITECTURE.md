@@ -1,6 +1,6 @@
 # 架构与数据边界
 
-本项目是包名 `com.huayu.tiktoklivetranslate`、版本 1.0.0 的独立 Android Gradle 工程。根目录的 `./gradlew` 构建 `:app`，不引用原 `TiktokPatchXposed` 工程，也不需要其 APK、设置或运行时组件。独立性检查、当前构建与交付产物见 [验收记录](VERIFICATION.md)。翻译及必要基础代码由原项目抽取，来源与许可见 [README](../README.md#来源与许可)。
+本项目是包名 `com.huayu.tiktoklivetranslate`、版本 1.0.0 的独立 Android Gradle 工程。根目录的 `./gradlew` 构建 `:app`。独立性检查、当前构建与交付产物见 [验收记录](VERIFICATION.md)，许可说明见 [README](../README.md#来源与许可)。
 
 ## 运行入口
 
@@ -21,7 +21,7 @@
 
 `SettingsEntry` 在「设置与隐私」页面内顶部插入「直播翻译／LIVE translation」。用户路径为个人页右上菜单 → 设置与隐私 → 直播翻译，点击后直接打开翻译根设置页；最终入口与原生间距验收见 [验收记录](VERIFICATION.md)。`OpenInTikTok` 是安装 APK 的启动器及框架设置按钮桥接，它只负责启动可用的目标 TikTok 并附带本模块的打开标记。
 
-`SettingsEntry.installHost()` 通过本模块专属 Intent extra 将 TikTok 的设置 Activity 实例替换为 `ModSettingsActivity`。设置页运行在 TikTok 进程中，使用宿主资源与上下文；其根页面直接加载 `LiveTranslationSettingsPage`，无需经过原项目的功能分类。
+`SettingsEntry.installHost()` 通过本模块专属 Intent extra 将 TikTok 的设置 Activity 实例替换为 `ModSettingsActivity`。设置页运行在 TikTok 进程中，使用宿主资源与上下文；其根页面直接加载 `LiveTranslationSettingsPage`。
 
 `ModSettingsActivity` 保留页面栈、底部面板、窗口 insets、键盘避让、浅／深色和返回行为。`LiveTranslationSettingsPage` 管理接收／发送开关、目标语言、排除语言、并发数、提示词、翻译超时、译文颜色及模型配置。模型编辑采用暂存草稿，保存前修改不会覆盖已保存配置。
 
@@ -88,7 +88,7 @@ Composer 通过原生回复 `CharacterStyle` span 确定完整回复人范围，
 
 `AiTranslationSettings` 通过传入的 application context 访问独立 SharedPreferences **`tlt_live_translation`**。生产路径使用 TikTok 沙箱，Debug 独立入口使用模块应用沙箱。两者各自拥有数据；独立包名不代表生产 hook 在另一个 UID 中执行。
 
-API Key 使用 Android Keystore 的 **`tiktoklivetranslate.liveTranslation.v1`** alias 和 AES-GCM 加密后保存。本模块不打开旧项目的设置文件、不查询旧 alias，也不自动导入旧凭据。独立命名避免混用原模块配置，不改变 Android 对宿主进程和沙箱的信任边界。
+API Key 使用 Android Keystore 的 **`tiktoklivetranslate.liveTranslation.v1`** alias 和 AES-GCM 加密后保存。配置文件与密钥标识采用本模块专属命名；生产配置仍遵循 Android 对宿主进程和沙箱的信任边界。
 
 公共配置仅通过核心 `exportPublic()`／`importPublic()` API 提供，当前设置界面没有导入导出按钮。JSON 包含模型公开字段、当前选择、开关、目标／排除语言、并发数、`prompt_template`、`timeout_seconds` 和 `translation_color`，导出不含 API Key；自定义思考 JSON 也会导出，调用方不能把它当作秘密存储。
 

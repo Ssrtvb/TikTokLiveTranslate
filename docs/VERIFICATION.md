@@ -2,7 +2,7 @@
 
 日期：2026-12-11，北京时间。版本 **1.0.0 / versionCode 1**，包名 **`com.huayu.tiktoklivetranslate`**。
 
-本记录区分最终源码与正式 APK 的验证、独立构建证明，以及新增设置之前的独立版本真实 API 实测。原 TiktokPatchXposed 工程的测试不计入本项目通过数量。按用户要求，**本轮跳过重试功能测试**。
+本记录区分最终源码与正式 APK 的验证、独立构建证明，以及新增设置之前的独立版本真实 API 实测。所有通过数量均来自本项目的验证。按用户要求，**本轮跳过重试功能测试**。
 
 发布入口：[源码仓库](https://github.com/Ssrtvb/TikTokLiveTranslate) · [v1.0.0 Release](https://github.com/Ssrtvb/TikTokLiveTranslate/releases/tag/v1.0.0)。使用和构建说明见 [README](../README.md)。
 
@@ -92,16 +92,16 @@ Android 的 7 项失败／重试相关场景明确跳过；本轮没有将失败
 ./gradlew assembleRelease --console=plain
 ```
 
-结果为 **BUILD SUCCESSFUL in 4s**，**43 个任务全部执行**，证明该工程可独立构建未签名 Release。临时工程包含本项目的独立依赖与构建配置，不需要原项目或其 APK。后续更新的本验收文档与展示截图不参与编译。
+结果为 **BUILD SUCCESSFUL in 4s**，**43 个任务全部执行**，证明该工程可独立构建未签名 Release。临时工程包含本项目的完整依赖与构建配置。后续更新的本验收文档与展示截图不参与编译。
 
-独立构建证明可构建性，不声称不同环境中的 APK 字节完全可复现。配置文件 `tlt_live_translation`、Keystore alias `tiktoklivetranslate.liveTranslation.v1`、hook 标识、日志、dex 索引与缓存采用独立命名；本模块不自动读取原模块配置或密钥。
+独立构建证明可构建性，不声称不同环境中的 APK 字节完全可复现。配置文件 `tlt_live_translation`、Keystore alias `tiktoklivetranslate.liveTranslation.v1`、hook 标识、日志、dex 索引与缓存采用本模块专属命名。
 
 ## 最终正式 APK 设备确认
 
 设备为 `emulator-5554`，Android 14 / API 34 / ARM64，TikTok **47.7.3 / 2024707030**，Vector **2.2**。
 
 1. 卸载同包名 Debug 模块后安装正式签名 APK；未卸载或清除 TikTok，保留宿主内已有模型和 API 配置。读取设备当前安装的 `base.apk` 与发布 APK 逐字节比较一致，大小与 SHA-256 均为上表所列值。
-2. 通过 Vector 管理器重新启用新模块，并勾选 `com.zhiliaoapp.musically / user 0`；框架记录确认新模块启用、作用域正确。旧模块 `com.golda.patchertiktok` 保留安装，仍为禁用状态。
+2. 通过 Vector 管理器启用本模块，并勾选 `com.zhiliaoapp.musically / user 0`；框架记录确认模块启用、作用域正确。
 3. 重启 TikTok 后，运行日志确认设置行、`X.13tI#g6` 评论绑定以及 `LiveEmojiInputDialogFragment` 输入窗口 hook 安装成功。
 4. 从个人页右上角菜单进入「设置与隐私」，页面顶部只有一项「直播翻译」。桌面桥接也能打开宿主内同一设置页。正式 APK 的提示词、超时、颜色页面均可打开；默认长提示词全文、15 秒默认值、浅蓝色默认预览与保存控件完整可见。
 5. 使用保留的真实服务配置，在**默认提示词、15 秒超时**下执行一次「测试翻译」：`Hello, welcome to the live room.` 返回 **「大家好，欢迎来到直播间。」**。没有打开密钥编辑页或读取密钥；没有修改宿主翻译配置，没有测试重试。

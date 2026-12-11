@@ -25,9 +25,9 @@
 
 - 并发 1–10，默认 2；手动草稿优先，房间与配置变化使旧任务失效。
 - 同一房间成功译文缓存最多 512 条，从完成起保留 10 分钟，命中不延长有效期。
-- 独立 Gradle 工程、包名、设置文件和 Keystore alias，无需原项目或其 APK。
+- 完整 Gradle 工程与专属包名、设置文件和 Keystore alias。
 - 正式版使用独立发布证书；未配置外部签名文件时构建未签名 Release，签名材料不进入仓库。
 - 增加 GitHub Actions，验证 JVM、Lint、Debug 和未签名 Release；支持排除重试相关验证。
-- API Key 加密保存，不自动迁移旧模块配置；保留原代码和 OpenCC 数据许可。
+- API Key 加密保存；随分发保留 MIT 版权声明及 OpenCC 数据许可。
 
 验证范围和产物校验信息见 [验收记录](docs/VERIFICATION.md)。重试功能未纳入本轮真实 API 验证。

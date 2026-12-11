@@ -14,7 +14,7 @@ TikTok LIVE 翻译是独立模块，包名为 `com.huayu.tiktoklivetranslate`，
 
 ## 配置与密钥
 
-本模块使用独立的配置文件与 Android Keystore 密钥标识，不自动读取原模块的模型配置、开关或 API Key。首次使用需要在本模块中添加配置；保留原模块的安装或源码都不是运行本模块的前提。
+本模块使用专属配置文件与 Android Keystore 密钥标识。首次使用需要在本模块中添加模型配置与 API Key。
 
 核心代码提供 `exportPublic()`／`importPublic()` 开发接口，用于读写公共配置 JSON；当前设置界面没有导入或导出按钮。公共 JSON 包含模型名称、协议、地址、目标语言、翻译开关、并发数、提示词、超时、译文颜色、思考参数和 User-Agent，**不包含 API Key 字段**。这些公共字段仍会保留用户填写的内容，提示词、地址、User-Agent 或自定义 JSON 等字段也可能包含用户自行填入的秘密。从其他模块或设备经开发接口迁移公共配置，不会迁移密钥，仍需在本模块中重新填写 API Key。
 
@@ -91,7 +91,7 @@ TikTok LIVE 翻译是独立模块，包名为 `com.huayu.tiktoklivetranslate`，
 
 混淆类名仅作为该版本的调试记录，运行时不依赖固定的 `X.13tI` 类名。其他版本仍需要检查功能状态和实际直播表现。找不到入口时不会改动普通视频评论或发送动作。
 
-Debug 构建提供独立设置页及视图测试入口；这些入口仅用于模拟器调试，不包含在 Release APK 中。独立设置页的数据属于 `com.huayu.tiktoklivetranslate` 自身进程，实际使用请在 TikTok 内配置。该项目可独立构建和运行，调试入口也不依赖原项目。
+Debug 构建提供独立设置页及视图测试入口；这些入口仅用于模拟器调试，不包含在 Release APK 中。独立设置页的数据属于 `com.huayu.tiktoklivetranslate` 自身进程，实际使用请在 TikTok 内配置。
 
 JVM 测试覆盖逻辑与 HTTP mock，Android instrumentation 使用真实 View、Editable、窗口和本地 HTTP mock；这些测试与真实 TikTok／外部 API 验证分别记录。当前版本的构建、设置页入口、翻译行为、签名和交付产物校验见 [验收记录](VERIFICATION.md)。失败重试未纳入本轮真实 API 验证。
 

@@ -1,6 +1,6 @@
 # 第三方来源与许可
 
-本项目源码中的原模块代码保留 MIT 声明，OpenCC 派生字符数据保留 Apache License 2.0 与修改说明，入口见 [README 的来源与许可](../README.md#来源与许可)。本文件补充随源码分发、仅用于编译的 legacy Xposed API JAR。
+本项目保留 MIT 版权与许可声明，OpenCC 派生字符数据保留 Apache License 2.0 与修改说明，入口见 [README 的来源与许可](../README.md#来源与许可)。本文件补充随源码分发、仅用于编译的 legacy Xposed API JAR。
 
 ## Xposed Framework API 82
 

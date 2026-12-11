@@ -2,7 +2,7 @@
 
 发布入口：[GitHub 源码仓库](https://github.com/Ssrtvb/TikTokLiveTranslate) · [v1.0.0](https://github.com/Ssrtvb/TikTokLiveTranslate/releases/tag/v1.0.0)
 
-首个独立正式版本。模块提供直播接收评论翻译与发送前草稿翻译，可独立构建和安装，无需原 TiktokPatchXposed 工程或 APK。
+首个正式版本。模块提供直播接收评论翻译与发送前草稿翻译，可独立构建和安装。
 
 ## 本版功能
 
@@ -22,7 +22,7 @@
 
 设置入口：**TikTok 个人页 → 右上角菜单 → 设置与隐私 → 直播翻译**。首次使用请添加模型与 API Key，保存后完成「测试翻译」，再开启接收或发送翻译。
 
-包名为 **`com.huayu.tiktoklivetranslate`**。本模块使用独立配置与密钥存储，不会自动迁移原模块的数据。正式版由 Ssrtvb 的独立发布证书签名，与早期 Debug 测试包证书不同。已安装同包名 Debug 包时需先卸载本模块才能安装正式版；保留 TikTok 应用和数据，TikTok 宿主内配置不随卸载模块 APK 移除。后续原位升级需要证书一致；证书指纹和发布产物校验信息见 [验收记录](VERIFICATION.md)。
+包名为 **`com.huayu.tiktoklivetranslate`**。本模块使用专属配置与密钥存储。正式版由 Ssrtvb 的独立发布证书签名，与早期 Debug 测试包证书不同。已安装同包名 Debug 包时需先卸载本模块才能安装正式版；保留 TikTok 应用和数据，TikTok 宿主内配置不随卸载模块 APK 移除。后续原位升级需要证书一致；证书指纹和发布产物校验信息见 [验收记录](VERIFICATION.md)。
 
 ## 兼容与验证
 

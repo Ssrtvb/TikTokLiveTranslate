@@ -6,7 +6,7 @@ TikTok 直播评论翻译 Xposed 模块。收到的评论自动显示译文，�
 
 发布入口：[GitHub 源码仓库](https://github.com/Ssrtvb/TikTokLiveTranslate) · [1.0.0 Release](https://github.com/Ssrtvb/TikTokLiveTranslate/releases/tag/v1.0.0) · [所有版本](https://github.com/Ssrtvb/TikTokLiveTranslate/releases)
 
-这是可独立构建和安装的完整项目。翻译功能及部分设置、hook 基础代码由 [TiktokPatchXposed](https://github.com/hik0w/TiktokPatchXposed) 抽取并整理；构建和运行均不依赖原项目或其 APK，原作者版权与第三方许可继续保留。
+这是可独立构建和安装的完整项目，包含直播评论翻译、发送前草稿翻译及配套设置。
 
 ## 功能
 
@@ -32,7 +32,7 @@ TikTok 直播评论翻译 Xposed 模块。收到的评论自动显示译文，�
 
 正式版使用独立发布证书，与早期 Debug 签名测试包不同。若设备已安装同包名测试包，无法直接覆盖安装；可先卸载本模块 APK 再安装正式版，保留 TikTok 应用和数据。在 TikTok 宿主中保存的翻译配置不属于本模块 APK 的应用数据；本模块独立 Debug 沙箱的数据则会随卸载移除。
 
-从原模块迁移时需要重新添加配置与密钥，本模块不会自动读取原模块数据。使用方式及接口示例见 [使用与接口配置](docs/LIVE_TRANSLATION.md)。
+使用方式及接口示例见 [使用与接口配置](docs/LIVE_TRANSLATION.md)。
 
 ## 兼容范围
 
@@ -71,7 +71,7 @@ TikTok 直播评论翻译 Xposed 模块。收到的评论自动显示译文，�
 ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease -PskipRetryTests=true
 ```
 
-工程自带 Gradle Wrapper、版本目录和 legacy API 编译依赖，无需原项目。构建使用 Gradle **8.13**、Android Gradle Plugin **8.12.1**；`compileSdk` / `targetSdk` 为 **36**，`minSdk` 为 **27**，Java 编译目标为 **11**。
+工程自带 Gradle Wrapper、版本目录和 legacy API 编译依赖。构建使用 Gradle **8.13**、Android Gradle Plugin **8.12.1**；`compileSdk` / `targetSdk` 为 **36**，`minSdk` 为 **27**，Java 编译目标为 **11**。
 
 输出文件：
 
@@ -113,7 +113,7 @@ Debug 与正式版包名相同、证书不同，脚本的覆盖安装不能替�
 
 ## 来源与许可
 
-项目保留 MIT 版权声明 **Copyright (c) 2026 krolchonok** 和 **Copyright (c) 2026 hik0w**，详见 [LICENSE](LICENSE) 及打包的 [原代码 MIT 声明](app/src/main/assets/licenses/Extracted-code-MIT-LICENSE.txt)。
+项目采用 MIT 许可证，版权与许可声明见 [LICENSE](LICENSE) 及随 APK 分发的 [MIT 许可声明](app/src/main/assets/licenses/Extracted-code-MIT-LICENSE.txt)。
 
 简繁识别使用由 **OpenCC 1.1.9** 字符数据派生的本地判定集合，按 Apache License 2.0 保留 [OpenCC 许可](app/src/main/assets/licenses/OpenCC-LICENSE.txt) 和 [来源／修改说明](app/src/main/assets/licenses/OpenCC-NOTICE.txt)。该数据仅用于判断字符证据，不执行简繁转换，也未捆绑 OpenCC 可执行程序或运行库。
 

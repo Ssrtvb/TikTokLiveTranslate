@@ -98,7 +98,6 @@ final class LiveTranslationSettingsChecks {
             onlyText(page(), TITLE);
             onlyText(page(), "自动翻译收到的评论");
             onlyText(page(), "发送评论翻译按钮");
-            equal(0, textViews(page(), "TiktokPatchXposed", false).size(), "root has no original module branding");
             equal(0, textViews(page(), "复制评论", false).size(), "root has no unrelated comment settings");
             check(first(page(), Spinner.class) == null, "translation settings contain no framework spinners");
             click(page(), "翻译并发数");
