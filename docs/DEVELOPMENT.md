@@ -33,10 +33,10 @@ Debug manifest 提供独立设置及测试入口，不进入 Release。宿主适
 通过 Android Studio、`ANDROID_HOME` 或本地 `local.properties` 配置 SDK，在项目根目录执行：
 
 ```bash
-./gradlew test lintDebug lintRelease assembleDebug assembleDebugAndroidTest assembleRelease -PskipRetryTests=true --console=plain
+./gradlew test lintDebug lintRelease assembleDebug assembleDebugAndroidTest assembleRelease --console=plain
 ```
 
-`test` 检查 Debug 与 Release 的 JVM 测试，Lint 显式检查两种构建。`-PskipRetryTests=true` 排除名称匹配重试规则的 JVM 测试；移除该参数才会包含重试测试。
+`test` 检查 Debug 与 Release 的全部 JVM 测试，包括重试相关测试；Lint 显式检查两种构建。需要单独排除重试时，可追加 `-PskipRetryTests=true`。
 Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，测试 APK 位于 `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`。
 未配置发布签名时，Release 输出 `app/build/outputs/apk/release/app-release-unsigned.apk`。
 
@@ -45,10 +45,10 @@ Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，测试 APK 位于
 先完成上述构建，准备 Python 3.9+、`adb` 及已启动的测试设备，再执行：
 
 ```bash
-python3 scripts/verify-android.py --serial emulator-5554 --skip-retry --output /tmp/tlt-android
+python3 scripts/verify-android.py --serial emulator-5554 --output /tmp/tlt-android
 ```
 
-脚本安装现有 Debug 与 androidTest APK，运行本地 mock 场景并收集日志、JSON 和截图；`--skip-retry` 排除重试相关场景。
+脚本安装现有 Debug 与 androidTest APK，默认运行全部本地 mock 场景（包括重试），并收集日志、JSON 和截图；需要单独排除重试时，可追加 `--skip-retry`。
 脚本不会构建 APK、卸载应用、修改 TikTok 配置或框架模块开关，也不读取真实 API 配置。
 Debug 与正式版包名相同、证书不同，不能直接覆盖安装；使用测试设备，或先卸载本模块。
 卸载本模块不会清除 TikTok 数据，但会删除独立 Debug 沙箱；测试设置和密钥属于该 Debug 沙箱。

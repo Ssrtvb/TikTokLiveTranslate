@@ -288,9 +288,6 @@ final class LiveTranslation {
         int displayedColor;
         int originalMaxLines = -1;
         int appliedMaxLines = -1;
-        int originalMinHeight = -1;
-        int originalMinLines = -1;
-        int appliedMinHeight = -1;
         WeakReference<ViewTreeObserver> observer = new WeakReference<>(null);
         final Rect visibleBounds = new Rect();
         TranslationDispatcher.Cancelable pending;
@@ -444,8 +441,8 @@ final class LiveTranslation {
             TextView text = view.get();
             if (text == null) return;
             translatedColor = TranslationAppearance.resolveColor(AiTranslationSettings.translationColor());
-            show((waiting ? label(text.getContext(), "翻译中…", "Translating…")
-                    : label(text.getContext(), "显示中…", "Revealing…")) + " " + value, translatedColor);
+            if (value.isEmpty()) show(label(text.getContext(), "翻译中…", "Translating…"), 0xffd0d0d0);
+            else show(value, translatedColor);
         }
 
         void showTranslation(String value, boolean fromCache) {
@@ -469,7 +466,6 @@ final class LiveTranslation {
             shownValue = translatedValue;
             translatedColor = TranslationAppearance.resolveColor(AiTranslationSettings.translationColor());
             show(translatedValue, translatedColor);
-            restoreReservedHeight();
         }
 
         void refreshAppearance() {
@@ -485,7 +481,6 @@ final class LiveTranslation {
                     shownValue = "";
                     TextView text = view.get();
                     show(label(text.getContext(), "翻译中…", "Translating…"), 0xffd0d0d0);
-                    restoreReservedHeight();
                 }
             } else if ((changed || modeChanged) && waiting && enabled && !afterComplete) {
                 frame(this);
@@ -511,15 +506,8 @@ final class LiveTranslation {
                     text.setMaxLines(appliedMaxLines);
                 }
             }
-            if (animated && (waiting || revealing) && appliedMinHeight < 0) {
-                originalMinHeight = text.getMinHeight();
-                originalMinLines = text.getMinLines();
-                int lines = Math.max(1, text.getLineCount());
-                if (originalMaxLines > 0) lines = Math.min(lines, originalMaxLines);
-                appliedMinHeight = Math.max(Math.max(0, originalMinHeight), text.getCompoundPaddingTop()
-                        + text.getCompoundPaddingBottom() + (lines + 3) * text.getLineHeight());
-                text.setMinHeight(appliedMinHeight);
-            }
+            // Measure only the text currently shown. Reserving three full lines here
+            // leaves an empty block below short pending or animated translations.
             int start = rendered.length() + 1;
             SpannableStringBuilder result = new SpannableStringBuilder(rendered).append('\n').append(emoji.render(value));
             result.setSpan(new RelativeSizeSpan(.9f), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -567,7 +555,6 @@ final class LiveTranslation {
             text.setLongClickable(originalLongClickable);
             text.setFocusableInTouchMode(originalFocusableInTouchMode);
             text.setFocusable(originalFocusable);
-            restoreReservedHeight();
         }
 
         void restoreMovement(TextView text) {
@@ -592,7 +579,6 @@ final class LiveTranslation {
                 if (restored != text.getMaxLines()) text.setMaxLines(restored);
                 if (text.getText().toString().contentEquals(displayed)) text.setText(rendered);
             }
-            restoreReservedHeight();
             displayed = null;
             translatedValue = null;
             previewValue = shownValue = "";
@@ -600,16 +586,6 @@ final class LiveTranslation {
             revealPlan = null;
             originalMaxLines = -1;
             appliedMaxLines = -1;
-            originalMinHeight = originalMinLines = appliedMinHeight = -1;
-        }
-
-        void restoreReservedHeight() {
-            TextView text = view.get();
-            if (text != null && appliedMinHeight >= 0 && text.getMinHeight() == appliedMinHeight) {
-                if (originalMinLines >= 0) text.setMinLines(originalMinLines);
-                else text.setMinHeight(Math.max(0, originalMinHeight));
-            }
-            originalMinHeight = originalMinLines = appliedMinHeight = -1;
         }
 
         void suspend() {

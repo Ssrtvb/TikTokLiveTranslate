@@ -25,7 +25,7 @@ jobs:
       - name: Install Android SDK
         run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       - name: Test, lint and build
-        run: ./gradlew test lintDebug lintRelease assembleDebug assembleRelease -PskipRetryTests=true --console=plain
+        run: ./gradlew test lintDebug lintRelease assembleDebug assembleDebugAndroidTest assembleRelease --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-build-and-reports

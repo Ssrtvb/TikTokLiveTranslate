@@ -79,6 +79,7 @@ import java.util.regex.Pattern;
  * Run with: adb shell am instrument -w
  * com.huayu.tiktoklivetranslate.test/com.huayu.tiktoklivetranslate.LiveTranslationInstrumentation
  * Add -e skipRetry true before the component to omit retry-related scenarios.
+ * Add -e onlyScenario exactScenarioName to run one scenario.
  * No TikTok account, external API, real credential, or Xposed backend is used.
  */
 public final class LiveTranslationInstrumentation extends Instrumentation {
@@ -96,12 +97,14 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     private boolean skipRetry;
     private boolean colorTouchOnly;
     private boolean emojiOnly;
+    private String onlyScenario;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         skipRetry = arguments != null && Boolean.parseBoolean(arguments.getString("skipRetry", "false"));
         colorTouchOnly = arguments != null && Boolean.parseBoolean(arguments.getString("colorTouchOnly", "false"));
         emojiOnly = arguments != null && Boolean.parseBoolean(arguments.getString("emojiOnly", "false"));
+        onlyScenario = arguments == null ? null : arguments.getString("onlyScenario");
         start();
     }
 
@@ -131,6 +134,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             scenario("incomingStreamCustomEmojiNeverShowsPartialCode", this::incomingStreamCustomEmojiNeverShowsPartialCode);
             if (!emojiOnly) {
                 scenario("androidJsonNullRefusalAndExplicitRefusal", this::androidJsonRefusal);
+                scenario("incomingPendingHasNoExcessBottomGap", this::incomingPendingHasNoExcessBottomGap);
+                scenario("incomingStreamPreviewHasNoExcessBottomGap", this::incomingStreamPreviewHasNoExcessBottomGap);
+                scenario("incomingNonstreamAnimationHasNoExcessBottomGap", this::incomingNonstreamAnimationHasNoExcessBottomGap);
+                scenario("incomingNativeMinHeightIsPreserved", () -> incomingNativeMinimumIsPreserved(false));
+                scenario("incomingNativeMinLinesArePreserved", () -> incomingNativeMinimumIsPreserved(true));
                 scenario("incomingProgressKeepsOriginalAndModelThenShowsTranslation", this::incomingKeepsOriginalAndModel);
                 scenario("incomingNonstreamRevealPreservesNativeTextAndSuccessCache", this::incomingNonstreamReveal);
                 scenario("incomingStreamShowsCoalescedPreviewBeforeCompletion", this::incomingStreamPreview);
@@ -196,6 +204,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("settingsMoreLightBackupImportAndReset", () -> LiveTranslationMoreChecks.run(this, false));
                 scenario("settingsMoreDarkBackupImportAndReset", () -> LiveTranslationMoreChecks.run(this, true));
             }
+            check(onlyScenario == null || onlyScenario.isEmpty() || passed + failures.size() + skipped > 0,
+                    "no scenario matched onlyScenario=" + onlyScenario);
             server.assertHealthy();
         } catch (Throwable failure) {
             failures.add("setup/teardown: " + failure);
@@ -242,6 +252,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     }
 
     private void scenario(String name, CheckedRunnable test) throws Exception {
+        if (onlyScenario != null && !onlyScenario.isEmpty() && !onlyScenario.equals(name)) return;
         Bundle status = new Bundle();
         status.putString("class", getClass().getName());
         status.putString("test", name);
@@ -318,6 +329,201 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         check(rejected, "nonempty refusals are rejected even when content is present");
     }
 
+    private void incomingPendingHasNoExcessBottomGap() throws Exception {
+        String original = "Born game its realy done";
+        String translated = "这局真的结束了";
+        Message model = new Message(original);
+        Response delayed = server.expect(original, translated, true);
+        try {
+            ui(() -> setIncomingText(model));
+            waitForIdleSync();
+            int nativeMinimum = uiValue(() -> activity.comment.getMinHeight());
+            int nativeMinLines = uiValue(() -> activity.comment.getMinLines());
+            ui(() -> {
+                assertIncomingBottomGap("native");
+                LiveTranslation.bindIncoming(activity.comment, model, original);
+            });
+            check(delayed.received.await(WAIT_MS, TimeUnit.MILLISECONDS),
+                    "the short incoming comment is held at the real pending state");
+            waitForIdleSync();
+            ui(() -> {
+                assertIncomingPresentation(original, progressLabel(), 5);
+                assertIncomingBottomGap("pending");
+                assertIncomingNativeMinimum("pending", nativeMinimum, nativeMinLines);
+            });
+            incomingScreenshot("incoming-pending-compact.png");
+            delayed.release.countDown();
+            await("short incoming translation completes", () -> activity.comment.getText().toString()
+                    .equals("Alice: " + original + "\n" + translated));
+            waitForIdleSync();
+            ui(() -> {
+                assertIncomingPresentation(original, translated, 5);
+                assertIncomingBottomGap("complete");
+                assertIncomingNativeMinimum("complete", nativeMinimum, nativeMinLines);
+                equal(original, model.content, "layout checks preserve the native comment model");
+            });
+        } finally {
+            delayed.release.countDown();
+        }
+    }
+
+    private void incomingStreamPreviewHasNoExcessBottomGap() throws Exception {
+        ui(() -> selectStreamingTransport(true));
+        String original = "Hello friend";
+        String partial = "你好";
+        String translated = partial + "朋友";
+        Message model = new Message(original);
+        Response stream = server.expectStream(original, partial, translated, true);
+        try {
+            ui(() -> setIncomingText(model));
+            waitForIdleSync();
+            int nativeMinimum = uiValue(() -> activity.comment.getMinHeight());
+            int nativeMinLines = uiValue(() -> activity.comment.getMinLines());
+            ui(() -> {
+                assertIncomingBottomGap("stream-native");
+                LiveTranslation.bindIncoming(activity.comment, model, original);
+            });
+            check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "short stream prefix reaches the client");
+            await("short stream preview is visible before completion", () -> incomingPreview(original, partial));
+            waitForIdleSync();
+            ui(() -> {
+                equal(1L, stream.sent.getCount(), "short preview remains held before stream completion");
+                assertIncomingPreviewHasNoStatusLabel(original);
+                assertIncomingBottomGap("stream-preview");
+                assertIncomingNativeMinimum("stream-preview", nativeMinimum, nativeMinLines);
+                assertIncomingNativeSpans(original);
+            });
+            incomingScreenshot("incoming-stream-preview-compact.png");
+            stream.finishStream.countDown();
+            await("short stream completes", () -> activity.comment.getText().toString()
+                    .equals("Alice: " + original + "\n" + translated));
+            waitForIdleSync();
+            ui(() -> {
+                assertIncomingPresentation(original, translated, 5);
+                assertIncomingBottomGap("stream-complete");
+                assertIncomingNativeMinimum("stream-complete", nativeMinimum, nativeMinLines);
+                equal(original, model.content, "stream layout checks preserve the native comment model");
+            });
+        } finally {
+            stream.finishStream.countDown();
+        }
+    }
+
+    private void incomingNonstreamAnimationHasNoExcessBottomGap() throws Exception {
+        ui(() -> {
+            AiTranslationSettings.setRevealDurationMillis(1200);
+            AiTranslationSettings.setRevealByCharacter(true);
+        });
+        String original = "Welcome friend";
+        String translated = "你好朋友欢迎来聊天";
+        Message model = new Message(original);
+        Response delayed = server.expect(original, translated, true);
+        try {
+            ui(() -> setIncomingText(model));
+            waitForIdleSync();
+            int nativeMinimum = uiValue(() -> activity.comment.getMinHeight());
+            int nativeMinLines = uiValue(() -> activity.comment.getMinLines());
+            ui(() -> LiveTranslation.bindIncoming(activity.comment, model, original));
+            check(delayed.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "short nonstream response is ready for local animation");
+            delayed.release.countDown();
+            await("short accepted result has a visible animation", () ->
+                    incomingPreview(original, "你好") && incomingPartial(original, translated));
+            waitForIdleSync();
+            ui(() -> {
+                equal(0L, delayed.sent.getCount(), "local animation follows a fully returned response");
+                check(incomingPartial(original, translated), "layout is checked while a nonempty accepted prefix is still animating");
+                assertIncomingPreviewHasNoStatusLabel(original);
+                assertIncomingBottomGap("nonstream-animation");
+                assertIncomingNativeMinimum("nonstream-animation", nativeMinimum, nativeMinLines);
+                assertIncomingNativeSpans(original);
+            });
+            incomingScreenshot("incoming-nonstream-animation-compact.png");
+            await("short nonstream animation completes", () -> activity.comment.getText().toString()
+                    .equals("Alice: " + original + "\n" + translated));
+            waitForIdleSync();
+            ui(() -> {
+                assertIncomingPresentation(original, translated, 5);
+                assertIncomingBottomGap("nonstream-animation-complete");
+                assertIncomingNativeMinimum("nonstream-animation-complete", nativeMinimum, nativeMinLines);
+                equal(original, model.content, "animation layout checks preserve the native comment model");
+            });
+        } finally {
+            delayed.release.countDown();
+        }
+    }
+
+    private void incomingNativeMinimumIsPreserved(boolean useMinLines) throws Exception {
+        String original = useMinLines ? "Respect native minimum lines" : "Respect native minimum height";
+        String translated = useMinLines ? "保留原生最小行数" : "保留原生最小高度";
+        Message model = new Message(original);
+        Response delayed = server.expect(original, translated, true);
+        try {
+            ui(() -> {
+                activity.comment.setMaxLines(6);
+                if (useMinLines) activity.comment.setMinLines(4);
+                else activity.comment.setMinHeight(dp(120));
+                setIncomingText(model);
+            });
+            waitForIdleSync();
+            int nativeMinimum = uiValue(() -> activity.comment.getMinHeight());
+            int nativeMinLines = uiValue(() -> activity.comment.getMinLines());
+            int nativeHeight = uiValue(() -> activity.comment.getHeight());
+            ui(() -> LiveTranslation.bindIncoming(activity.comment, model, original));
+            check(delayed.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "native minimum fixture is held while pending");
+            waitForIdleSync();
+            ui(() -> {
+                assertIncomingNativeMinimum("native-minimum-pending", nativeMinimum, nativeMinLines);
+                check(activity.comment.getHeight() >= nativeHeight, "pending text respects the native minimum measured height");
+            });
+            delayed.release.countDown();
+            await("native minimum fixture completes", () -> activity.comment.getText().toString()
+                    .equals("Alice: " + original + "\n" + translated));
+            waitForIdleSync();
+            ui(() -> {
+                assertIncomingNativeMinimum("native-minimum-complete", nativeMinimum, nativeMinLines);
+                check(activity.comment.getHeight() >= nativeHeight, "complete text respects the native minimum measured height");
+                AiTranslationSettings.setReceiveEnabled(false);
+                assertIncomingNativeMinimum("native-minimum-cleanup", nativeMinimum, nativeMinLines);
+                equal(original, model.content, "native minimum checks preserve the native comment model");
+            });
+        } finally {
+            delayed.release.countDown();
+        }
+    }
+
+    private void assertIncomingNativeMinimum(String state, int nativeMinimum, int nativeMinLines) {
+        equal(nativeMinimum, activity.comment.getMinHeight(), state + ": native minimum height is unchanged");
+        equal(nativeMinLines, activity.comment.getMinLines(), state + ": native minimum lines are unchanged");
+    }
+
+    private void assertIncomingBottomGap(String state) {
+        TextView comment = activity.comment;
+        android.text.Layout layout = comment.getLayout();
+        check(layout != null && layout.getLineCount() > 0, state + ": comment has a measured text layout");
+        int visibleLineCount = Math.min(layout.getLineCount(), comment.getMaxLines());
+        check(visibleLineCount > 0, state + ": comment has a visible text line");
+        int lastLineBottom = layout.getLineBottom(visibleLineCount - 1);
+        int expectedBottom = comment.getCompoundPaddingTop() + lastLineBottom + comment.getCompoundPaddingBottom();
+        int gap = comment.getHeight() - expectedBottom;
+        String signal = state + ": bottomGap=" + gap + ", tolerance=" + dp(2)
+                + ", height=" + comment.getHeight() + ", measuredHeight=" + comment.getMeasuredHeight()
+                + ", minHeight=" + comment.getMinHeight() + ", layoutHeight=" + layout.getHeight()
+                + ", minLines=" + comment.getMinLines()
+                + ", lineCount=" + layout.getLineCount() + ", visibleLineCount=" + visibleLineCount
+                + ", lineHeight=" + comment.getLineHeight() + ", lastLineBottom=" + lastLineBottom
+                + ", maxLines=" + comment.getMaxLines() + ", paddingTop=" + comment.getPaddingTop()
+                + ", paddingBottom=" + comment.getPaddingBottom()
+                + ", compoundPaddingTop=" + comment.getCompoundPaddingTop()
+                + ", compoundPaddingBottom=" + comment.getCompoundPaddingBottom()
+                + ", totalPaddingTop=" + comment.getTotalPaddingTop()
+                + ", totalPaddingBottom=" + comment.getTotalPaddingBottom()
+                + ", text=" + comment.getText().toString().replace("\n", "\\n");
+        Bundle diagnostic = new Bundle();
+        diagnostic.putString("stream", "Incoming layout: " + signal + "\n");
+        sendStatus(0, diagnostic);
+        check(gap <= dp(2), "no unexplained space below the last visible text line; " + signal);
+    }
+
     private void incomingKeepsOriginalAndModel() throws Exception {
         String original = "Hello, live room!";
         String translated = "你好，直播间！";
@@ -364,16 +570,19 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         Response response = server.expect(original, translated, false);
         int nativeMinimum = uiValue(() -> activity.comment.getMinHeight());
         bindPendingIncoming(model);
-        await("a complete nonstream result has a visible intermediate reveal", () -> incomingPreview(original, "非流式"));
+        await("a complete nonstream result has a visible intermediate reveal", () ->
+                incomingPreview(original, "非流式") && incomingPartial(original, translated));
         check(response.sent.await(WAIT_MS, TimeUnit.MILLISECONDS), "nonstream body was fully returned before its animation");
         ui(() -> {
             equal(original, model.content, "a reveal never changes the native message model");
+            check(incomingPartial(original, translated), "accepted nonstream text is shown as an actual intermediate prefix");
+            assertIncomingPreviewHasNoStatusLabel(original);
             assertIncomingNativeSpans(original);
-            check(activity.comment.getMinHeight() >= nativeMinimum, "revealing never reduces the native minimum height");
+            equal(nativeMinimum, activity.comment.getMinHeight(), "revealing preserves the native minimum height");
         });
         incomingScreenshot("incoming-nonstream-reveal.png");
         await("nonstream reveal completes", () -> activity.comment.getText().toString().equals("Alice: " + original + "\n" + translated));
-        ui(() -> equal(nativeMinimum, activity.comment.getMinHeight(), "an accepted result releases the temporary reveal height"));
+        ui(() -> equal(nativeMinimum, activity.comment.getMinHeight(), "an accepted result preserves the native minimum height"));
         Message rebound = new Message(original);
         ui(() -> {
             setIncomingText(rebound);
@@ -385,7 +594,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         equal(original, rebound.content, "the new native binding remains alive and unchanged through cache delivery");
         ui(() -> {
             AiTranslationSettings.setReceiveEnabled(false);
-            equal(nativeMinimum, activity.comment.getMinHeight(), "removing our reveal restores the native minimum height");
+            equal(nativeMinimum, activity.comment.getMinHeight(), "removing our reveal preserves the native minimum height");
             assertIncomingPresentation(original, null, 2);
         });
     }
@@ -406,9 +615,13 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             equal(1L, stream.sent.getCount(), "no complete success event has arrived yet");
         });
         stream.finishStream.countDown();
-        await("buffered stream animates only after acceptance", () -> activity.comment.getText().toString().contains(revealingLabel())
-                && activity.comment.getText().toString().contains("完整成功"));
-        ui(() -> check(!activity.comment.getText().toString().contains(progressLabel()), "accepted text is labelled as revealing instead of translating"));
+        await("buffered stream animates only after acceptance", () -> incomingPreview(original, "完整成功")
+                && incomingPartial(original, complete));
+        ui(() -> {
+            equal(0L, stream.sent.getCount(), "buffered playback begins after the provider completes");
+            check(incomingPartial(original, complete), "buffered playback shows a nonempty accepted prefix before the complete text");
+            assertIncomingPreviewHasNoStatusLabel(original);
+        });
         incomingScreenshot("incoming-buffered-reveal.png");
         await("buffered stream finishes its local animation", () -> activity.comment.getText().toString().equals("Alice: " + original + "\n" + complete));
 
@@ -439,9 +652,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             @Override public void afterTextChanged(Editable value) { }
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
                 String shown = text.toString();
-                int status = shown.indexOf(revealingLabel());
-                if (status < 0) return;
-                String body = shown.substring(status + revealingLabel().length()).trim();
+                String nativePrefix = "Alice: " + original + "\n";
+                if (!shown.startsWith(nativePrefix)) return;
+                String body = shown.substring(nativePrefix.length());
+                if (body.isEmpty() || body.equals(progressLabel())) return;
+                if (!translated.startsWith(body)) brokenBoundary.compareAndSet(null, body);
                 if (!body.isEmpty() && Character.isHighSurrogate(body.charAt(body.length() - 1))) brokenBoundary.set(body);
                 if (!body.isEmpty() && "👩‍💻".startsWith(body) && !body.startsWith("👩‍💻")) brokenBoundary.set(body);
                 int mention = body.indexOf('@');
@@ -454,9 +669,13 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             check(slow.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "slow reveal response is ready");
             long start = SystemClock.uptimeMillis();
             slow.release.countDown();
-            await("long character reveal begins", () -> activity.comment.getText().toString().contains(revealingLabel()));
+            await("long character reveal begins", () -> incomingPreview(original, "👩‍💻") && incomingPartial(original, translated));
+            equal(0L, slow.sent.getCount(), "character playback starts after the full response is sent");
             SystemClock.sleep(600);
-            ui(() -> check(activity.comment.getText().toString().contains(revealingLabel()), "1200ms playback has not collapsed to a single short tick"));
+            ui(() -> {
+                check(incomingPartial(original, translated), "1200ms playback still shows an actual incomplete accepted prefix");
+                assertIncomingPreviewHasNoStatusLabel(original);
+            });
             await("long character reveal completes", () -> activity.comment.getText().toString().equals("Alice: " + original + "\n" + translated));
             check(SystemClock.uptimeMillis() - start >= 950, "slow playback follows the configured duration");
             check(brokenBoundary.get() == null, "intermediate text never splits a surrogate, joined emoji or username: " + brokenBoundary.get());
@@ -577,7 +796,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         Message model = new Message(original);
         Response stream = server.expectStream(original, partial, translated, true);
         AtomicInteger changes = new AtomicInteger();
-        TextWatcher watcher = countChanges(changes);
+        TextWatcher watcher = countChanges(changes, original, partial);
         ui(() -> activity.comment.addTextChangedListener(watcher));
         try {
             bindPendingIncoming(model);
@@ -586,16 +805,18 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             ui(() -> {
                 check(stream.sent.getCount() == 1, "the provider has not completed generation yet");
                 equal(original, model.content, "streaming leaves the native message unchanged");
+                assertIncomingPreviewHasNoStatusLabel(original);
                 assertIncomingNativeSpans(original);
             });
-            await("the progress marker stays on the first translated line", () -> {
+            await("actual translated text begins on the line immediately after native content", () -> {
                 String text = activity.comment.getText().toString();
-                int status = text.indexOf(progressLabel()), start = text.indexOf('\n') + 1;
-                return activity.comment.getLayout() != null && status >= start
-                        && activity.comment.getLayout().getLineForOffset(status) == activity.comment.getLayout().getLineForOffset(start)
-                        && activity.comment.getLayout().getLineForOffset(status) < activity.comment.getMaxLines();
+                int start = ("Alice: " + original + "\n").length();
+                android.text.Layout layout = activity.comment.getLayout();
+                return layout != null && incomingPreview(original, "流式服务") && start < text.length()
+                        && layout.getLineForOffset(start) == layout.getLineForOffset(start - 1) + 1
+                        && layout.getLineForOffset(start) < activity.comment.getMaxLines();
             });
-            check(changes.get() < partial.codePointCount(0, partial.length()),
+            check(changes.get() > 0 && changes.get() < partial.codePointCount(0, partial.length()),
                     "the burst is merged into fewer view updates than provider fragments");
             incomingScreenshot("incoming-stream-preview.png");
             stream.finishStream.countDown();
@@ -612,7 +833,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     private void incomingConcurrentStreamBursts() throws Exception {
         final int count = 10;
         String partial = "批量片段需要在统一帧内合并刷新，不能为每个网络事件单独重排评论行。"
-                + "多条评论同时接收流式内容时仍保留稳定的预留空间和清楚的翻译中标记。";
+                + "多条评论同时接收流式内容时仍保留原生最小高度和清楚的翻译中标记。";
         List<TextView> comments = new ArrayList<>();
         List<Message> models = new ArrayList<>();
         List<Response> streams = new ArrayList<>();
@@ -640,7 +861,10 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                     @Override public void beforeTextChanged(CharSequence text, int start, int length, int after) { }
                     @Override public void afterTextChanged(Editable value) { }
                     @Override public void onTextChanged(CharSequence text, int start, int before, int length) {
-                        if (text.toString().contains("批量") && text.toString().contains(progressLabel())) {
+                        String nativePrefix = "Alice: " + model.content + "\n";
+                        String shown = text.toString();
+                        String body = shown.startsWith(nativePrefix) ? shown.substring(nativePrefix.length()) : "";
+                        if (!body.isEmpty() && partial.startsWith(body)) {
                             changes.incrementAndGet();
                             redraws.add(SystemClock.uptimeMillis());
                         }
@@ -660,10 +884,18 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 }
             });
             for (Response stream : streams) check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "all ten streams send their bursts before completion");
-            await("all concurrent streams show their live prefix", () -> comments.stream().allMatch(row -> row.getText().toString().contains("批量") && row.getText().toString().contains(progressLabel())));
+            await("all concurrent streams display the complete held prefix", () -> {
+                for (int index = 0; index < count; index++) {
+                    if (!comments.get(index).getText().toString().equals("Alice: " + models.get(index).content + "\n" + partial)) return false;
+                }
+                return true;
+            });
+            // Text delivery precedes measure/layout. Compare only after the held
+            // prefix is fully drawn, rather than while it still adds real lines.
+            waitForIdleSync();
             ui(() -> {
                 for (int index = 0; index < count; index++) {
-                    equal(minimums[index], comments.get(index).getMinHeight(), "burst updates retain a stable reserved minimum");
+                    equal(minimums[index], comments.get(index).getMinHeight(), "burst updates preserve the native minimum height");
                     heights[index] = comments.get(index).getHeight();
                     tops[index] = comments.get(index).getTop();
                 }
@@ -674,7 +906,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             });
             SystemClock.sleep(240);
             ui(() -> {
-                check(changes.get() < count * partial.codePointCount(0, partial.length()) / 4, "concurrent token bursts are coalesced into far fewer layout updates");
+                check(changes.get() >= count && changes.get() < count * partial.codePointCount(0, partial.length()) / 4, "concurrent token bursts are coalesced into far fewer layout updates");
                 for (int index = 0; index < count; index++) {
                     equal(heights[index], comments.get(index).getHeight(), "holding a stream preview does not change row height");
                     equal(tops[index], comments.get(index).getTop(), "holding a stream preview does not move following rows");
@@ -682,7 +914,12 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                     streams.get(index).finishStream.countDown();
                 }
             });
-            await("all concurrent streams finish independently", () -> comments.stream().allMatch(row -> row.getText().toString().endsWith(partial + "完成。") && !row.getText().toString().contains(progressLabel())));
+            await("all concurrent streams finish independently", () -> {
+                for (int index = 0; index < count; index++) {
+                    if (!comments.get(index).getText().toString().equals("Alice: " + models.get(index).content + "\n" + partial + "完成。")) return false;
+                }
+                return true;
+            });
         } finally {
             for (Response stream : streams) stream.finishStream.countDown();
             ui(() -> { LiveTranslation.leaveRoom(); activity.content.removeView(group); AiTranslationSettings.setConcurrency(1); });
@@ -726,8 +963,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         Response result = server.expect(original, translated, false);
         Message model = new Message(original);
         bindPendingIncoming(model);
-        await("nonstream result starts revealing", () -> incomingPreview(original, "关闭逐段"));
+        await("nonstream result starts revealing", () -> incomingPreview(original, "关闭逐段") && incomingPartial(original, translated));
         ui(() -> {
+            equal(0L, result.sent.getCount(), "the display switch is changed after a full response is accepted");
+            check(incomingPartial(original, translated), "the display switch interrupts a real in-progress animation");
+            assertIncomingPreviewHasNoStatusLabel(original);
             AiTranslationSettings.setAnimatedTranslationEnabled(false);
             equal("Alice: " + original + "\n" + translated, activity.comment.getText().toString(),
                     "turning off reveal immediately displays an accepted complete result");
@@ -788,12 +1028,15 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     private void incomingRecycledReveal() throws Exception {
         String original = "A local reveal must stop as soon as the native row is reused.";
         String translated = "这段已经完整取得但仍在动画中的长译文，不能覆盖随后复用在同一视图中的新评论。";
-        server.expect(original, translated, false);
+        Response result = server.expect(original, translated, false);
         Message model = new Message(original);
         bindPendingIncoming(model);
-        await("a local animation begins before recycling", () -> incomingPreview(original, "这段已经"));
+        await("a local animation begins before recycling", () -> incomingPreview(original, "这段已经") && incomingPartial(original, translated));
         String replacement = "Bob: A newer native comment owns this row now.";
         ui(() -> {
+            equal(0L, result.sent.getCount(), "recycling interrupts a fully accepted local animation");
+            check(incomingPartial(original, translated), "the native row is recycled before the animation finishes");
+            assertIncomingPreviewHasNoStatusLabel(original);
             activity.comment.setText(replacement);
             activity.comment.setMaxLines(11);
             activity.comment.setMinHeight(dp(44));
@@ -809,9 +1052,26 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     }
 
     private boolean incomingPreview(String original, String prefix) {
+        String body = incomingBody(original);
+        return !prefix.isEmpty() && body.startsWith(prefix);
+    }
+
+    private boolean incomingPartial(String original, String translated) {
+        String body = incomingBody(original);
+        return !body.isEmpty() && body.length() < translated.length() && translated.startsWith(body);
+    }
+
+    private String incomingBody(String original) {
         String text = activity.comment.getText().toString();
-        return text.startsWith("Alice: " + original + "\n") && text.contains(prefix)
-                && (text.contains(progressLabel()) || text.contains(revealingLabel()));
+        String nativePrefix = "Alice: " + original + "\n";
+        return text.startsWith(nativePrefix) ? text.substring(nativePrefix.length()) : "";
+    }
+
+    private void assertIncomingPreviewHasNoStatusLabel(String original) {
+        String body = incomingBody(original);
+        check(!body.isEmpty(), "translated preview has actual content");
+        check(!body.contains(progressLabel()) && !body.contains("显示中…") && !body.contains("Revealing…"),
+                "translation content has no pending or animation status label");
     }
 
     private void assertIncomingNativeSpans(String original) {
@@ -823,10 +1083,15 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         check(text.toString().startsWith("Alice: " + original + "\n"), "the native original is never replaced by a preview");
     }
 
-    private static TextWatcher countChanges(AtomicInteger count) {
+    private static TextWatcher countChanges(AtomicInteger count, String original, String translated) {
         return new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int length, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int countChanged) { count.incrementAndGet(); }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int countChanged) {
+                String nativePrefix = "Alice: " + original + "\n";
+                String shown = text.toString();
+                String body = shown.startsWith(nativePrefix) ? shown.substring(nativePrefix.length()) : "";
+                if (!body.isEmpty() && translated.startsWith(body)) count.incrementAndGet();
+            }
             @Override public void afterTextChanged(Editable value) { }
         };
     }
@@ -1448,8 +1713,10 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         try {
             check(response.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "stream fixture sends the complete protected emoji prefix");
             await("streamed custom emoji appears as a complete preview before completion", () ->
-                    activity.comment.getText().toString().contains("\n" + progressLabel() + " 你好 " + code));
+                    incomingPreview(original, "你好 " + code));
             ui(() -> {
+                equal(1L, response.sent.getCount(), "custom emoji is visible while the provider completion is held");
+                assertIncomingPreviewHasNoStatusLabel(original);
                 Spanned actual = (Spanned) activity.comment.getText();
                 int from = actual.toString().indexOf(code, renderedText.length());
                 ReplacementSpan previewEmoji = exactEmojiSpan(actual, from, from + code.length());
@@ -2341,7 +2608,6 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     }
 
     private String progressLabel() { return LiveTranslation.label(activity, "翻译中…", "Translating…"); }
-    private String revealingLabel() { return LiveTranslation.label(activity, "显示中…", "Revealing…"); }
     private String incompleteLabel() { return LiveTranslation.label(activity, "译文未完成", "Incomplete translation"); }
     private String failureLabel() { return LiveTranslation.label(activity, "翻译失败", "Translation failed") + " · " + retryLabel(); }
     private String retryLabel() { return LiveTranslation.label(activity, "重试", "Retry"); }
