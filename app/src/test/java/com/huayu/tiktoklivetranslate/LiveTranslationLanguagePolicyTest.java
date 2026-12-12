@@ -2,6 +2,7 @@ package com.huayu.tiktoklivetranslate;
 
 import org.junit.Test;
 
+import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.Collections;
 
@@ -54,8 +55,8 @@ public class LiveTranslationLanguagePolicyTest {
         assertEquals("th", LiveTranslationLanguagePolicy.detectedLanguage("สวัสดีครับ"));
         assertEquals("el", LiveTranslationLanguagePolicy.detectedLanguage("Γεια σας"));
         assertEquals("he", LiveTranslationLanguagePolicy.detectedLanguage("שלום חברים"));
-        assertEquals("", LiveTranslationLanguagePolicy.detectedLanguage("Привет всем"));
-        assertEquals("", LiveTranslationLanguagePolicy.detectedLanguage("مرحبا جميعا"));
+        assertEquals("ru", LiveTranslationLanguagePolicy.detectedLanguage("Привет всем"));
+        assertEquals("ar", LiveTranslationLanguagePolicy.detectedLanguage("مرحبا جميعا"));
     }
 
     @Test public void handlesLinksEmojiAndNumbersDoNotChangeTheBodyLanguage() {
@@ -71,9 +72,21 @@ public class LiveTranslationLanguagePolicyTest {
         assertEquals("", LiveTranslationLanguagePolicy.detectedLanguage(null));
     }
 
+    @Test public void nativeEmojiCodesDoNotChangeDetectedLanguageOrChineseExclusions() {
+        assertEquals("zh-Hans", LiveTranslationLanguagePolicy.detectedLanguage("谢谢大家[thanks][laugh]"));
+        assertEquals("zh-Hant", LiveTranslationLanguagePolicy.detectedLanguage("[heart]謝謝大家[jolliespeechless]"));
+        assertEquals("zh", LiveTranslationLanguagePolicy.detectedLanguage("[thanks]你好"));
+        assertEquals("ja", LiveTranslationLanguagePolicy.detectedLanguage("ありがとう[heart]"));
+        assertEquals("en", LiveTranslationLanguagePolicy.detectedLanguage("hello[thanks]everyone"));
+        assertEquals("", LiveTranslationLanguagePolicy.detectedLanguage("[thanks][laugh] 123 👋"));
+        assertTrue(LiveTranslationLanguagePolicy.isExcluded("谢谢大家[thanks]", Collections.singletonList("zh-Hans")));
+        assertFalse(LiveTranslationLanguagePolicy.isExcluded("谢谢大家[thanks]", Collections.singletonList("zh-Hant")));
+        assertEquals("", LiveTranslationLanguagePolicy.detectedLanguage("谢谢大家[hello]"));
+    }
+
     @Test public void mixedScriptsAndUnknownLatinRemainEligibleForTranslation() {
         for (String text : new String[]{"你好 hello everyone", "こんにちは welcome", "안녕 hello", "שלום hello",
-                "你好 สวัสดี", "こんにちは 안녕", "arbitrary product wording", "ciao a tutti", "hello", "bonjour"}) {
+                "你好 สวัสดี", "こんにちは 안녕", "arbitrary product wording", "ciao", "hello", "bonjour"}) {
             assertEquals(text, "", LiveTranslationLanguagePolicy.detectedLanguage(text));
             assertFalse(text, LiveTranslationLanguagePolicy.isExcluded(text, LiveTranslationLanguagePolicy.supportedCodes()));
         }
@@ -91,6 +104,87 @@ public class LiveTranslationLanguagePolicyTest {
         assertEquals("", LiveTranslationLanguagePolicy.detectedLanguage("hello hello hello everyone lorem ipsum"));
     }
 
+    @Test public void additionalCodesHaveRealLocalVocabularyEvidence() {
+        String[][] comments = {
+                {"it", "Ciao a tutti"},
+                {"ru", "Спасибо большое"},
+                {"ar", "مرحبا جميعا"},
+                {"vi", "Xin chào mọi người"},
+                {"tr", "Merhaba çok güzel"},
+                {"id", "Makasih banget"},
+                {"ms", "Terima kasih awak"},
+                {"tl", "Maraming salamat po"},
+                {"hi", "नमस्ते आप कैसे हैं"},
+                {"uk", "Привіт всім"},
+                {"fa", "خیلی ممنون"},
+                {"bn", "সবাইকে অনেক ধন্যবাদ"}
+        };
+        for (String[] comment : comments) {
+            String code = comment[0], text = comment[1];
+            assertEquals(text, code, LiveTranslationLanguagePolicy.detectedLanguage(text));
+            assertTrue(text, LiveTranslationLanguagePolicy.isExcluded(text, Collections.singletonList(code)));
+            assertFalse(text, LiveTranslationLanguagePolicy.isExcluded(text, Collections.singletonList("zh-Hans")));
+        }
+    }
+
+    @Test public void sharedScriptsAndSharedGreetingsDoNotStandInForLanguageEvidence() {
+        for (String text : new String[]{
+                "terima kasih", "selamat pagi", "terima kasih banyak", "saya sangat suka",
+                "спасибо", "مرحبا", "سلام", "नमस्ते धन्यवाद", "নমস্কার ধন্যবাদ",
+                "прывітанне ўсім", "Здравейте всички", "آپ سب کا شکریہ",
+                "नमस्ते सबैलाई", "नमस्कार मित्रांनो", "সকলোকে ধন্যবাদ",
+                "ciao arbitrary wording", "makasih arbitrary wording", "Привет совершенно неизвестные слова",
+                "مرحبا كلمات غير معروفة", "नमस्ते कैसे अज्ञात शब्द", "সবাইকে অজানা বাক্য"
+        }) {
+            assertEquals(text, "", LiveTranslationLanguagePolicy.detectedLanguage(text));
+            assertFalse(text, LiveTranslationLanguagePolicy.isExcluded(text, LiveTranslationLanguagePolicy.supportedCodes()));
+        }
+    }
+
+    @Test public void additionalVocabularyStillAllowsMixedLanguagesAndScriptsToTranslate() {
+        for (String text : new String[]{
+                "ciao grazie hello", "makasih banget korang", "merhaba güzel merci",
+                "Привет всем дякую", "مرحبا جميعا ممنون",
+                "Привет всем hello", "مرحبا جميعا 你好", "नमस्ते आप कैसे हैं hello",
+                "সবাইকে অনেক ধন্যবাদ مرحبا", "Xin chào mọi người สวัสดี"
+        }) {
+            assertEquals(text, "", LiveTranslationLanguagePolicy.detectedLanguage(text));
+            assertFalse(text, LiveTranslationLanguagePolicy.isExcluded(text, LiveTranslationLanguagePolicy.supportedCodes()));
+        }
+    }
+
+    @Test public void vocabularyNormalizesAccentsAndRetainsIndicVowelMarks() {
+        assertEquals("vi", LiveTranslationLanguagePolicy.detectedLanguage(
+                Normalizer.normalize("Xin chào mọi người", Normalizer.Form.NFD)));
+        assertEquals("tr", LiveTranslationLanguagePolicy.detectedLanguage("MERHABA İYİ GECELER"));
+        assertEquals("ar", LiveTranslationLanguagePolicy.detectedLanguage("شُكْرًا جَزِيلًا"));
+        assertEquals("hi", LiveTranslationLanguagePolicy.detectedLanguage("बहुत धन्यवाद"));
+        assertEquals("bn", LiveTranslationLanguagePolicy.detectedLanguage("অনেক ধন্যবাদ"));
+        assertEquals("uk", LiveTranslationLanguagePolicy.detectedLanguage("@alice Привіт всім[heart] https://example.test"));
+        assertEquals("fa", LiveTranslationLanguagePolicy.detectedLanguage("@русское_имя خیلی ممنون[thanks]"));
+        assertEquals("", LiveTranslationLanguagePolicy.detectedLanguage("ciao ciao ciao"));
+        assertEquals("", LiveTranslationLanguagePolicy.detectedLanguage("спасибо спасибо спасибо"));
+    }
+
+    @Test public void everySupportedCodeCanBeCanonicalized() {
+        assertEquals(24, LiveTranslationLanguagePolicy.supportedCodes().size());
+        String[][] regional = {
+                {"IT-it", "it"}, {"RU-ru", "ru"}, {"ar-SA", "ar"}, {"vi-VN", "vi"},
+                {"tr-TR", "tr"}, {"id-ID", "id"}, {"ms-MY", "ms"}, {"tl-PH", "tl"},
+                {"hi-IN", "hi"}, {"uk-UA", "uk"}, {"fa-IR", "fa"}, {"bn-BD", "bn"},
+                {"fil-PH", "tl"}, {"in-ID", "id"}, {"iw-IL", "he"}
+        };
+        for (String[] alias : regional) {
+            assertEquals(alias[0], alias[1], LiveTranslationLanguagePolicy.canonical(" " + alias[0] + " "));
+        }
+        for (String code : LiveTranslationLanguagePolicy.supportedCodes()) {
+            assertEquals(code, LiveTranslationLanguagePolicy.canonical(code));
+        }
+        for (String code : new String[]{"xx", "ne", "ur", "be", "as", "unknown", "it_IT", "ru/ru", "en-", ""}) {
+            assertEquals(code, "", LiveTranslationLanguagePolicy.canonical(code));
+        }
+    }
+
     @Test public void chineseScriptTagsOverrideRegionsAndGenericChineseRemainsCompatible() {
         assertEquals("zh", LiveTranslationLanguagePolicy.canonical("zh"));
         assertEquals("zh-Hant", LiveTranslationLanguagePolicy.canonical(" ZH-Hant "));
@@ -105,7 +199,7 @@ public class LiveTranslationLanguagePolicyTest {
         }
         assertEquals("", LiveTranslationLanguagePolicy.canonical("zh-Hans-Hant"));
         assertEquals("en", LiveTranslationLanguagePolicy.canonical("EN-us"));
-        assertEquals("", LiveTranslationLanguagePolicy.canonical("ru"));
+        assertEquals("ru", LiveTranslationLanguagePolicy.canonical("ru"));
         assertEquals("", LiveTranslationLanguagePolicy.canonical("en_uk"));
         assertEquals("", LiveTranslationLanguagePolicy.canonical(null));
     }
@@ -117,7 +211,9 @@ public class LiveTranslationLanguagePolicyTest {
         assertEquals(Collections.singletonList("zh-Hans"), LiveTranslationLanguagePolicy.defaultsForTarget("zh-CN"));
         assertEquals(Collections.singletonList("zh-Hant"), LiveTranslationLanguagePolicy.defaultsForTarget("zh-TW"));
         assertEquals(Collections.singletonList("en"), LiveTranslationLanguagePolicy.defaultsForTarget("en-US"));
-        assertEquals(Collections.emptyList(), LiveTranslationLanguagePolicy.defaultsForTarget("ru"));
+        assertEquals(Collections.singletonList("ru"), LiveTranslationLanguagePolicy.defaultsForTarget("ru"));
+        assertEquals(Collections.singletonList("tl"), LiveTranslationLanguagePolicy.defaultsForTarget("fil-PH"));
+        assertEquals(Collections.emptyList(), LiveTranslationLanguagePolicy.defaultsForTarget("xx"));
         assertFalse(LiveTranslationLanguagePolicy.supportedCodes().contains("zh"));
         assertTrue(LiveTranslationLanguagePolicy.supportedCodes().containsAll(Arrays.asList("zh-Hans", "zh-Hant")));
         assertThrows(UnsupportedOperationException.class, () -> LiveTranslationLanguagePolicy.defaultsForTarget("zh").add("xx"));

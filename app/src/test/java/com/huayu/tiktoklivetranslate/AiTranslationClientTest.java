@@ -73,15 +73,22 @@ public class AiTranslationClientTest {
         assertTrue(instruction.contains("BCP 47 tag es."));
     }
 
-    @Test public void refinedDefaultPromptPreservesChatMeaningToneAndRequestedChineseScript() throws Exception {
+    @Test public void refinedDefaultPromptPreservesChatMeaningToneAndTargetLanguageVariant() throws Exception {
         AiTranslationSettings.RequestOptions options = new AiTranslationSettings.RequestOptions(null, 15);
         String instruction = new JSONObject(AiTranslationClient.request(profile("openai", "", "m", "key"),
                 "lol that's wild 😂", "zh-Hans", options).json)
                 .getJSONArray("messages").getJSONObject(0).getString("content");
-        assertTrue(instruction.contains("humor, slang"));
-        assertTrue(instruction.contains("do not invent context") || instruction.contains("Do not invent context"));
-        assertTrue(instruction.contains("Simplified or Traditional Chinese"));
-        assertTrue(instruction.contains("Translate this TikTok LIVE chat comment into zh-Hans."));
+        assertTrue(instruction.startsWith("Translate this TikTok LIVE chat comment into zh-Hans."));
+        assertFalse(instruction.contains("{targetLanguage}"));
+        assertTrue(instruction.contains("complete, accurate meaning"));
+        assertTrue(instruction.contains("natural, conversational chat wording"));
+        assertTrue(instruction.contains("Match the original information and level of detail"));
+        assertTrue(instruction.contains("do not invent context"));
+        assertTrue(instruction.contains("@usernames exactly as written"));
+        assertTrue(instruction.contains("Unpunctuated input must remain unpunctuated"));
+        assertTrue(instruction.contains("Use the requested target language, script and regional variant."));
+        assertTrue(instruction.contains("BCP 47 tag zh-Hans."));
+        assertTrue(instruction.contains("@TPX_MENTION_..._END marker exactly once, unchanged"));
     }
 
     @Test public void customTimeoutStopsAStalledServiceAtTheConfiguredBudget() throws Exception {
@@ -459,6 +466,95 @@ public class AiTranslationClientTest {
         assertEquals(4, requests.get());
     }
 
+    @Test public void bracketEmojiNameSurvivesBodyTranslationAndResponseWatermarkCleanup() throws Exception {
+        startServer();
+        AtomicInteger requests = new AtomicInteger();
+        server.createContext("/v1/chat/completions", exchange -> {
+            requests.incrementAndGet();
+            String masked = requestText("openai", new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            // A translator treats the name inside a literal shortcode as ordinary prose.
+            // Anonymous protected tokens are echoed, as required by the normal prompt.
+            sendText(exchange, "application/json", providerResponse("openai",
+                    masked.replace("Hello", "你好").replace("[thanks]", "[谢谢]") + binaryFormatBlock(48)));
+        });
+        String translated = AiTranslationClient.translate(localProfile("key"), "Hello [thanks] @alice", "zh-Hans");
+        assertFalse("Provider binary formatting must not reach the displayed result", translated.contains("\u2063"));
+        assertEquals("The emoji shortcode must remain usable after the prose is translated",
+                "你好 [thanks] @alice", translated);
+        assertEquals(1, requests.get());
+    }
+
+    @Test public void everyProviderProtectsNativeEmojiWhileOrdinaryBracketsRemainTranslatable() throws Exception {
+        startServer();
+        for (String protocol : new String[]{"openai", "openai_responses", "claude", "gemini"}) {
+            server.createContext(providerPath(protocol), exchange -> {
+                String masked = requestText(protocol, new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                assertFalse(masked.contains("[thanks]"));
+                assertFalse(masked.contains("[wow]"));
+                assertTrue(masked.contains("[ordinary words]"));
+                List<String> emoji = emojiTokens(masked);
+                List<String> mentions = mentionTokens(masked);
+                assertEquals(2, emoji.size());
+                assertEquals(1, mentions.size());
+                sendText(exchange, "application/json", providerResponse(protocol,
+                        "你好" + emoji.get(0) + emoji.get(1) + "世界 [普通文字] " + mentions.get(0)));
+            });
+            assertEquals(protocol, "你好[thanks][wow]世界 [普通文字] @alice", AiTranslationClient.translate(
+                    localProfileFor(protocol), "Hello[thanks][wow]world [ordinary words] @alice", "zh-Hans"));
+        }
+    }
+
+    @Test public void nativeEmojiMarkersRejectLossDuplicationAndCorruption() throws Exception {
+        startServer();
+        AtomicInteger requests = new AtomicInteger();
+        server.createContext("/v1/chat/completions", exchange -> {
+            String masked = requestText("openai", new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            String emoji = emojiTokens(masked).get(0);
+            String mention = mentionTokens(masked).get(0);
+            String translated;
+            switch (requests.getAndIncrement()) {
+                case 0: translated = "Hello" + emoji + "world " + mention; break;
+                case 1: translated = "Hello [谢谢] " + mention; break;
+                case 2: translated = "Hello " + emoji + emoji + " " + mention; break;
+                case 3: translated = "Hello " + emoji.toLowerCase(java.util.Locale.ROOT) + " " + mention; break;
+                case 4: translated = "Hello " + emoji.substring(1) + " " + mention; break;
+                default: translated = "Hello " + emoji + " " + mention + " @TPX_EMOJI_";
+            }
+            sendText(exchange, "application/json", providerResponse("openai", translated));
+        });
+        assertEquals("Hello[thanks]world @alice", AiTranslationClient.translate(
+                localProfile("key"), "你好[thanks]世界 @alice", "en"));
+        for (int index = 0; index < 5; index++) {
+            IOException error = assertThrows(IOException.class, () -> AiTranslationClient.translate(
+                    localProfile("key"), "你好[thanks]世界 @alice", "en"));
+            assertFalse(error.getMessage().contains("thanks"));
+            assertFalse(error.getMessage().contains("TPX"));
+        }
+        assertEquals(6, requests.get());
+    }
+
+    @Test public void registeredNativeCodesAreProtectedWithoutRegisteringOrdinaryOrMalformedBrackets() throws Exception {
+        assertFalse(LiveEmojiCodes.isCode("[ordinary sentence]"));
+        for (String value : new String[]{null, "", "[]", "[ ]", "not-bracketed", "[nested[code]]", "[line\nbreak]",
+                "[invisible\u2063]", "[" + "x".repeat(95) + "]", "[\uD800]"}) {
+            LiveEmojiCodes.register(value);
+            assertFalse(LiveEmojiCodes.isCode(value));
+        }
+        LiveEmojiCodes.register("[fixture native code]");
+        assertTrue(LiveEmojiCodes.isCode("[fixture native code]"));
+        assertEquals("hello everyone [ordinary sentence]", LiveEmojiCodes.strip("hello[thanks]everyone [ordinary sentence]"));
+        assertEquals(8, LiveEmojiCodes.endAt("[thanks]hello", 0));
+        assertEquals(0, LiveEmojiCodes.endAt("[ordinary sentence]", 0));
+        startServer();
+        server.createContext("/v1/chat/completions", exchange -> {
+            String masked = requestText("openai", new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            assertFalse(masked.contains("[fixture native code]"));
+            sendText(exchange, "application/json", providerResponse("openai", masked.replace("Hello", "Bonjour")));
+        });
+        assertEquals("[fixture native code]Bonjour", AiTranslationClient.translate(
+                localProfile("key"), "[fixture native code]Hello", "fr"));
+    }
+
     @Test public void quotedMentionsAreProtectedWhileEmailAddressesAndUnicodeRemainIntact() throws Exception {
         startServer();
         String original = "Say \"@alice\" and '@用户' plus (@e\u0301) @a@b; "
@@ -539,7 +635,7 @@ public class AiTranslationClientTest {
             requests.incrementAndGet();
             sendText(exchange, "application/json", providerResponse("openai", "unexpected"));
         });
-        for (String text : new String[]{" \n@alice @用户 👋\t", "👩\u200D💻 123 !", "@alice"}) {
+        for (String text : new String[]{" \n@alice @用户 👋\t", "👩\u200D💻 123 !", "@alice", "[thanks][wow]", "[thanks] @alice 👋"}) {
             assertEquals(text, AiTranslationClient.translate(localProfile("key"), text, "en"));
         }
         assertEquals(0, requests.get());
@@ -575,6 +671,13 @@ public class AiTranslationClientTest {
     private static List<String> mentionTokens(String text) {
         List<String> result = new ArrayList<>();
         Matcher matcher = Pattern.compile("@TPX_MENTION_[A-Za-z0-9_]+").matcher(text);
+        while (matcher.find()) result.add(matcher.group());
+        return result;
+    }
+
+    private static List<String> emojiTokens(String text) {
+        List<String> result = new ArrayList<>();
+        Matcher matcher = Pattern.compile("@TPX_EMOJI_[A-Za-z0-9_]+?_END").matcher(text);
         while (matcher.find()) result.add(matcher.group());
         return result;
     }
@@ -624,7 +727,7 @@ public class AiTranslationClientTest {
                 return super.read(bytes, offset, Math.min(length, 1));
             }
         };
-        assertEquals(expected, AiTranslationClient.parseResponsesStream(fragmented));
+        assertEquals(expected, AiTranslationClient.parseStream(AiTranslationSettings.RESPONSES, fragmented));
     }
 
     @Test public void responsesStreamAcceptsDataOnlyEventsButRejectsConflictingEventTypes() throws Exception {
@@ -716,7 +819,7 @@ public class AiTranslationClientTest {
                 return super.read(buffer, offset, length);
             }
         };
-        assertEquals("final 👋", AiTranslationClient.parseResponsesStream(openConnection));
+        assertEquals("final 👋", AiTranslationClient.parseStream(AiTranslationSettings.RESPONSES, openConnection));
     }
 
     @Test public void responsesHttpStreamDecodesByteFragmentsAndReturnsWhileConnectionStaysOpen() throws Exception {
@@ -746,7 +849,8 @@ public class AiTranslationClientTest {
     }
 
     private static String parseStream(String stream) throws IOException {
-        return AiTranslationClient.parseResponsesStream(new ByteArrayInputStream(stream.getBytes(StandardCharsets.UTF_8)));
+        return AiTranslationClient.parseStream(AiTranslationSettings.RESPONSES,
+                new ByteArrayInputStream(stream.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static String event(String type, String data) {

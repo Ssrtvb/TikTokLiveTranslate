@@ -10,8 +10,11 @@ import android.content.res.Resources;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -26,7 +29,16 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Locale;
 
@@ -53,6 +65,13 @@ public final class ModSettingsActivity extends Activity {
     private static volatile boolean saving;
     private static final int R_ID_INSETS = 0x7f0b0001;
     private static final int R_ID_CONTENT = 0x7f0b0002;
+    private static final int REQUEST_EXPORT_SETTINGS = 0x4c01;
+    private static final int REQUEST_IMPORT_SETTINGS = 0x4c02;
+    private static final String STATE_DOCUMENT_REQUEST = EXTRA + ".DOCUMENT_REQUEST";
+    private static final String STATE_TRANSFER_ACTION = EXTRA + ".TRANSFER_ACTION";
+    private static final String STATE_TRANSFER_URI = EXTRA + ".TRANSFER_URI";
+    private int settingsDocumentRequest;
+    private SettingsFileTransfer settingsFileTransfer;
     private static final android.view.animation.Interpolator EASE =
             new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f);
     private static final android.view.animation.Interpolator OPEN =
@@ -101,7 +120,201 @@ public final class ModSettingsActivity extends Activity {
             return insets;
         });
         setContentView(root);
-        push(mainPage(), false);
+        push(liveTranslationPage(), false);
+        if (saved != null) settingsDocumentRequest = saved.getInt(STATE_DOCUMENT_REQUEST);
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof SettingsFileTransfer) {
+            settingsFileTransfer = (SettingsFileTransfer) retained;
+            settingsFileTransfer.attach(this);
+        } else if (saved != null) {
+            String uri = saved.getString(STATE_TRANSFER_URI);
+            int action = saved.getInt(STATE_TRANSFER_ACTION);
+            if (uri != null && (action == REQUEST_IMPORT_SETTINGS || action == REQUEST_EXPORT_SETTINGS)) {
+                startSettingsFileTransfer(action, Uri.parse(uri));
+            }
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle saved) {
+        super.onSaveInstanceState(saved);
+        saved.putInt(STATE_DOCUMENT_REQUEST, settingsDocumentRequest);
+        if (settingsFileTransfer != null) {
+            saved.putInt(STATE_TRANSFER_ACTION, settingsFileTransfer.action);
+            saved.putString(STATE_TRANSFER_URI, settingsFileTransfer.uri.toString());
+        }
+    }
+
+    @Override public Object onRetainNonConfigurationInstance() { return settingsFileTransfer; }
+
+    @Override protected void onDestroy() {
+        if (settingsFileTransfer != null) settingsFileTransfer.detach(this);
+        super.onDestroy();
+    }
+
+    /** Uses a document grant, so importing and exporting need no storage permission. */
+    void exportTranslationSettings() { pickSettingsDocument(REQUEST_EXPORT_SETTINGS); }
+
+    void importTranslationSettings() { pickSettingsDocument(REQUEST_IMPORT_SETTINGS); }
+
+    boolean isSettingsTransferBusy() { return settingsDocumentRequest != 0 || settingsFileTransfer != null; }
+
+    @SuppressWarnings("deprecation")
+    private void pickSettingsDocument(int request) {
+        if (isSettingsTransferBusy()) {
+            transferToast(t("正在处理设置文件，请稍候", "A settings file is being processed. Please wait."));
+            return;
+        }
+        Intent intent = new Intent(request == REQUEST_EXPORT_SETTINGS
+                ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE);
+        if (request == REQUEST_EXPORT_SETTINGS) {
+            intent.setType("application/json");
+            intent.putExtra(Intent.EXTRA_TITLE, "TikTokLiveTranslate-settings.json");
+        } else {
+            // Some providers label JSON as plain text or binary. Validate the contents instead.
+            intent.setType("*/*");
+        }
+        settingsDocumentRequest = request;
+        try {
+            startActivityForResult(intent, request);
+        } catch (RuntimeException error) {
+            settingsDocumentRequest = 0;
+            transferToast(t("无法打开系统文件选择器", "Could not open the system file picker."));
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request != REQUEST_EXPORT_SETTINGS && request != REQUEST_IMPORT_SETTINGS) {
+            super.onActivityResult(request, result, data);
+            return;
+        }
+        settingsDocumentRequest = 0;
+        if (result == RESULT_CANCELED) return;
+        Uri uri = data == null ? null : data.getData();
+        if (result != RESULT_OK || uri == null) {
+            transferToast(t("未获得可用的设置文件", "No usable settings file was selected."));
+            return;
+        }
+        startSettingsFileTransfer(request, uri);
+    }
+
+    private void startSettingsFileTransfer(int action, Uri uri) {
+        try {
+            byte[] contents = action == REQUEST_EXPORT_SETTINGS
+                    ? AiTranslationSettings.exportBackup().getBytes(StandardCharsets.UTF_8) : null;
+            if (contents != null && contents.length > AiTranslationSettings.MAX_BACKUP_BYTES) {
+                transferToast(t("设置文件超过 1 MiB，无法导出", "Settings exceed the 1 MiB backup limit."));
+                return;
+            }
+            settingsFileTransfer = new SettingsFileTransfer(getApplicationContext(), action, uri, contents);
+            settingsFileTransfer.attach(this);
+            settingsFileTransfer.start();
+        } catch (RuntimeException error) {
+            settingsFileTransfer = null;
+            transferToast(t("无法准备设置文件，请重试", "Could not prepare the settings file. Please try again."));
+        }
+    }
+
+    private void finishSettingsFileTransfer(SettingsFileTransfer transfer) {
+        if (settingsFileTransfer != transfer) return;
+        settingsFileTransfer = null;
+        if (!transfer.success) {
+            transferToast(transfer.tooLarge
+                    ? t("设置文件超过 1 MiB，未导入", "The settings file exceeds 1 MiB and was not imported.")
+                    : t("无法读写设置文件，请检查文件和访问权限", "Could not read or write the settings file. Check the file and access permission."));
+        } else if (transfer.action == REQUEST_EXPORT_SETTINGS) {
+            transferToast(t("设置已导出，文件包含 API Key，请妥善保管", "Settings exported with API keys. Keep the file private."));
+        } else {
+            // Serialize preference changes with the rest of the settings UI.
+            boolean imported = AiTranslationSettings.importBackup(transfer.importedJson);
+            transferToast(imported
+                    ? t("设置已导入，请检查模型配置和 API Key", "Settings imported. Check your model configurations and API keys.")
+                    : t("设置文件无效或版本不受支持，未导入", "The settings file is invalid or unsupported and was not imported."));
+        }
+        transfer.importedJson = null;
+    }
+
+    private void transferToast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
+
+    /** Keeps slow providers off the UI thread and survives a settings activity rotation. */
+    private static final class SettingsFileTransfer {
+        final int action;
+        final Uri uri;
+        private final Context context;
+        private byte[] exportedBytes;
+        private final Handler main = new Handler(Looper.getMainLooper());
+        private WeakReference<ModSettingsActivity> owner = new WeakReference<>(null);
+        private boolean complete;
+        private boolean delivered;
+        boolean success;
+        boolean tooLarge;
+        String importedJson;
+
+        SettingsFileTransfer(Context context, int action, Uri uri, byte[] contents) {
+            this.context = context;
+            this.action = action;
+            this.uri = uri;
+            exportedBytes = contents;
+        }
+
+        void attach(ModSettingsActivity activity) {
+            owner = new WeakReference<>(activity);
+            deliver();
+        }
+
+        void detach(ModSettingsActivity activity) {
+            if (owner.get() == activity) owner.clear();
+        }
+
+        void start() {
+            new Thread(() -> {
+                try {
+                    if (action == REQUEST_EXPORT_SETTINGS) {
+                        try (OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
+                            if (output == null) throw new IOException("Document is unavailable");
+                            output.write(exportedBytes);
+                        }
+                    } else {
+                        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+                            if (input == null) throw new IOException("Document is unavailable");
+                            ByteArrayOutputStream output = new ByteArrayOutputStream();
+                            byte[] buffer = new byte[8192];
+                            int count;
+                            while ((count = input.read(buffer)) != -1) {
+                                if (count > AiTranslationSettings.MAX_BACKUP_BYTES - output.size()) {
+                                    tooLarge = true;
+                                    throw new IOException("Backup exceeds size limit");
+                                }
+                                output.write(buffer, 0, count);
+                            }
+                            importedJson = StandardCharsets.UTF_8.newDecoder()
+                                    .onMalformedInput(CodingErrorAction.REPORT)
+                                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                                    .decode(ByteBuffer.wrap(output.toByteArray())).toString();
+                            if (importedJson.startsWith("\uFEFF")) importedJson = importedJson.substring(1);
+                        }
+                    }
+                    success = true;
+                } catch (IOException | RuntimeException ignored) {
+                    // Provider errors can contain document paths or contents; never log them.
+                } finally {
+                    exportedBytes = null;
+                    main.post(() -> {
+                        complete = true;
+                        deliver();
+                    });
+                }
+            }, "translation-settings-file").start();
+        }
+
+        private void deliver() {
+            ModSettingsActivity activity = owner.get();
+            if (!complete || delivered || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            delivered = true;
+            activity.finishSettingsFileTransfer(this);
+        }
     }
 
     /** Preserve TikTok's resource subclass while this activity runs inside its process. */
@@ -127,8 +340,6 @@ public final class ModSettingsActivity extends Activity {
         else if (pages.size() > 1) pop();
         else super.onBackPressed();
     }
-
-    private View mainPage() { return liveTranslationPage(); }
 
     private View liveTranslationPage() {
         Page page = new Page(LiveTranslationSettingsPage.title(locale), false);
@@ -779,20 +990,6 @@ public final class ModSettingsActivity extends Activity {
                 toolbar.requestLayout();
                 scroll.setPadding(0, top + dp(56), 0, bottom + dp(96));
             });
-        }
-
-        void section(String title) { header(content, title); }
-
-        LinearLayout card() { return ModSettingsActivity.this.card(content); }
-
-        void footer(String text) {
-            TextView footer = new TextView(ModSettingsActivity.this);
-            footer.setText(text);
-            footer.setTextColor(palette.textTertiary);
-            footer.setTextSize(13);
-            footer.setTypeface(Fonts.regular(ModSettingsActivity.this));
-            footer.setPadding(dp(24), dp(8), dp(24), 0);
-            content.addView(footer);
         }
     }
 

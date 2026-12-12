@@ -19,11 +19,254 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.*;
 
 public class TranslationDispatcherTest {
     private static final TranslationDispatcher.Callback IGNORE = (value, error) -> { };
+
+    @Test public void completionMetadataDistinguishesNewWorkSharedWorkCacheAndExpiry() throws Exception {
+        ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
+        AtomicLong now = new AtomicLong(1_000);
+        try (TranslationDispatcher queue = new TranslationDispatcher(1, workers, now::get)) {
+            Semaphore finish = new Semaphore(0);
+            CountDownLatch started = new CountDownLatch(1);
+            AtomicInteger calls = new AtomicInteger();
+            ProgressRecorder first = new ProgressRecorder();
+            queue.submit("metadata", false, () -> true, 5_000, (remaining, progress) -> {
+                calls.incrementAndGet();
+                started.countDown();
+                finish.acquire();
+                return "first";
+            }, first);
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            ProgressRecorder shared = new ProgressRecorder();
+            queue.submit("metadata", false, () -> true, 5_000,
+                    (remaining, progress) -> { calls.incrementAndGet(); return "wrong"; }, shared);
+            finish.release();
+            assertEquals("first", first.result.get(2, TimeUnit.SECONDS));
+            assertEquals("first", shared.result.get(2, TimeUnit.SECONDS));
+            assertEquals(Boolean.FALSE, first.cached.get(2, TimeUnit.SECONDS));
+            assertEquals(Boolean.FALSE, shared.cached.get(2, TimeUnit.SECONDS));
+
+            ProgressRecorder cached = new ProgressRecorder();
+            queue.submit("metadata", false, () -> true, 5_000,
+                    (remaining, progress) -> { calls.incrementAndGet(); return "wrong"; }, cached);
+            assertEquals("first", cached.result.get(2, TimeUnit.SECONDS));
+            assertEquals(Boolean.TRUE, cached.cached.get(2, TimeUnit.SECONDS));
+            assertTrue(cached.progress.isEmpty());
+
+            now.addAndGet(600_000);
+            ProgressRecorder expired = new ProgressRecorder();
+            queue.submit("metadata", false, () -> true, 5_000,
+                    (remaining, progress) -> { calls.incrementAndGet(); return "fresh"; }, expired);
+            assertEquals("fresh", expired.result.get(2, TimeUnit.SECONDS));
+            assertEquals(Boolean.FALSE, expired.cached.get(2, TimeUnit.SECONDS));
+            assertEquals(2, calls.get());
+        } finally { workers.shutdownNow(); }
+    }
+
+    @Test public void progressIsSharedReplayedToNewSubscribersAndNeverIncludedInCacheHits() throws Exception {
+        try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
+            Semaphore finish = new Semaphore(0);
+            AtomicReference<Consumer<String>> emit = new AtomicReference<>();
+            CountDownLatch started = new CountDownLatch(1);
+            AtomicInteger calls = new AtomicInteger();
+            ProgressRecorder first = new ProgressRecorder();
+            TranslationDispatcher.Cancelable subscription = queue.submit("progress shared", false, () -> true,
+                    5_000, (remaining, progress) -> {
+                        calls.incrementAndGet();
+                        emit.set(progress);
+                        progress.accept("Bon");
+                        started.countDown();
+                        finish.acquire();
+                        return "Bonjour";
+                    }, first);
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            assertEquals("Bon", take(first.progress));
+            assertFalse(first.result.isDone());
+
+            ProgressRecorder second = new ProgressRecorder();
+            queue.submit("progress shared", false, () -> true, 5_000, (remaining, progress) -> {
+                fail("A partial snapshot must share the in-flight work, not start another request");
+                return "wrong";
+            }, second);
+            assertEquals("Bon", take(second.progress));
+            assertFalse(second.result.isDone());
+            subscription.cancel();
+            emit.get().accept("Bonjour");
+            assertEquals("Bonjour", take(second.progress));
+            assertTrue(first.progress.isEmpty());
+            finish.release();
+            assertEquals("Bonjour", second.result.get(2, TimeUnit.SECONDS));
+            assertEquals(Boolean.FALSE, second.cached.get(2, TimeUnit.SECONDS));
+            emit.get().accept("late snapshot");
+            assertTrue(second.progress.isEmpty());
+            assertFalse(first.result.isDone());
+
+            ProgressRecorder cached = new ProgressRecorder();
+            queue.submit("progress shared", false, () -> true, 5_000,
+                    (remaining, progress) -> { calls.incrementAndGet(); return "wrong"; }, cached);
+            assertEquals("Bonjour", cached.result.get(2, TimeUnit.SECONDS));
+            assertEquals(Boolean.TRUE, cached.cached.get(2, TimeUnit.SECONDS));
+            assertTrue(cached.progress.isEmpty());
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test public void progressAfterCancellationInvalidBindingOrClearIsDiscarded() throws Exception {
+        for (String action : new String[]{"cancel", "invalid", "clear"}) {
+            try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
+                Semaphore finish = new Semaphore(0);
+                CountDownLatch started = new CountDownLatch(1);
+                AtomicBoolean valid = new AtomicBoolean(true);
+                AtomicReference<Consumer<String>> emit = new AtomicReference<>();
+                ProgressRecorder callback = new ProgressRecorder();
+                TranslationDispatcher.Cancelable subscription = queue.submit("obsolete", false, valid::get,
+                        5_000, (remaining, progress) -> {
+                            emit.set(progress);
+                            progress.accept("first");
+                            started.countDown();
+                            finish.acquire();
+                            return "obsolete final";
+                        }, callback);
+                assertTrue(action, started.await(2, TimeUnit.SECONDS));
+                assertEquals(action, "first", take(callback.progress));
+                if (action.equals("cancel")) subscription.cancel();
+                else if (action.equals("invalid")) valid.set(false);
+                else queue.clear();
+                emit.get().accept("must not render");
+                finish.release();
+                assertEquals("result 1", request(queue, "barrier", new AtomicInteger()));
+                assertTrue(action, callback.progress.isEmpty());
+                assertFalse(action, callback.result.isDone());
+            }
+        }
+    }
+
+    @Test public void progressPastDeadlineAndAfterTimeoutCannotBecomeAFinalOrCachedResult() throws Exception {
+        ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
+        AtomicLong now = new AtomicLong(1_000);
+        try (TranslationDispatcher queue = new TranslationDispatcher(1, workers, now::get)) {
+            Semaphore finish = new Semaphore(0);
+            CountDownLatch started = new CountDownLatch(1);
+            AtomicReference<Consumer<String>> emit = new AtomicReference<>();
+            ProgressRecorder callback = new ProgressRecorder();
+            queue.submit("deadline progress", false, () -> true, 150, (remaining, progress) -> {
+                emit.set(progress);
+                progress.accept("partial");
+                started.countDown();
+                finish.acquire();
+                return "late final";
+            }, callback);
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            assertEquals("partial", take(callback.progress));
+            // Suppress progress on the budget itself even before the scheduled timer gets CPU.
+            now.addAndGet(151);
+            emit.get().accept("after budget");
+            try { callback.result.get(2, TimeUnit.SECONDS); fail("Expected timeout"); }
+            catch (java.util.concurrent.ExecutionException error) {
+                assertTrue(error.getCause() instanceof SocketTimeoutException);
+            }
+            assertEquals(Boolean.FALSE, callback.cached.get(2, TimeUnit.SECONDS));
+            emit.get().accept("after timeout");
+            assertTrue(callback.progress.isEmpty());
+            finish.release();
+            AtomicInteger calls = new AtomicInteger();
+            assertEquals("result 1", request(queue, "deadline progress", calls));
+            assertEquals(1, calls.get());
+        } finally { workers.shutdownNow(); }
+    }
+
+    @Test public void progressCallbacksRunOutsideTheDispatcherLockAndMayClearSharedWork() throws Exception {
+        try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
+            Semaphore finish = new Semaphore(0);
+            CountDownLatch started = new CountDownLatch(1);
+            AtomicReference<Consumer<String>> emit = new AtomicReference<>();
+            AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
+            AtomicInteger staleCallbacks = new AtomicInteger();
+            CompletableFuture<String> fresh = new CompletableFuture<>();
+            queue.submit("reentrant progress", false, () -> true, 5_000, (remaining, progress) -> {
+                emit.set(progress);
+                started.countDown();
+                finish.acquire();
+                return "stale final";
+            }, new TranslationDispatcher.Callback() {
+                @Override public void progressed(String value) {
+                    try {
+                        assertFalse("A UI callback must not hold the queue lock", Thread.holdsLock(queue));
+                        queue.clear();
+                        queue.submit("reentrant progress", false, () -> true, () -> "fresh",
+                                (result, error) -> fresh.complete(result));
+                    } catch (Throwable error) { callbackFailure.set(error); }
+                }
+                @Override public void completed(String value, Throwable error) { staleCallbacks.incrementAndGet(); }
+            });
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            queue.submit("reentrant progress", false, () -> true, 5_000,
+                    (remaining, progress) -> "wrong", new TranslationDispatcher.Callback() {
+                        @Override public void progressed(String value) { staleCallbacks.incrementAndGet(); }
+                        @Override public void completed(String value, Throwable error) { staleCallbacks.incrementAndGet(); }
+                    });
+            emit.get().accept("partial");
+            finish.release();
+            assertEquals("fresh", fresh.get(2, TimeUnit.SECONDS));
+            assertNull(callbackFailure.get());
+            assertEquals(0, staleCallbacks.get());
+        }
+    }
+
+    @Test public void progressCompletionWaitsForAnActiveCallbackAndRejectsLaterSnapshots() throws Exception {
+        try (TranslationDispatcher queue = new TranslationDispatcher(2)) {
+            Semaphore finish = new Semaphore(0);
+            Semaphore releaseProgress = new Semaphore(0);
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch enteredProgress = new CountDownLatch(1);
+            AtomicReference<Consumer<String>> emit = new AtomicReference<>();
+            BlockingQueue<String> events = new LinkedBlockingQueue<>();
+            CompletableFuture<String> result = new CompletableFuture<>();
+            queue.submit("serialized progress", false, () -> true, 5_000, (remaining, progress) -> {
+                emit.set(progress);
+                started.countDown();
+                finish.acquire();
+                return "final";
+            }, new TranslationDispatcher.Callback() {
+                @Override public void progressed(String value) {
+                    events.add("progress starts");
+                    enteredProgress.countDown();
+                    try { releaseProgress.acquire(); }
+                    catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+                    events.add("progress ends");
+                }
+                @Override public void completed(String value, Throwable error) {
+                    result.completeExceptionally(new AssertionError("Metadata overload must be used"));
+                }
+                @Override public void completed(String value, Throwable error, boolean fromCache) {
+                    assertFalse(fromCache);
+                    events.add("completed");
+                    result.complete(value);
+                }
+            });
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            CompletableFuture<Void> producer = CompletableFuture.runAsync(() -> emit.get().accept("partial"));
+            assertTrue(enteredProgress.await(2, TimeUnit.SECONDS));
+            finish.release();
+            // Work completion caches the final result before waiting for its subscriber callback.
+            // Another independent request must still be able to run while that callback is blocked.
+            assertEquals("result 1", request(queue, "independent", new AtomicInteger()));
+            assertFalse(result.isDone());
+            releaseProgress.release();
+            producer.get(2, TimeUnit.SECONDS);
+            assertEquals("final", result.get(2, TimeUnit.SECONDS));
+            emit.get().accept("late");
+            assertEquals("progress starts", take(events));
+            assertEquals("progress ends", take(events));
+            assertEquals("completed", take(events));
+            assertTrue(events.isEmpty());
+        }
+    }
 
     @Test public void queuedDeadlineReportsTimeoutWithoutRequestingOrFreeingRunningSlots() throws Exception {
         try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
@@ -625,6 +868,24 @@ public class TranslationDispatcherTest {
         T value = queue.poll(2, TimeUnit.SECONDS);
         assertNotNull("Timed out waiting for work", value);
         return value;
+    }
+
+    private static final class ProgressRecorder implements TranslationDispatcher.Callback {
+        final BlockingQueue<String> progress = new LinkedBlockingQueue<>();
+        final CompletableFuture<String> result = new CompletableFuture<>();
+        final CompletableFuture<Boolean> cached = new CompletableFuture<>();
+
+        @Override public void progressed(String value) { progress.add(value); }
+
+        @Override public void completed(String value, Throwable error) {
+            result.completeExceptionally(new AssertionError("Metadata overload must be used"));
+        }
+
+        @Override public void completed(String value, Throwable error, boolean fromCache) {
+            cached.complete(fromCache);
+            if (error == null) result.complete(value);
+            else result.completeExceptionally(error);
+        }
     }
 
     private static final class PausedExecutor extends ScheduledThreadPoolExecutor {

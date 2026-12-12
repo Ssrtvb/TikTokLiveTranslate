@@ -45,16 +45,6 @@ final class Reflect {
         }
     }
 
-    /** Public methods, own and inherited, whose signatures load; see {@link #methods}. */
-    static Method[] publicMethods(Class<?> type) {
-        try {
-            return usable(type, type.getMethods());
-        } catch (Throwable error) {
-            skipped(type, -1, error);
-            return new Method[0];
-        }
-    }
-
     /** Declared fields whose types load; see {@link #methods}. */
     static Field[] fields(Class<?> type) {
         Field[] all;
@@ -156,10 +146,6 @@ final class Reflect {
         } catch (Throwable ignored) {
             return null;
         }
-    }
-
-    static boolean callBoolean(Object target, String name) {
-        return Boolean.TRUE.equals(call(target, name));
     }
 
     static Object get(Object target, String name) {

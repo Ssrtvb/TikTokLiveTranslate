@@ -5,7 +5,8 @@ final class LiveTranslationPolicy {
     private LiveTranslationPolicy() { }
 
     static boolean translatable(String value) {
-        return value != null && value.length() <= 4000 && value.codePoints().anyMatch(Character::isLetter);
+        return value != null && value.length() <= 4000
+                && LiveEmojiCodes.strip(value).codePoints().anyMatch(Character::isLetter);
     }
 
     /** A native rebind may have already supplied a new row limit; preserve that newer value. */

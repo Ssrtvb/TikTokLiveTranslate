@@ -88,25 +88,6 @@ final class DexFinder {
         return hits;
     }
 
-    /** Methods that reference {@code className} via const-class, new-instance, check-cast or instance-of. */
-    List<Hit> methodsReferencing(String className) {
-        List<Hit> hits = new ArrayList<>();
-        String descriptor = "L" + className.replace('.', '/') + ";";
-        for (ByteBuffer dex : dexes) {
-            int string = findString(dex, descriptor);
-            if (string < 0) continue;
-            int type = findType(dex, string);
-            if (type < 0) continue;
-            scanCode(dex, (unit, position, opcode, start) -> {
-                if (opcode == 0x1c || opcode == 0x1f || opcode == 0x22) {
-                    return (dex.getShort(start + position * 2 + 2) & 0xffff) == type;
-                }
-                return opcode == 0x20 && (dex.getShort(start + position * 2 + 2) & 0xffff) == type;
-            }, hits);
-        }
-        return hits;
-    }
-
     /** Methods that invoke any method named {@code methodName} declared on {@code className}. */
     List<Hit> methodsCalling(String className, String methodName) {
         List<Hit> hits = new ArrayList<>();

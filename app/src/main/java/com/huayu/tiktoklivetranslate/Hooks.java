@@ -2,15 +2,9 @@ package com.huayu.tiktoklivetranslate;
 
 import android.util.Log;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.WeakHashMap;
 
 /**
  * The few hook primitives the module needs, independent of the Xposed API flavour.
@@ -89,14 +83,7 @@ final class Hooks {
     }
 
     private static final String TAG = "TikTokLiveTranslate";
-    private static final Map<Object, Map<String, Object>> EXTRAS = Collections.synchronizedMap(new WeakHashMap<>());
     private static volatile Backend backend;
-
-    /** Which entry point runs the module (modern libxposed API or the legacy bridge), for bug reports. */
-    static String backendName() {
-        Backend active = backend;
-        return active == null ? "none" : active.getClass().getName();
-    }
 
     private Hooks() { }
 
@@ -140,15 +127,6 @@ final class Hooks {
         }
     }
 
-    static int hookConstructors(Class<?> type, Hook hook) {
-        int count = 0;
-        for (Constructor<?> constructor : Reflect.constructors(type)) {
-            hook(constructor, hook);
-            count++;
-        }
-        return count;
-    }
-
     /** {@code findAndHook(type, "name", ParamType.class, ..., hook)} for a method declared by {@code type}. */
     static void findAndHook(Class<?> type, String name, Object... typesAndHook) {
         Class<?>[] parameters = new Class<?>[typesAndHook.length - 1];
@@ -160,50 +138,12 @@ final class Hooks {
         }
     }
 
-    static Hook constant(Object value) {
-        return new Hook() {
-            @Override protected void before(Call call) { call.setResult(value); }
-        };
-    }
-
     /** A class by name; a TikTok class that moved to another package is found by its simple name. */
     static Class<?> findClass(String name, ClassLoader loader) {
         try {
             return Class.forName(name, false, loader == null ? ClassLoader.getSystemClassLoader() : loader);
         } catch (ClassNotFoundException | LinkageError missing) {
             return Relocated.find(name, loader);
-        }
-    }
-
-    static void setField(Object target, String name, Object value) {
-        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
-            try {
-                Field field = type.getDeclaredField(name);
-                field.setAccessible(true);
-                field.set(target, value);
-                return;
-            } catch (NoSuchFieldException | LinkageError next) {
-                // Keep looking in the superclass.
-            } catch (IllegalAccessException error) {
-                throw new IllegalStateException(error);
-            }
-        }
-        throw new NoSuchFieldError(name);
-    }
-
-    /** Values the module remembers for a TikTok object, dropped together with the object. */
-    static Object getExtra(Object target, String key) {
-        synchronized (EXTRAS) {
-            Map<String, Object> values = EXTRAS.get(target);
-            return values == null ? null : values.get(key);
-        }
-    }
-
-    static void setExtra(Object target, String key, Object value) {
-        synchronized (EXTRAS) {
-            Map<String, Object> values = EXTRAS.get(target);
-            if (values == null) EXTRAS.put(target, values = new HashMap<>());
-            values.put(key, value);
         }
     }
 

@@ -30,18 +30,6 @@ final class Safe {
         };
     }
 
-    /** A pre-draw listener that lets the frame draw if it fails. */
-    static android.view.ViewTreeObserver.OnPreDrawListener preDraw(String where, android.view.ViewTreeObserver.OnPreDrawListener listener) {
-        return () -> {
-            try {
-                return listener.onPreDraw();
-            } catch (Throwable error) {
-                log(where, error);
-                return true;
-            }
-        };
-    }
-
     static void log(String where, Throwable error) {
         try {
             RuntimeLog.log(where + " failed: " + error);

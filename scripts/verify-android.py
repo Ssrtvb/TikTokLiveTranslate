@@ -12,7 +12,7 @@ module configuration, retrieve real API settings, change Xposed module enablemen
 uninstall packages, build APKs, or start/stop an emulator. Installation uses -r -t
 to preserve existing app data. The fixture restores its own public settings after
 testing; TikTok is not needed. Requires Python 3.9+ and an already running device.
-By default all 41 scenarios run. --skip-retry runs 34 and verifies that seven
+By default all 57 scenarios run. --skip-retry runs 50 and verifies that seven
 retry-related scenarios were explicitly skipped, including the failure-row check.
 """
 
@@ -31,18 +31,22 @@ import time
 PROJECT = Path(__file__).resolve().parents[1]
 APPLICATION_ID = "com.huayu.tiktoklivetranslate"
 RUNNER = APPLICATION_ID + ".LiveTranslationInstrumentation"
-EXPECTED_TESTS = 41
+EXPECTED_TESTS = 57
 RETRY_TESTS = 7
 EXPECTED_SCREENSHOTS = {
     "incoming-progress.png",
     "incoming-translated.png",
+    "incoming-nonstream-reveal.png",
+    "incoming-stream-preview.png",
+    "incoming-stream-incomplete.png",
+    "incoming-buffered-reveal.png",
 } | {
     "live-settings-{}-{}.png".format(theme, state)
     for theme in ("light", "dark")
     for state in (
         "page", "translation-error", "skip-languages-sheet",
-        "skip-languages", "models-error", "keyboard",
-        "prompt", "timeout", "translation-color",
+        "skip-languages", "skip-languages-custom", "models-error", "keyboard",
+        "prompt", "timeout", "translation-color", "animation-settings", "more",
     )
 }
 
@@ -72,7 +76,7 @@ def arguments():
     parser.add_argument("--timeout", type=int, default=600,
                         help="instrumentation timeout in seconds (default: 600)")
     parser.add_argument("--skip-retry", action="store_true",
-                        help="skip seven retry-related scenarios; run and require the other 34")
+                        help="skip seven retry-related scenarios; run and require the other 50")
     return parser.parse_args()
 
 

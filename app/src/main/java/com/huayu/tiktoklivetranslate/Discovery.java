@@ -104,15 +104,6 @@ final class Discovery {
         return NONE.equals(saved) ? Collections.emptyList() : Arrays.asList(saved.split(","));
     }
 
-    static Class<?> firstClass(ClassLoader loader, String literal) {
-        for (String name : classesUsing(literal)) {
-            try {
-                return Class.forName(name, false, loader);
-            } catch (Throwable ignored) { }
-        }
-        return null;
-    }
-
     private static DexFinder finder() {
         if (finder == null) {
             java.util.Set<String> paths = new java.util.LinkedHashSet<>();

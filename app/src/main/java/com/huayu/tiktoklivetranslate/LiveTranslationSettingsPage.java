@@ -1,5 +1,7 @@
 package com.huayu.tiktoklivetranslate;
 
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -9,12 +11,14 @@ import android.view.View;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -40,6 +44,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private final boolean chinese;
     private final LinearLayout profiles;
     private final Toggle receive;
+    private final Toggle translateOwnComments;
+    private final TextView animatedTranslation;
     private final Toggle send;
     private final TextView receiveLanguage;
     private final TextView excludedReceiveLanguages;
@@ -78,6 +84,11 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         receive = ui.toggle(behavior, t("自动翻译收到的评论", "Translate incoming comments"),
                 t("在直播原评论下方显示译文。需要翻译的文字会发送到所选服务。", "Show translations below the original comments. Text to translate is sent to the selected service."),
                 AiTranslationSettings::receiveEnabled, value -> save(() -> AiTranslationSettings.setReceiveEnabled(value)));
+        translateOwnComments = ui.toggle(behavior, t("翻译自己发送的评论", "Translate my own comments"),
+                t("仅影响直播间收到的自己评论，不影响输入框的手动翻译。", "Only affects your own comments received in the live room, not manual composer translation."),
+                AiTranslationSettings::translateOwnCommentsEnabled,
+                value -> save(() -> AiTranslationSettings.setTranslateOwnCommentsEnabled(value)));
+        animatedTranslation = navigation(behavior, t("逐段显示译文", "Reveal translations gradually"), this::editAnimationSettings);
         receiveLanguage = navigation(behavior, t("接收目标语言", "Incoming language"), () -> chooseLanguage(false));
         excludedReceiveLanguages = navigation(behavior, t("不翻译语言", "Languages to skip"), this::chooseExcludedLanguages);
         send = ui.toggle(behavior, t("发送评论翻译按钮", "Translate outgoing comments"),
@@ -90,6 +101,9 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         translationColor = navigation(behavior, t("译文颜色", "Translation color"), this::editTranslationColor);
         ui.header(this, t("模型配置", "Model configurations"));
         profiles = ui.card(this);
+        LinearLayout more = ui.card(this);
+        ((LayoutParams) more.getLayoutParams()).topMargin = dp(24);
+        navigation(more, t("更多", "More"), this::editMorePage);
         refresh();
     }
 
@@ -107,6 +121,9 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
     private void refresh() {
         receive.setChecked(AiTranslationSettings.receiveEnabled(), false);
+        translateOwnComments.setChecked(AiTranslationSettings.translateOwnCommentsEnabled(), false);
+        animatedTranslation.setText(AiTranslationSettings.animatedTranslationEnabled()
+                ? revealTimingLabel() : t("已关闭", "Off"));
         send.setChecked(AiTranslationSettings.sendEnabled(), false);
         receiveLanguage.setText(languageLabel(AiTranslationSettings.receiveLanguage()));
         excludedReceiveLanguages.setText(excludedLanguagesLabel());
@@ -128,6 +145,93 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
     private TextView navigation(LinearLayout parent, String title, Runnable action) {
         return ui.navigation(parent, title, null, view -> action.run());
+    }
+
+    private String revealTimingLabel() {
+        return AiTranslationSettings.revealAfterComplete()
+                ? t("完整返回后播放", "After the complete result") : t("边接收边显示", "As text arrives");
+    }
+
+    private String revealDurationLabel(int millis) { return millis + t(" 毫秒", " ms"); }
+
+    private String revealStyleLabel() {
+        return AiTranslationSettings.revealByCharacter()
+                ? t("逐字", "Character by character") : t("小段", "Small chunks");
+    }
+
+    private void editAnimationSettings() {
+        LinearLayout page = column();
+        page.setPadding(0, dp(8), 0, dp(20));
+        note(page, t("只影响收到评论的显示，不改变 API 的流式传输设置。非流式服务始终等完整返回；缓存中的成功译文直接显示。",
+                "Only changes incoming comment presentation, not API streaming. Non-streaming services always wait for the complete result. Cached translations appear immediately."));
+        LinearLayout master = ui.card(page);
+        LinearLayout options = column();
+        ui.toggle(master, t("启用逐段显示", "Enable gradual reveal"),
+                t("逐步显示收到评论的译文；关闭后一次显示完整译文。", "Reveal incoming translations gradually. Turn off to show the complete translation at once."),
+                AiTranslationSettings::animatedTranslationEnabled, value -> {
+                    save(() -> AiTranslationSettings.setAnimatedTranslationEnabled(value));
+                    options.setVisibility(AiTranslationSettings.animatedTranslationEnabled() ? VISIBLE : GONE);
+                });
+        page.addView(options, new LayoutParams(-1, -2));
+        ui.header(options, t("动画设置", "Animation settings"));
+        LinearLayout fields = ui.card(options);
+        TextView timing = navigation(fields, t("显示时机", "When to reveal"), () -> { });
+        TextView duration = navigation(fields, t("播放时长", "Playback duration"), () -> { });
+        TextView style = navigation(fields, t("显示方式", "Reveal style"), () -> { });
+        Runnable update = () -> {
+            options.setVisibility(AiTranslationSettings.animatedTranslationEnabled() ? VISIBLE : GONE);
+            timing.setText(revealTimingLabel());
+            duration.setText(revealDurationLabel(AiTranslationSettings.revealDurationMillis()));
+            style.setText(revealStyleLabel());
+        };
+        ((View) timing.getParent()).setOnClickListener(Safe.click("settings", view ->
+                choose(t("显示时机", "When to reveal"), new String[]{"live", "complete"},
+                        new String[]{t("边接收边显示", "As text arrives"), t("完整返回后播放", "After the complete result")},
+                        AiTranslationSettings.revealAfterComplete() ? "complete" : "live", value -> {
+                            if (save(() -> AiTranslationSettings.setRevealAfterComplete("complete".equals(value)))) update.run();
+                        })));
+        ((View) duration.getParent()).setOnClickListener(Safe.click("settings", view -> chooseRevealDuration(update)));
+        ((View) style.getParent()).setOnClickListener(Safe.click("settings", view ->
+                choose(t("显示方式", "Reveal style"), new String[]{"character", "chunks"},
+                        new String[]{t("逐字", "Character by character"), t("小段（默认）", "Small chunks (default)")},
+                        AiTranslationSettings.revealByCharacter() ? "character" : "chunks", value -> {
+                            if (save(() -> AiTranslationSettings.setRevealByCharacter("character".equals(value)))) update.run();
+                        })));
+        note(options, t("播放时长和显示方式用于完整成功后的本地动画，新动画开始时生效。实时接收阶段按服务进度更新；输入框仍在翻译完整成功后回填。",
+                "Duration and style apply when a local animation starts after a successful result. Live previews follow the service's progress. The composer still fills only after a complete successful translation."));
+        update.run();
+        ui.openPage(t("逐段显示译文", "Reveal translations gradually"), page);
+    }
+
+    private void chooseRevealDuration(Runnable update) {
+        String[] values = {"300", "600", "1200", "custom"};
+        String[] labels = {revealDurationLabel(300), revealDurationLabel(600) + t("（默认）", " (default)"),
+                revealDurationLabel(1200), t("自定义", "Custom")};
+        String current = Integer.toString(AiTranslationSettings.revealDurationMillis());
+        choose(t("播放时长", "Playback duration"), values, labels,
+                index(values, current) < 0 ? "custom" : current, value -> {
+                    if (!"custom".equals(value)) {
+                        if (save(() -> AiTranslationSettings.setRevealDurationMillis(Integer.parseInt(value)))) update.run();
+                        return;
+                    }
+                    input(t("自定义播放时长（100–5000 毫秒）", "Custom playback duration (100–5000 ms)"),
+                            Integer.toString(AiTranslationSettings.revealDurationMillis()), InputType.TYPE_CLASS_NUMBER, text -> {
+                                int millis;
+                                try { millis = Integer.parseInt(text); }
+                                catch (NumberFormatException error) {
+                                    return t("请输入 100–5000 之间的整数毫秒数", "Enter a whole number from 100 to 5000 ms");
+                                }
+                                if (!text.matches("[0-9]+") || millis < AiTranslationSettings.MIN_REVEAL_DURATION_MILLIS
+                                        || millis > AiTranslationSettings.MAX_REVEAL_DURATION_MILLIS) {
+                                    return t("请输入 100–5000 之间的整数毫秒数", "Enter a whole number from 100 to 5000 ms");
+                                }
+                                if (!save(() -> AiTranslationSettings.setRevealDurationMillis(millis))) {
+                                    return t("无法保存设置", "Could not save settings");
+                                }
+                                update.run();
+                                return null;
+                            });
+                });
     }
 
     private void chooseLanguage(boolean outgoing) {
@@ -161,9 +265,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
     private String excludedLanguagesLabel() {
         List<String> values = AiTranslationSettings.excludedReceiveLanguages();
-        String selection = values.isEmpty() ? t("无", "None") : values.size() == 1
+        return values.isEmpty() ? t("无", "None") : values.size() == 1
                 ? excludedLanguageLabel(values.get(0)) : t("已选 ", "Selected: ") + values.size();
-        return AiTranslationSettings.excludedReceiveLanguagesDefault() ? t("默认：", "Default: ") + selection : selection;
     }
 
     private String excludedLanguageLabel(String code) {
@@ -171,32 +274,49 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             case "th": return "ไทย";
             case "el": return "Ελληνικά";
             case "he": return "עברית";
-            default: return languageLabel(code);
+            default:
+                String label = languageLabel(code);
+                return label.equals(code) ? Locale.forLanguageTag(code)
+                        .getDisplayLanguage(chinese ? Locale.SIMPLIFIED_CHINESE : Locale.ENGLISH) : label;
         }
     }
 
     private void chooseExcludedLanguages() {
         LinearLayout content = column();
         heading(content, t("不翻译语言", "Languages to skip"));
-        note(content, t("仅跳过收到的评论，不影响手动翻译输入框。默认跟随接收目标语言，可多选或清空。简体和繁体独立选择；“你好”等共用字在任一中文被选中时跳过。混合语言、简繁混用或无法确定的评论仍会翻译。",
-                "Skip incoming comments only; manual composer translation stays available. The default follows the incoming language. Select several or clear all. Simplified and Traditional Chinese are separate; shared characters such as 你好 are skipped when either is selected. Mixed languages, mixed Chinese scripts and uncertain comments are still translated."));
+        note(content, t("仅跳过收到的评论，不影响手动翻译输入框。可多选，取消全部勾选并清空自定义代码后保存，即可允许所有语言翻译。简体和繁体独立选择；“你好”等共用字在任一中文被选中时跳过。混合语言、简繁混用或无法确定的评论仍会翻译。",
+                "Skip incoming comments only; manual composer translation stays available. Select several languages, or uncheck all, clear custom codes and save to allow every language. Simplified and Traditional Chinese are separate; shared characters such as 你好 are skipped when either is selected. Mixed languages, mixed Chinese scripts and uncertain comments are still translated."));
         Set<String> selected = new LinkedHashSet<>(AiTranslationSettings.excludedReceiveLanguages());
         LinearLayout list = column();
-        navigation(list, t("恢复默认（跟随接收目标语言）", "Use default (follow incoming language)"), () -> {
-            if (save(() -> AiTranslationSettings.setExcludedReceiveLanguages(null))) ui.closeSheet();
-        });
-        navigation(list, t("清空（所有语言均可翻译）", "Clear (allow every language)"), () -> {
-            if (save(() -> AiTranslationSettings.setExcludedReceiveLanguages(java.util.Collections.emptyList()))) ui.closeSheet();
-        });
-        for (String code : LiveTranslationLanguagePolicy.supportedCodes()) {
-            ui.toggle(list, excludedLanguageLabel(code), null, () -> selected.contains(code), value -> {
+        List<String> presets = Arrays.asList(LANGUAGE_CODES);
+        for (String code : presets) {
+            ui.toggle(list, languageLabel(code), null, () -> selected.contains(code), value -> {
                 if (value) selected.add(code);
                 else selected.remove(code);
             });
         }
+        List<String> custom = new ArrayList<>();
+        for (String code : selected) if (!presets.contains(code)) custom.add(code);
+        EditText customLanguages = field(list, t("自定义语言", "Custom languages"), String.join(", ", custom), false, false);
+        customLanguages.setHint(t("语言代码，如 th, it", "Language codes, e.g. th, it"));
+        customLanguages.setContentDescription(t("自定义语言，输入语言代码，用逗号或空格分隔", "Custom languages. Enter language codes separated by commas or spaces"));
+        customLanguages.setFilters(new InputFilter[]{new InputFilter.LengthFilter(512)});
         content.addView(ui.capped(list));
         button(content, t("保存", "Save"), () -> {
-            if (save(() -> AiTranslationSettings.setExcludedReceiveLanguages(new ArrayList<>(selected)))) ui.closeSheet();
+            Set<String> languages = new LinkedHashSet<>();
+            for (String code : presets) if (selected.contains(code)) languages.add(code);
+            String text = customLanguages.getText().toString().trim();
+            for (String value : text.isEmpty() ? new String[0] : text.split("[\\s,，、;；]+")) {
+                if (value.isEmpty()) continue;
+                String code = LiveTranslationLanguagePolicy.canonical(value);
+                if (code.isEmpty() || value.length() > 64) {
+                    customLanguages.setError(t("暂不支持识别此语言，请检查语言代码", "This language cannot be identified locally. Check the language code"));
+                    customLanguages.requestFocus();
+                    return;
+                }
+                languages.add(code);
+            }
+            if (save(() -> AiTranslationSettings.setExcludedReceiveLanguages(new ArrayList<>(languages)))) ui.closeSheet();
         });
         ui.openSheet(content);
     }
@@ -282,22 +402,50 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         // Let an eight-digit pasted color remain visible so validation can reject it,
         // rather than silently truncating it into a different, apparently valid color.
         hex.setFilters(new InputFilter[]{new InputFilter.LengthFilter(32)});
-        note(page, t("使用 #RRGGBB 格式，例如 #BDE6FF；留空使用默认浅蓝色。选择下方颜色或输入色值可即时预览，点击保存后生效。",
-                "Use #RRGGBB, for example #BDE6FF. Leave blank for the default light blue. Pick a color or enter a value to preview it, then save to apply."));
+        ColorPicker picker = new ColorPicker(color -> hex.setText(String.format(Locale.ROOT, "#%06X", color & 0xFFFFFF)));
+        fields.addView(picker, new LayoutParams(-1, -2));
+        note(page, t("拖动颜色滑块、选择预设或输入 #RRGGBB 可即时预览。留空使用默认浅蓝色；保存后生效，返回放弃修改。",
+                "Drag the color sliders, choose a preset or enter #RRGGBB to preview. Leave blank for the default light blue. Save to apply; going back discards edits."));
         LinearLayout choices = ui.card(page);
-        String[] colors = {"", "#BDE6FF", "#76E4BC", "#FFD166", "#FF9FC9", "#FFFFFF"};
-        String[] names = {t("默认（浅蓝）", "Default (light blue)"), t("浅蓝", "Light blue"), t("薄荷绿", "Mint green"),
-                t("暖黄", "Warm yellow"), t("粉色", "Pink"), t("白色", "White")};
+        choices.setPadding(dp(6), dp(6), dp(6), dp(6));
+        choices.setShowDividers(SHOW_DIVIDER_NONE);
+        String[] colors = {"", "#76E4BC", "#FFD166", "#FF9FC9", "#FFFFFF", "#C4B5FD"};
+        String[] names = {t("默认（浅蓝）", "Default (light blue)"), t("薄荷绿", "Mint green"),
+                t("暖黄", "Warm yellow"), t("粉色", "Pink"), t("白色", "White"), t("淡紫", "Lavender")};
+        TextView[] presets = new TextView[colors.length];
+        for (int start = 0; start < colors.length; start += 3) {
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(HORIZONTAL);
+            choices.addView(row, new LayoutParams(-1, -2));
+            for (int index = start; index < Math.min(start + 3, colors.length); index++) {
+                String color = colors[index];
+                TextView preset = colorPreset(names[index], TranslationAppearance.resolveColor(color), () -> hex.setText(color));
+                LayoutParams params = new LayoutParams(0, -1, 1);
+                params.setMargins(dp(4), dp(4), dp(4), dp(4));
+                row.addView(preset, params);
+                presets[index] = preset;
+            }
+        }
         Runnable refreshPreview = () -> {
             String normalized;
             try { normalized = TranslationAppearance.normalizeColor(hex.getText().toString()); }
             catch (IllegalArgumentException error) { return; }
             hex.setError(null);
-            preview.setTextColor(TranslationAppearance.resolveColor(normalized));
-            choices.removeAllViews();
+            int color = TranslationAppearance.resolveColor(normalized);
+            preview.setTextColor(color);
+            picker.setColor(color);
             for (int i = 0; i < colors.length; i++) {
-                String color = colors[i];
-                choice(choices, names[i], normalized.equals(color), () -> hex.setText(color));
+                TextView preset = presets[i];
+                boolean selected = normalized.equals(colors[i]);
+                if (preset.getBackground() == null || preset.isSelected() != selected) {
+                    preset.setSelected(selected);
+                    android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+                    shape.setColor(selected ? palette.pressed : palette.card);
+                    shape.setCornerRadius(dp(10));
+                    shape.setStroke(dp(selected ? 2 : 1), selected ? palette.textPrimary : palette.hairline);
+                    preset.setBackground(new android.graphics.drawable.RippleDrawable(
+                            android.content.res.ColorStateList.valueOf(palette.pressed), shape, null));
+                }
             }
         };
         hex.addTextChangedListener(watcher(refreshPreview));
@@ -313,6 +461,124 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             if (save(() -> AiTranslationSettings.setTranslationColor(normalized))) ui.closePage();
         });
         ui.openPage(t("译文颜色", "Translation color"), page);
+    }
+
+    private TextView colorPreset(String name, int color, Runnable pick) {
+        TextView view = new TextView(activity);
+        view.setText(name);
+        view.setTextColor(palette.textPrimary);
+        view.setTextSize(12);
+        view.setTypeface(Fonts.regular(activity));
+        view.setGravity(Gravity.CENTER);
+        view.setMinHeight(dp(48));
+        view.setPadding(dp(4), dp(8), dp(4), dp(8));
+        android.graphics.drawable.GradientDrawable swatch = new android.graphics.drawable.GradientDrawable();
+        swatch.setColor(color);
+        swatch.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        swatch.setStroke(dp(1), 0x55333333);
+        swatch.setBounds(0, 0, dp(14), dp(14));
+        view.setCompoundDrawables(null, swatch, null, null);
+        view.setCompoundDrawablePadding(dp(4));
+        view.setFocusable(true);
+        view.setOnClickListener(Safe.click("settings", ignored -> pick.run()));
+        view.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName("android.widget.RadioButton");
+                info.setCheckable(true);
+                info.setChecked(host.isSelected());
+            }
+        });
+        return view;
+    }
+
+    /** Native sliders keep touch, keyboard and screen-reader color selection available. */
+    private final class ColorPicker extends LinearLayout {
+        private final SeekBar[] channels = new SeekBar[3];
+        private final android.graphics.drawable.GradientDrawable[] tracks = new android.graphics.drawable.GradientDrawable[3];
+        private final TextView[] values = new TextView[3];
+        private final Consumer<Integer> picked;
+        private boolean updating;
+
+        ColorPicker(Consumer<Integer> picked) {
+            super(activity);
+            this.picked = picked;
+            setOrientation(VERTICAL);
+            setPadding(dp(18), dp(2), dp(18), dp(6));
+            String[] names = {t("红色 R", "Red R"), t("绿色 G", "Green G"), t("蓝色 B", "Blue B")};
+            for (int i = 0; i < channels.length; i++) {
+                LinearLayout row = new LinearLayout(activity);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                addView(row, new LayoutParams(-1, dp(48)));
+                TextView name = new TextView(activity);
+                name.setText(names[i]);
+                name.setTextColor(palette.textSecondary);
+                name.setTextSize(13);
+                name.setTypeface(Fonts.regular(activity));
+                name.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                row.addView(name, new LayoutParams(dp(58), -2));
+                SeekBar channel = new SeekBar(activity);
+                channel.setMax(255);
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    channel.setMinHeight(dp(6));
+                    channel.setMaxHeight(dp(6));
+                }
+                channel.setMinimumHeight(dp(48));
+                channel.setContentDescription(names[i]);
+                channel.setThumbTintList(android.content.res.ColorStateList.valueOf(palette.textPrimary));
+                android.graphics.drawable.GradientDrawable track = new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{android.graphics.Color.BLACK, android.graphics.Color.WHITE});
+                track.setCornerRadius(dp(3));
+                track.setSize(dp(220), dp(6));
+                channel.setProgressDrawable(track);
+                channel.setProgressTintList(null);
+                channel.setProgressBackgroundTintList(null);
+                tracks[i] = track;
+                row.addView(channel, new LayoutParams(0, dp(48), 1));
+                TextView value = new TextView(activity);
+                value.setTextColor(palette.textSecondary);
+                value.setTextSize(13);
+                value.setTypeface(Fonts.regular(activity));
+                value.setGravity(Gravity.END);
+                value.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                row.addView(value, new LayoutParams(dp(34), -2));
+                channels[i] = channel;
+                values[i] = value;
+                channel.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                        if (!updating && fromUser) ColorPicker.this.picked.accept(currentColor());
+                    }
+                    @Override public void onStartTrackingTouch(SeekBar seekBar) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                        getParent().requestDisallowInterceptTouchEvent(false);
+                    }
+                });
+            }
+        }
+
+        private int currentColor() {
+            return android.graphics.Color.rgb(channels[0].getProgress(), channels[1].getProgress(), channels[2].getProgress());
+        }
+
+        void setColor(int color) {
+            updating = true;
+            try {
+                for (int i = 0; i < channels.length; i++) {
+                    int shift = (2 - i) * 8;
+                    int value = color >> shift & 255;
+                    channels[i].setProgress(value);
+                    values[i].setText(String.format(Locale.ROOT, "%d", value));
+                    int minimum = color & ~(255 << shift);
+                    int maximum = minimum | (255 << shift);
+                    // Replacing the drawable during a drag resets its bounds to the
+                    // full touch-target height. Keep its laid-out track and recolor it.
+                    tracks[i].setColors(new int[]{minimum, maximum});
+                }
+            } finally { updating = false; }
+        }
     }
 
     /** The same radio rows and bottom panel used by the module's quality and refresh controls. */
@@ -360,6 +626,9 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         EditText name = field(fields, t("配置名称", "Configuration name"), draft.name, false, false);
         TextView protocol = navigation(fields, t("接口协议", "Protocol"), () -> { });
         protocol.setText(protocolName(draft.protocol));
+        ui.toggle(fields, t("流式传输", "Streaming"),
+                t("按服务支持选择；不支持流式时请关闭", "Choose according to service support; turn off if streaming is unsupported"),
+                () -> draft.streamingEnabled, value -> draft.streamingEnabled = value);
         EditText url = field(fields, t("API 地址", "API URL"), draft.url, false, false);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         EditText key = field(fields, "API Key", "", true, false);
@@ -548,6 +817,83 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         });
     }
 
+    /** Additional maintenance and project information kept separate from live controls. */
+    private void editMorePage() {
+        LinearLayout page = column();
+        page.setPadding(0, dp(8), 0, dp(20));
+        note(page, t("版本、备份和项目链接。备份包含 API Key，请妥善保管。",
+                "Version, backups and project links. Backups contain API keys; keep them private."));
+
+        LinearLayout about = ui.card(page);
+        ui.navigation(about, t("版本", "Version"),
+                "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", null);
+        navigation(about, t("项目 GitHub", "Project GitHub"), this::openGitHub);
+
+        ui.header(page, t("设置备份", "Settings backup"));
+        LinearLayout backup = ui.card(page);
+        navigation(backup, t("导出设置", "Export settings"), this::confirmExport);
+        navigation(backup, t("导入设置", "Import settings"), this::confirmImport);
+
+        ui.header(page, t("重置", "Reset"));
+        LinearLayout danger = ui.card(page);
+        navigation(danger, t("重置所有设置", "Reset all settings"), this::confirmReset);
+        ui.openPage(t("更多", "More"), page);
+    }
+
+    private void confirmExport() {
+        LinearLayout content = column();
+        heading(content, t("导出设置", "Export settings"));
+        note(content, t("导出的 JSON 文件包含全部设置和明文 API Key。任何获得文件的人都可能使用你的密钥并产生费用。请妥善保管，不要分享或公开上传。确认后继续导出。",
+                "The exported JSON file contains all settings and API keys in plain text. Anyone with this file may use your keys and incur charges. Keep it private; do not share it or upload it publicly. Continue only if you want to export it."));
+        button(content, t("导出", "Export"), () -> {
+            ui.closeSheet();
+            activity.exportTranslationSettings();
+        });
+        navigation(content, t("取消", "Cancel"), ui::closeSheet);
+        ui.openSheet(content);
+    }
+
+    private void confirmImport() {
+        LinearLayout content = column();
+        heading(content, t("导入设置", "Import settings"));
+        note(content, t("导入会替换全部直播翻译设置，并恢复文件中的 API Key。请只导入可信备份。",
+                "Importing replaces all LIVE translation settings and restores the API keys in the file. Only import backups you trust."));
+        button(content, t("选择 JSON 文件", "Choose JSON file"), () -> {
+            ui.closeSheet();
+            activity.importTranslationSettings();
+        });
+        navigation(content, t("取消", "Cancel"), ui::closeSheet);
+        ui.openSheet(content);
+    }
+
+    private void confirmReset() {
+        LinearLayout content = column();
+        heading(content, t("重置所有设置？", "Reset all settings?"));
+        note(content, t("将删除全部模型配置和 API Key，并恢复直播翻译、语言、提示词、动画与颜色等全部设置的默认值。此操作无法撤销。",
+                "This deletes every model configuration and API key and restores all defaults, including translation, languages, prompt, animation and color. This cannot be undone."));
+        button(content, t("重置全部设置", "Reset all settings"), () -> {
+            if (activity.isSettingsTransferBusy()) {
+                toast(t("正在导入或导出，请稍候", "Import or export is in progress. Please wait."));
+                return;
+            }
+            if (save(AiTranslationSettings::reset)) {
+                ui.closeSheet();
+                toast(t("已重置所有设置", "All settings reset"));
+            }
+        });
+        navigation(content, t("取消", "Cancel"), ui::closeSheet);
+        ui.openSheet(content);
+    }
+
+    private void openGitHub() {
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://github.com/Ssrtvb/TikTokLiveTranslate")));
+        } catch (ActivityNotFoundException error) {
+            toast(t("没有可打开链接的应用", "No app can open this link"));
+        }
+    }
+
     private void input(String title, String value, int type, java.util.function.Function<String, String> save) {
         LinearLayout content = column();
         heading(content, title);
@@ -672,7 +1018,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 : t("无法翻译，请检查模型配置和网络", "Could not translate. Check the configuration and connection");
     }
 
-    private String[] effortNames() { return new String[]{t("自动", "Auto"), t("低", "Low"), t("中", "Medium"), t("高", "High"), "XHigh", "Max", t("自定义", "Custom")}; }
+    private String[] effortNames() { return new String[]{t("自动", "Auto"), t("低", "Low"), t("中", "Medium"), t("高", "High"), t("超高", "XHigh"), t("极高", "Max"), t("自定义", "Custom")}; }
     private String[] formatNames() { String[] names = FORMAT_NAMES.clone(); names[0] = t("自动", "Auto"); names[names.length - 1] = t("自定义 JSON", "Custom JSON"); return names; }
     private String effortLabel(Draft draft) { return "custom".equals(draft.effort) ? draft.custom : label(EFFORTS, effortNames(), draft.effort); }
     private String formatName(String value) { return label(FORMATS, formatNames(), value); }
@@ -700,7 +1046,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         final AiTranslationSettings.Profile previous;
         final String id;
         String name, protocol, url, model, key = "", ua, effort, custom, format, enabledJson, disabledJson;
-        boolean thinkingEnabled;
+        boolean thinkingEnabled, streamingEnabled;
 
         Draft(AiTranslationSettings.Profile value) {
             previous = value;
@@ -716,6 +1062,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             enabledJson = value == null ? "{}" : value.thinkingEnabledJson;
             disabledJson = value == null ? "{}" : value.thinkingDisabledJson;
             thinkingEnabled = value != null && value.thinkingEnabled;
+            streamingEnabled = value != null && value.streamingEnabled;
         }
 
         String apiKey() {
@@ -725,7 +1072,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
         AiTranslationSettings.Profile profile() {
             return new AiTranslationSettings.Profile(id, name, protocol, url, model, apiKey(), effort, ua,
-                    thinkingEnabled, custom, format, enabledJson, disabledJson);
+                    thinkingEnabled, custom, format, enabledJson, disabledJson, streamingEnabled);
         }
     }
 }

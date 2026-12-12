@@ -31,6 +31,9 @@ public class AiModelCatalogTest {
         assertEquals("https://example.test/proxy/v7/models", AiModelCatalog.endpoint(profile("openai_responses", "https://example.test/proxy/v7/responses", "")).toString());
         assertEquals("https://example.test/v1/models", AiModelCatalog.endpoint(profile("claude", "https://example.test/v1/messages", "key")).toString());
         assertEquals("https://example.test/v1beta/models", AiModelCatalog.endpoint(profile("gemini", "https://example.test/v1beta/models/gemini-test:generateContent", "key")).toString());
+        assertEquals("https://example.test/v1beta/models", AiModelCatalog.endpoint(profile("gemini", "https://example.test/v1beta/models/gemini-test:streamGenerateContent?alt=sse", "key")).toString());
+        assertThrows(IOException.class, () -> AiModelCatalog.endpoint(profile("gemini", "https://example.test/v1beta/models/gemini-test:generateContent?alt=sse", "key")));
+        assertThrows(IOException.class, () -> AiModelCatalog.endpoint(profile("gemini", "https://example.test/v1beta/models/gemini-test:streamGenerateContent?key=secret", "key")));
         assertEquals("https://example.test/v1beta/models", AiModelCatalog.endpoint(profile("gemini", "https://example.test/", "key")).toString());
         assertEquals("https://api.openai.com/v1/models", AiModelCatalog.endpoint(profile("openai_responses", "", "")).toString());
     }

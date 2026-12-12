@@ -45,14 +45,10 @@ final class Module {
     }
 
     private static void run(String name, Runnable task) {
-        FeatureStatus.begin(name);
         try {
             task.run();
         } catch (Throwable error) {
-            FeatureStatus.failed(name, FeatureStatus.describe(error));
             RuntimeLog.log(name + " unavailable: " + error);
-        } finally {
-            FeatureStatus.end();
         }
     }
 }

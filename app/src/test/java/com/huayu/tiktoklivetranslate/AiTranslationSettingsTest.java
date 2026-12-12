@@ -27,7 +27,7 @@ public class AiTranslationSettingsTest {
     private FakePreferences store;
 
     @Before @SuppressWarnings("unchecked") public void setup() throws Exception {
-        for (String name : new String[]{"preferences", "receive", "send", "receiveLanguage", "sendLanguage", "excludedReceiveLanguages", "selected", "concurrency", "promptTemplate", "timeoutSeconds", "translationColor"}) {
+        for (String name : new String[]{"preferences", "receive", "send", "animatedTranslation", "revealAfterComplete", "revealDurationMillis", "revealByCharacter", "translateOwnComments", "receiveLanguage", "sendLanguage", "excludedReceiveLanguages", "selected", "concurrency", "promptTemplate", "timeoutSeconds", "translationColor"}) {
             Field field = field(name);
             original.put(name, field.get(null));
         }
@@ -37,6 +37,11 @@ public class AiTranslationSettingsTest {
         field("preferences").set(null, store);
         field("receive").set(null, false);
         field("send").set(null, false);
+        field("animatedTranslation").set(null, true);
+        field("revealAfterComplete").set(null, false);
+        field("revealDurationMillis").set(null, AiTranslationSettings.DEFAULT_REVEAL_DURATION_MILLIS);
+        field("revealByCharacter").set(null, false);
+        field("translateOwnComments").set(null, false);
         field("receiveLanguage").set(null, "zh-Hans");
         field("sendLanguage").set(null, "en");
         field("excludedReceiveLanguages").set(null, null);
@@ -68,6 +73,129 @@ public class AiTranslationSettingsTest {
             assertEquals(1, AiTranslationSettings.concurrency());
             assertEquals(3, notifications.get());
         } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void animationSwitchPersistsWithoutChangingRequestIdentityAndNotifiesOnlyOnChanges() {
+        assertTrue(AiTranslationSettings.animatedTranslationEnabled());
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+            String profileFingerprint = AiTranslationSettings.active().fingerprint();
+            String requestFingerprint = AiTranslationSettings.requestOptions().fingerprint();
+            notifications.set(0);
+            AiTranslationSettings.setAnimatedTranslationEnabled(false);
+            AiTranslationSettings.setAnimatedTranslationEnabled(false);
+            assertFalse(AiTranslationSettings.animatedTranslationEnabled());
+            assertFalse(store.getBoolean("animated_translation", true));
+            assertEquals(1, notifications.get());
+            AiTranslationSettings.setAnimatedTranslationEnabled(true);
+            assertTrue(store.getBoolean("animated_translation", false));
+            assertEquals(2, notifications.get());
+            assertEquals(profileFingerprint, AiTranslationSettings.active().fingerprint());
+            assertEquals(requestFingerprint, AiTranslationSettings.requestOptions().fingerprint());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void animationSwitchRoundTripsAndLegacyBackupsRestoreTheEnabledDefault() throws Exception {
+        AiTranslationSettings.setAnimatedTranslationEnabled(false);
+        JSONObject backup = new JSONObject(AiTranslationSettings.exportPublic());
+        assertFalse(backup.getBoolean("animated_translation"));
+        AiTranslationSettings.reset();
+        assertTrue(AiTranslationSettings.animatedTranslationEnabled());
+        assertTrue(AiTranslationSettings.importPublic(backup.toString()));
+        assertFalse(AiTranslationSettings.animatedTranslationEnabled());
+        assertFalse(store.getBoolean("animated_translation", true));
+        String before = AiTranslationSettings.exportPublic();
+        assertFalse(AiTranslationSettings.importPublic(new JSONObject(before)
+                .put("animated_translation", "invalid").put("receive_language", "ja").toString()));
+        assertEquals(before, AiTranslationSettings.exportPublic());
+        backup.remove("animated_translation");
+        assertTrue(AiTranslationSettings.importPublic(backup.toString()));
+        assertTrue(AiTranslationSettings.animatedTranslationEnabled());
+        assertTrue(store.getBoolean("animated_translation", false));
+    }
+
+    @Test public void animationControlsAndOwnCommentsPersistAndPublishOnlyActualChanges() {
+        assertAnimationDefaults();
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        String profileFingerprint = AiTranslationSettings.active().fingerprint();
+        String requestFingerprint = AiTranslationSettings.requestOptions().fingerprint();
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            AiTranslationSettings.setRevealAfterComplete(true);
+            AiTranslationSettings.setRevealAfterComplete(true);
+            AiTranslationSettings.setRevealDurationMillis(1200);
+            AiTranslationSettings.setRevealDurationMillis(1200);
+            AiTranslationSettings.setRevealByCharacter(true);
+            AiTranslationSettings.setRevealByCharacter(true);
+            AiTranslationSettings.setTranslateOwnCommentsEnabled(true);
+            AiTranslationSettings.setTranslateOwnCommentsEnabled(true);
+            assertTrue(AiTranslationSettings.revealAfterComplete());
+            assertEquals(1200, AiTranslationSettings.revealDurationMillis());
+            assertTrue(AiTranslationSettings.revealByCharacter());
+            assertTrue(AiTranslationSettings.translateOwnCommentsEnabled());
+            assertTrue(store.getBoolean("reveal_after_complete", false));
+            assertEquals(1200, store.getInt("reveal_duration_ms", 0));
+            assertTrue(store.getBoolean("reveal_by_character", false));
+            assertTrue(store.getBoolean("translate_own_comments", false));
+            assertEquals(4, notifications.get());
+            assertEquals(profileFingerprint, AiTranslationSettings.active().fingerprint());
+            assertEquals(requestFingerprint, AiTranslationSettings.requestOptions().fingerprint());
+            AiTranslationSettings.setRevealDurationMillis(100);
+            assertEquals(100, AiTranslationSettings.revealDurationMillis());
+            AiTranslationSettings.setRevealDurationMillis(5000);
+            assertEquals(5000, AiTranslationSettings.revealDurationMillis());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void animationControlsAndOwnCommentsRoundTripAndLegacyBackupsRestoreDefaults() throws Exception {
+        AiTranslationSettings.setRevealAfterComplete(true);
+        AiTranslationSettings.setRevealDurationMillis(777);
+        AiTranslationSettings.setRevealByCharacter(true);
+        AiTranslationSettings.setTranslateOwnCommentsEnabled(true);
+        JSONObject backup = new JSONObject(AiTranslationSettings.exportPublic());
+        assertTrue(backup.getBoolean("reveal_after_complete"));
+        assertEquals(777, backup.getInt("reveal_duration_ms"));
+        assertTrue(backup.getBoolean("reveal_by_character"));
+        assertTrue(backup.getBoolean("translate_own_comments"));
+        AiTranslationSettings.reset();
+        assertAnimationDefaults();
+        assertTrue(AiTranslationSettings.importPublic(backup.toString()));
+        assertTrue(AiTranslationSettings.revealAfterComplete());
+        assertEquals(777, AiTranslationSettings.revealDurationMillis());
+        assertTrue(AiTranslationSettings.revealByCharacter());
+        assertTrue(AiTranslationSettings.translateOwnCommentsEnabled());
+        assertEquals(777, store.getInt("reveal_duration_ms", 0));
+        for (String key : new String[]{"reveal_after_complete", "reveal_duration_ms", "reveal_by_character", "translate_own_comments"}) {
+            backup.remove(key);
+        }
+        assertTrue(AiTranslationSettings.importPublic(backup.toString()));
+        assertAnimationDefaults();
+    }
+
+    @Test public void malformedAnimationControlsCannotPartiallyChangeSettings() throws Exception {
+        AiTranslationSettings.setRevealDurationMillis(777);
+        String before = AiTranslationSettings.exportPublic();
+        for (int invalid : new int[]{Integer.MIN_VALUE, 99, 5001, Integer.MAX_VALUE}) {
+            assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.setRevealDurationMillis(invalid));
+            assertEquals(before, AiTranslationSettings.exportPublic());
+        }
+        for (Object invalid : new Object[]{99, 5001, 600.5, "600", JSONObject.NULL, Long.MAX_VALUE}) {
+            assertFalse(AiTranslationSettings.importPublic(new JSONObject(before)
+                    .put("receive_language", "ja").put("reveal_duration_ms", invalid).toString()));
+            assertEquals(before, AiTranslationSettings.exportPublic());
+        }
+        for (String key : new String[]{"reveal_after_complete", "reveal_by_character", "translate_own_comments"}) {
+            for (Object invalid : new Object[]{7, "invalid", JSONObject.NULL}) {
+                assertFalse(AiTranslationSettings.importPublic(new JSONObject(before)
+                        .put("receive_language", "ja").put(key, invalid).toString()));
+                assertEquals(before, AiTranslationSettings.exportPublic());
+            }
+        }
     }
 
     @Test public void promptAndTimeoutSettingsPersistNotifyOnceAndCreateImmutableSnapshots() {
@@ -122,6 +250,57 @@ public class AiTranslationSettingsTest {
         assertEquals(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, AiTranslationSettings.promptTemplate());
         assertEquals(15, AiTranslationSettings.timeoutSeconds());
         assertEquals("", AiTranslationSettings.translationColor());
+    }
+
+    @Test public void oldBuiltInPromptUpgradesOnLoadWithoutRewritingStoredSettings() throws Exception {
+        String legacy = legacyPrompt();
+        store.edit().putString("prompt_template", legacy).putInt("timeout_seconds", 45).apply();
+        int writes = store.writes;
+        assertEquals(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, loadedPrompt());
+        assertEquals(legacy, store.getString("prompt_template", ""));
+        assertEquals(45, store.getInt("timeout_seconds", 0));
+        assertEquals(writes, store.writes);
+
+        String custom = legacy + " Keep technical terms literal.";
+        store.edit().putString("prompt_template", custom).apply();
+        assertEquals(custom, loadedPrompt());
+        // Exact matching must not treat a similar custom instruction as a shipped default.
+        store.edit().putString("prompt_template", legacy.replace("natural, concise", "very casual")).apply();
+        assertEquals(legacy.replace("natural, concise", "very casual"), loadedPrompt());
+        store.edit().putString("prompt_template", " " + legacy).apply();
+        assertEquals(legacy, loadedPrompt());
+        store.edit().remove("prompt_template").apply();
+        assertEquals(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, loadedPrompt());
+    }
+
+    @Test public void oldDefaultBackupUpgradesButExplicitPromptEditsAndCustomBackupsStayIntact() throws Exception {
+        String legacy = legacyPrompt();
+        AiTranslationSettings.setPromptTemplate(legacy);
+        assertEquals(legacy, AiTranslationSettings.promptTemplate());
+        assertEquals(legacy, store.getString("prompt_template", ""));
+        AiTranslationSettings.RequestOptions before = AiTranslationSettings.requestOptions();
+        JSONObject backup = new JSONObject(AiTranslationSettings.exportPublic());
+        assertTrue(AiTranslationSettings.importPublic(backup.toString()));
+        assertEquals(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, AiTranslationSettings.promptTemplate());
+        assertEquals(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, store.getString("prompt_template", ""));
+        assertEquals(legacy, before.promptTemplate);
+        assertNotEquals(before.fingerprint(), AiTranslationSettings.requestOptions().fingerprint());
+
+        String custom = "Preserve all names. " + legacy;
+        backup.put("prompt_template", custom);
+        assertTrue(AiTranslationSettings.importPublic(backup.toString()));
+        assertEquals(custom, AiTranslationSettings.promptTemplate());
+        assertEquals(custom, store.getString("prompt_template", ""));
+    }
+
+    private static String legacyPrompt() throws Exception {
+        return (String) field("LEGACY_DEFAULT_PROMPT_TEMPLATE").get(null);
+    }
+
+    private String loadedPrompt() throws Exception {
+        java.lang.reflect.Method method = AiTranslationSettings.class.getDeclaredMethod("readPrompt", SharedPreferences.class);
+        method.setAccessible(true);
+        return (String) method.invoke(null, store);
     }
 
     @Test public void malformedPromptOrColorBackupCannotPartiallyOverwriteSettings() throws Exception {
@@ -277,6 +456,120 @@ public class AiTranslationSettingsTest {
         }
     }
 
+    @Test public void customExcludedLanguagesNormalizeDeduplicatePersistAndReadWithoutRewriting() throws Exception {
+        ArrayList<String> input = new ArrayList<>(Arrays.asList("BN-bd", "fa-IR", "UK-ua", "hi-IN", "tl-PH",
+                "ms-MY", "ID-id", "tr-TR", "VI-vn", "ar-SA", "RU-ru", " it-IT ", "IT", "ru"));
+        java.util.List<String> expected = Arrays.asList("it", "ru", "ar", "vi", "tr", "id", "ms", "tl", "hi", "uk", "fa", "bn");
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            AiTranslationSettings.setExcludedReceiveLanguages(input);
+            input.clear();
+            assertEquals(expected, AiTranslationSettings.excludedReceiveLanguages());
+            assertEquals(new JSONArray(expected).toString(), store.getString("excluded_receive_languages", ""));
+            assertEquals(expected, readExcludedLanguages());
+            assertFalse(AiTranslationSettings.excludedReceiveLanguagesDefault());
+            assertThrows(UnsupportedOperationException.class, () -> AiTranslationSettings.excludedReceiveLanguages().add("en"));
+            int writes = store.writes;
+            AiTranslationSettings.setExcludedReceiveLanguages(new ArrayList<>(expected));
+            assertEquals(writes, store.writes);
+            assertEquals(1, notifications.get());
+
+            String raw = "[\"RU-ru\",\"IT-it\",\"ru\",\"BN-bd\"]";
+            store.edit().putString("excluded_receive_languages", raw).commit();
+            writes = store.writes;
+            assertEquals(Arrays.asList("it", "ru", "bn"), readExcludedLanguages());
+            assertEquals(raw, store.getString("excluded_receive_languages", ""));
+            assertEquals(writes, store.writes);
+            assertEquals(1, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void allPresetAndCustomExclusionsRoundTripThroughFullBackupsAndPublicSnapshots() throws Exception {
+        java.util.List<String> expected = Arrays.asList("zh-Hans", "zh-Hant", "ja", "ko", "en", "es", "fr", "de",
+                "pt", "th", "el", "he", "it", "ru", "ar", "vi", "tr", "id", "ms", "tl", "hi", "uk", "fa", "bn");
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        AiTranslationSettings.setExcludedReceiveLanguages(expected);
+        String full = AiTranslationSettings.exportBackup();
+        String snapshot = AiTranslationSettings.exportPublic();
+        assertEquals(expected.size(), new JSONObject(full).getJSONArray("excluded_receive_languages").length());
+        AiTranslationSettings.reset();
+        assertTrue(AiTranslationSettings.importBackup(full));
+        assertEquals(expected, AiTranslationSettings.excludedReceiveLanguages());
+        assertEquals(expected, readExcludedLanguages());
+        assertEquals(full, AiTranslationSettings.exportBackup());
+        AiTranslationSettings.setExcludedReceiveLanguages(Collections.emptyList());
+        assertTrue(AiTranslationSettings.importPublic(snapshot));
+        assertEquals(expected, AiTranslationSettings.excludedReceiveLanguages());
+        assertEquals(new JSONArray(expected).toString(), store.getString("excluded_receive_languages", ""));
+        assertEquals("a", AiTranslationSettings.active().id);
+        assertEquals("", AiTranslationSettings.active().apiKey);
+    }
+
+    @Test public void invalidCustomExclusionsCannotPartiallyMutatePreferencesOrEitherImportFormat() throws Exception {
+        AiTranslationSettings.setExcludedReceiveLanguages(Arrays.asList("IT-it", "RU-ru"));
+        String before = AiTranslationSettings.exportBackup();
+        Map<String, ?> saved = store.getAll();
+        int writes = store.writes;
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            assertThrows(IllegalArgumentException.class,
+                    () -> AiTranslationSettings.setExcludedReceiveLanguages(Arrays.asList("it", "zz")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> AiTranslationSettings.setExcludedReceiveLanguages(Arrays.asList("ru", "it/IT")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> AiTranslationSettings.setExcludedReceiveLanguages(Arrays.asList("bn", null)));
+            for (Object invalid : new Object[]{"it", new JSONArray().put("it").put("zz"),
+                    new JSONArray().put("ru").put("it/IT"), new JSONArray().put("ar").put(7),
+                    new JSONArray().put("bn").put(JSONObject.NULL)}) {
+                JSONObject full = new JSONObject(before).put("receive_language", "vi")
+                        .put("excluded_receive_languages", invalid);
+                assertFalse(AiTranslationSettings.importBackup(full.toString()));
+                full.put("version", 1);
+                assertFalse(AiTranslationSettings.importPublic(full.toString()));
+            }
+            assertEquals(before, AiTranslationSettings.exportBackup());
+            assertEquals(saved, store.getAll());
+            assertEquals(writes, store.writes);
+            assertEquals(0, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void customIncomingTargetsRetainDistinctDefaultAndExplicitEmptyBackupBehavior() throws Exception {
+        for (String tag : new String[]{"it-IT", "ru-RU", "ar-SA", "vi-VN", "tr-TR", "id-ID",
+                "ms-MY", "tl-PH", "hi-IN", "uk-UA", "fa-IR", "bn-BD"}) {
+            AiTranslationSettings.setReceiveLanguage(tag);
+            assertTrue(AiTranslationSettings.excludedReceiveLanguagesDefault());
+            assertEquals(Collections.singletonList(tag.substring(0, 2)), AiTranslationSettings.excludedReceiveLanguages());
+        }
+        AiTranslationSettings.setSendLanguage("it");
+        assertEquals(Collections.singletonList("bn"), AiTranslationSettings.excludedReceiveLanguages());
+        String defaults = AiTranslationSettings.exportBackup();
+        assertTrue(new JSONObject(defaults).isNull("excluded_receive_languages"));
+        assertFalse(store.contains("excluded_receive_languages"));
+        AiTranslationSettings.setExcludedReceiveLanguages(Collections.emptyList());
+        String empty = AiTranslationSettings.exportBackup();
+        assertEquals(0, new JSONObject(empty).getJSONArray("excluded_receive_languages").length());
+        assertEquals(Collections.emptyList(), readExcludedLanguages());
+
+        AiTranslationSettings.setExcludedReceiveLanguages(null);
+        AiTranslationSettings.setReceiveLanguage("ru-RU");
+        assertTrue(AiTranslationSettings.importBackup(empty));
+        assertFalse(AiTranslationSettings.excludedReceiveLanguagesDefault());
+        assertTrue(AiTranslationSettings.excludedReceiveLanguages().isEmpty());
+        AiTranslationSettings.setReceiveLanguage("ar-SA");
+        assertTrue(AiTranslationSettings.excludedReceiveLanguages().isEmpty());
+        assertTrue(AiTranslationSettings.importBackup(defaults));
+        assertTrue(AiTranslationSettings.excludedReceiveLanguagesDefault());
+        assertEquals(Collections.singletonList("bn"), AiTranslationSettings.excludedReceiveLanguages());
+        assertFalse(store.contains("excluded_receive_languages"));
+        AiTranslationSettings.setReceiveLanguage("uk-UA");
+        assertEquals(Collections.singletonList("uk"), AiTranslationSettings.excludedReceiveLanguages());
+    }
+
     @Test public void modelSelectionAndLocalProfilesRoundTripWithoutAnApiKey() {
         AiTranslationSettings.save(profile("a", "http://127.0.0.1:1234/v1", ""));
         AiTranslationSettings.save(profile("b", "https://other.test/v1", ""));
@@ -303,6 +596,114 @@ public class AiTranslationSettingsTest {
         assertFalse(backup.contains("sensitive-api-key"));
         assertFalse(backup.contains("apiKey"));
         assertFalse(backup.contains("secret"));
+    }
+
+    @Test public void fullBackupsIncludeEveryKeyWhilePublicSnapshotsStayCredentialFree() throws Exception {
+        profiles.put("a", profile("a", "https://example.test/v1", "portable-test-key"));
+        profiles.put("b", profile("b", "https://other.test/v1", ""));
+        field("selected").set(null, "a");
+        String full = AiTranslationSettings.exportBackup();
+        JSONObject backup = new JSONObject(full);
+        assertEquals(2, backup.getInt("version"));
+        JSONArray saved = backup.getJSONArray("profiles");
+        assertEquals("portable-test-key", saved.getJSONObject(0).getString("api_key"));
+        assertTrue(saved.getJSONObject(1).has("api_key"));
+        assertEquals("", saved.getJSONObject(1).getString("api_key"));
+        JSONObject publicSnapshot = new JSONObject(AiTranslationSettings.exportPublic());
+        assertEquals(1, publicSnapshot.getInt("version"));
+        assertFalse(publicSnapshot.toString().contains("portable-test-key"));
+        for (int index = 0; index < saved.length(); index++) {
+            assertFalse(publicSnapshot.getJSONArray("profiles").getJSONObject(index).has("api_key"));
+        }
+        backup.put("version", 1);
+        for (int index = 0; index < saved.length(); index++) saved.getJSONObject(index).remove("api_key");
+        assertEquals(publicSnapshot.toString(), backup.toString());
+    }
+
+    @Test public void versionTwoEmptyKeyExplicitlyClearsLocalCredentialAndPublishesOneSnapshot() throws Exception {
+        configureNonDefaults();
+        JSONObject backup = new JSONObject(AiTranslationSettings.exportBackup());
+        backup.getJSONArray("profiles").getJSONObject(0).put("api_key", "");
+        String expectedPublic = AiTranslationSettings.exportPublic();
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = () -> {
+            assertEquals(expectedPublic, AiTranslationSettings.exportPublic());
+            assertEquals("", AiTranslationSettings.active().apiKey);
+            assertFalse(store.contains("secret.a"));
+            assertFalse(store.contains("secret.orphan"));
+            notifications.incrementAndGet();
+        };
+        AiTranslationSettings.listen(listener);
+        int writes = store.writes;
+        try {
+            assertTrue(AiTranslationSettings.importBackup(backup.toString()));
+            assertEquals(expectedPublic, AiTranslationSettings.exportPublic());
+            assertEquals("", AiTranslationSettings.active().apiKey);
+            assertEquals(writes + 1, store.writes);
+            assertEquals(1, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void versionTwoInvalidCredentialsAndFieldsNeverChangeStoredSettings() throws Exception {
+        configureNonDefaults();
+        String before = AiTranslationSettings.exportBackup();
+        Map<String, ?> saved = store.getAll();
+        int writes = store.writes;
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            for (Object invalidKey : new Object[]{JSONObject.NULL, 7, false, new JSONArray(), new JSONObject(),
+                    "key\n", "\rkey", "key\tvalue", (char) 0 + "key", "key" + (char) 127, "key" + (char) 133,
+                    String.join("", Collections.nCopies(8193, "x"))}) {
+                JSONObject invalid = new JSONObject(before);
+                invalid.getJSONArray("profiles").getJSONObject(0).put("api_key", invalidKey);
+                assertFalse(AiTranslationSettings.importBackup(invalid.toString()));
+            }
+            JSONObject missingKey = new JSONObject(before);
+            missingKey.getJSONArray("profiles").getJSONObject(0).remove("api_key");
+            assertFalse(AiTranslationSettings.importBackup(missingKey.toString()));
+            for (Object version : new Object[]{0, 3, 2.5, "2", JSONObject.NULL}) {
+                assertFalse(AiTranslationSettings.importBackup(new JSONObject(before).put("version", version).toString()));
+            }
+            assertFalse(AiTranslationSettings.importBackup(new JSONObject(before).put("receive", "yes").toString()));
+            JSONObject badEndpoint = new JSONObject(before);
+            badEndpoint.getJSONArray("profiles").getJSONObject(0).put("base_url", "javascript:bad");
+            assertFalse(AiTranslationSettings.importBackup(badEndpoint.toString()));
+            JSONObject lateInvalid = new JSONObject(before);
+            lateInvalid.getJSONArray("profiles").put(new JSONObject(lateInvalid.getJSONArray("profiles")
+                    .getJSONObject(0).toString()).put("id", "b").put("api_key", new JSONArray()));
+            assertFalse(AiTranslationSettings.importBackup(lateInvalid.toString()));
+            assertFalse(AiTranslationSettings.importPublic(before));
+            assertEquals(before, AiTranslationSettings.exportBackup());
+            assertEquals(saved, store.getAll());
+            assertEquals(writes, store.writes);
+            assertEquals(0, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void backupImportRejectsPublicSnapshotsAndMissingKeysWithoutBorrowingLocalCredentials() throws Exception {
+        configureNonDefaults();
+        String before = AiTranslationSettings.exportBackup();
+        String publicSnapshot = AiTranslationSettings.exportPublic();
+        JSONObject wrongVersion = new JSONObject(before).put("version", 1);
+        JSONObject missingKey = new JSONObject(before);
+        missingKey.getJSONArray("profiles").getJSONObject(0).remove("api_key");
+        Map<String, ?> saved = store.getAll();
+        int writes = store.writes;
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            for (String invalid : new String[]{publicSnapshot, wrongVersion.toString(), missingKey.toString()}) {
+                assertFalse(AiTranslationSettings.importBackup(invalid));
+            }
+            assertEquals(before, AiTranslationSettings.exportBackup());
+            assertEquals("sensitive-api-key", AiTranslationSettings.active().apiKey);
+            assertEquals(saved, store.getAll());
+            assertEquals(writes, store.writes);
+            assertEquals(0, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
     }
 
     @Test public void modelThinkingAndUserAgentRoundTripInPublicBackup() throws Exception {
@@ -359,6 +760,57 @@ public class AiTranslationSettingsTest {
         assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.save(invalidEffort));
     }
 
+    @Test public void streamingModePersistsPerProfileAndSeparatesRequestCaches() throws Exception {
+        for (String protocol : new String[]{"openai", "openai_responses", "claude", "gemini"}) {
+            for (boolean streaming : new boolean[]{false, true}) {
+                String id = protocol + (streaming ? "_stream" : "_json");
+                AiTranslationSettings.Profile configured = new AiTranslationSettings.Profile(id, id, protocol,
+                        "https://example.test/v1", "model", "", "auto", "", false, "", "auto", "{}", "{}", streaming);
+                AiTranslationSettings.save(configured);
+                assertEquals(configured.fingerprint(), profiles.get(id).fingerprint());
+                assertNotEquals(configured.fingerprint(), new AiTranslationSettings.Profile(id, id, protocol,
+                        configured.baseUrl, configured.model, "", "auto", "", false, "", "auto", "{}", "{}", !streaming).fingerprint());
+            }
+        }
+        JSONObject backup = new JSONObject(AiTranslationSettings.exportPublic());
+        JSONArray saved = new JSONArray(store.getString("profiles", "[]"));
+        assertEquals(8, saved.length());
+        for (int index = 0; index < saved.length(); index++) {
+            JSONObject item = saved.getJSONObject(index);
+            assertEquals(item.getString("id").endsWith("_stream"), item.getBoolean("streaming_enabled"));
+        }
+        AiTranslationSettings.reset();
+        assertTrue(AiTranslationSettings.importPublic(backup.toString()));
+        for (AiTranslationSettings.Profile restored : AiTranslationSettings.profiles()) {
+            assertEquals(restored.id.endsWith("_stream"), restored.streamingEnabled);
+        }
+    }
+
+    @Test public void legacyProfilesKeepTheirPreviousTransportAndCredentialCopiesKeepTheSwitch() throws Exception {
+        JSONObject backup = new JSONObject(AiTranslationSettings.exportPublic());
+        JSONArray values = backup.getJSONArray("profiles");
+        for (String protocol : new String[]{"openai", "openai_responses", "claude", "gemini"}) {
+            values.put(new JSONObject().put("id", protocol).put("name", protocol).put("protocol", protocol)
+                    .put("base_url", "https://example.test/v1").put("model", "model"));
+            assertEquals("openai_responses".equals(protocol), new AiTranslationSettings.Profile(protocol, protocol,
+                    protocol, "https://example.test/v1", "model", "").streamingEnabled);
+        }
+        assertTrue(AiTranslationSettings.importPublic(backup.toString()));
+        for (AiTranslationSettings.Profile restored : AiTranslationSettings.profiles()) {
+            assertEquals("openai_responses".equals(restored.protocol), restored.streamingEnabled);
+        }
+        java.lang.reflect.Method withKey = AiTranslationSettings.Profile.class.getDeclaredMethod("withKey", String.class);
+        withKey.setAccessible(true);
+        for (boolean streaming : new boolean[]{false, true}) {
+            AiTranslationSettings.Profile original = new AiTranslationSettings.Profile("a", "A", "openai_responses",
+                    "https://example.test/v1", "model", "", "auto", "", false, "", "auto", "{}", "{}", streaming);
+            AiTranslationSettings.Profile copied = (AiTranslationSettings.Profile) withKey.invoke(original, "mock-api-key");
+            assertEquals(streaming, copied.streamingEnabled);
+            assertEquals("mock-api-key", copied.apiKey);
+            assertEquals("openai_responses", copied.protocol);
+        }
+    }
+
     @Test public void oldPublicProfilesDefaultThinkingAndUserAgentAndInvalidValuesAreRejected() throws Exception {
         JSONObject legacy = new JSONObject(AiTranslationSettings.exportPublic());
         legacy.getJSONArray("profiles").put(new JSONObject().put("id", "legacy").put("name", "Legacy")
@@ -399,6 +851,95 @@ public class AiTranslationSettingsTest {
         assertEquals(before, AiTranslationSettings.exportPublic());
     }
 
+    @Test public void malformedBackupTypesDoNotWritePreferencesOrPublishChanges() throws Exception {
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        AiTranslationSettings.setReceiveEnabled(true);
+        String before = AiTranslationSettings.exportPublic();
+        Map<String, ?> saved = store.getAll();
+        int writes = store.writes;
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            Map<String, Object> malformed = new LinkedHashMap<>();
+            malformed.put("version", "1");
+            malformed.put("receive", "false");
+            malformed.put("send", new JSONObject());
+            malformed.put("animated_translation", JSONObject.NULL);
+            malformed.put("reveal_after_complete", 1);
+            malformed.put("reveal_by_character", "true");
+            malformed.put("translate_own_comments", new JSONArray());
+            malformed.put("receive_language", 7);
+            malformed.put("send_language", JSONObject.NULL);
+            malformed.put("selected", false);
+            malformed.put("concurrency", 3.5);
+            malformed.put("timeout_seconds", "15");
+            malformed.put("prompt_template", new JSONArray());
+            malformed.put("translation_color", 123456);
+            malformed.put("profiles", new JSONObject());
+            for (Map.Entry<String, Object> invalid : malformed.entrySet()) {
+                assertFalse(invalid.getKey(), AiTranslationSettings.importPublic(new JSONObject(before)
+                        .put(invalid.getKey(), invalid.getValue()).toString()));
+            }
+            for (String name : new String[]{"name", "model", "thinking", "user_agent", "thinking_enabled",
+                    "custom_thinking", "thinking_format", "thinking_enabled_json", "streaming_enabled"}) {
+                JSONObject invalid = new JSONObject(before);
+                invalid.getJSONArray("profiles").getJSONObject(0).put(name, new JSONArray());
+                assertFalse(name, AiTranslationSettings.importPublic(invalid.toString()));
+            }
+            assertEquals(before, AiTranslationSettings.exportPublic());
+            assertEquals(saved, store.getAll());
+            assertEquals(writes, store.writes);
+            assertEquals(0, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void oversizedTrailingOrDuplicateBackupsLeaveCurrentSettingsIntact() throws Exception {
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        String before = AiTranslationSettings.exportPublic();
+        String oversizedUtf8 = new JSONObject(before).put("extra",
+                String.join("", Collections.nCopies(AiTranslationSettings.MAX_BACKUP_BYTES / 3 + 1, "中"))).toString();
+        assertTrue(oversizedUtf8.length() < AiTranslationSettings.MAX_BACKUP_BYTES);
+        String oversizedAscii = String.join("", Collections.nCopies(AiTranslationSettings.MAX_BACKUP_BYTES + 1, " "));
+        JSONObject duplicate = new JSONObject(before);
+        duplicate.getJSONArray("profiles").put(duplicate.getJSONArray("profiles").getJSONObject(0));
+        int writes = store.writes;
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            for (String invalid : new String[]{null, "", " ", "[]", before + " {}", before + "garbage",
+                    oversizedUtf8, oversizedAscii, duplicate.toString()}) {
+                assertFalse(AiTranslationSettings.importPublic(invalid));
+            }
+            assertEquals(before, AiTranslationSettings.exportPublic());
+            assertEquals(writes, store.writes);
+            assertEquals(0, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void successfulImportPublishesOneCompleteSnapshotAndDiscardsUntrustedCredentials() throws Exception {
+        configureNonDefaults();
+        JSONObject exported = new JSONObject(AiTranslationSettings.exportPublic());
+        exported.getJSONArray("profiles").getJSONObject(0).put("api_key", "untrusted-key-from-file");
+        String expected = AiTranslationSettings.exportPublic();
+        AiTranslationSettings.reset();
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = () -> {
+            assertEquals(expected, AiTranslationSettings.exportPublic());
+            assertEquals("", AiTranslationSettings.active().apiKey);
+            notifications.incrementAndGet();
+        };
+        AiTranslationSettings.listen(listener);
+        try {
+            assertTrue(AiTranslationSettings.importPublic(" \n" + exported + "\n "));
+            assertEquals(expected, AiTranslationSettings.exportPublic());
+            assertFalse(store.contains("secret.a"));
+            assertFalse(store.contains("secret.orphan"));
+            assertEquals(1, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
     @Test public void languageAndCredentialHeaderValidationRejectsInvalidInput() {
         assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.setSendLanguage("en/injected"));
         assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.save(profile("a", "https://example.test", "key\nheader")));
@@ -428,23 +969,43 @@ public class AiTranslationSettingsTest {
         store.edit().putString("secret.a", "encrypted-api-key").putString("secret.orphan", "old-encrypted-key").commit();
         AiTranslationSettings.setReceiveEnabled(true);
         AiTranslationSettings.setSendEnabled(true);
+        AiTranslationSettings.setAnimatedTranslationEnabled(false);
+        AiTranslationSettings.setRevealAfterComplete(true);
+        AiTranslationSettings.setRevealDurationMillis(1200);
+        AiTranslationSettings.setRevealByCharacter(true);
+        AiTranslationSettings.setTranslateOwnCommentsEnabled(true);
         AiTranslationSettings.setReceiveLanguage("de");
         AiTranslationSettings.setSendLanguage("fr");
         AiTranslationSettings.setExcludedReceiveLanguages(Arrays.asList("ja", "ko"));
         AiTranslationSettings.setConcurrency(9);
+        AiTranslationSettings.setPromptTemplate("Custom translation into {targetLanguage}");
+        AiTranslationSettings.setTimeoutSeconds(41);
+        AiTranslationSettings.setTranslationColor("#123456");
     }
 
     private static void assertDefaults() {
         assertFalse(AiTranslationSettings.receiveEnabled());
         assertFalse(AiTranslationSettings.sendEnabled());
+        assertTrue(AiTranslationSettings.animatedTranslationEnabled());
+        assertAnimationDefaults();
         assertEquals("zh-Hans", AiTranslationSettings.receiveLanguage());
         assertEquals("en", AiTranslationSettings.sendLanguage());
         assertTrue(AiTranslationSettings.excludedReceiveLanguagesDefault());
         assertEquals(Collections.singletonList("zh-Hans"), AiTranslationSettings.excludedReceiveLanguages());
         assertEquals(2, AiTranslationSettings.concurrency());
+        assertEquals(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, AiTranslationSettings.promptTemplate());
+        assertEquals(AiTranslationSettings.DEFAULT_TIMEOUT_SECONDS, AiTranslationSettings.timeoutSeconds());
+        assertEquals("", AiTranslationSettings.translationColor());
         assertTrue(AiTranslationSettings.profiles().isEmpty());
         assertNull(AiTranslationSettings.active());
         assertFalse(AiTranslationSettings.exportPublic().contains("sensitive-api-key"));
+    }
+
+    private static void assertAnimationDefaults() {
+        assertFalse(AiTranslationSettings.revealAfterComplete());
+        assertEquals(600, AiTranslationSettings.revealDurationMillis());
+        assertFalse(AiTranslationSettings.revealByCharacter());
+        assertFalse(AiTranslationSettings.translateOwnCommentsEnabled());
     }
 
     private static AiTranslationSettings.Profile profile(String id, String url, String key) {

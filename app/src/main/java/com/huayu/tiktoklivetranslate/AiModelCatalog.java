@@ -91,8 +91,10 @@ final class AiModelCatalog {
                 else throw new IllegalArgumentException();
             }
             URI uri = new URI(base);
+            boolean geminiStreamQuery = "gemini".equals(protocol) && "alt=sse".equals(uri.getRawQuery())
+                    && uri.getRawPath() != null && uri.getRawPath().endsWith(":streamGenerateContent");
             if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme())) || uri.getHost() == null
-                    || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || uri.getRawUserInfo() != null || (uri.getRawQuery() != null && !geminiStreamQuery) || uri.getRawFragment() != null
                     || base.length() > 2048 || base.chars().anyMatch(c -> Character.isISOControl(c) || Character.isWhitespace(c))) {
                 throw new IllegalArgumentException();
             }

@@ -12,6 +12,15 @@ public class LiveTranslationPolicyTest {
         assertTrue(LiveTranslationPolicy.translatable("مرحبا"));
     }
 
+    @Test public void nativeEmojiNamesDoNotCreateTranslatableBodyText() {
+        assertFalse(LiveTranslationPolicy.translatable("[thanks]"));
+        assertFalse(LiveTranslationPolicy.translatable(" [thanks][laugh][jolliespeechless] 123 👋 "));
+        assertTrue(LiveTranslationPolicy.translatable("hello[thanks]"));
+        assertTrue(LiveTranslationPolicy.translatable("[thanks]谢谢大家"));
+        assertTrue(LiveTranslationPolicy.translatable("[普通句子]"));
+        assertTrue(LiveTranslationPolicy.translatable("[unrecognized]"));
+    }
+
     @Test public void preservesOriginalForManualUndoAfterTranslation() {
         LiveTranslationPolicy.Draft draft = new LiveTranslationPolicy.Draft();
         draft.begin("你好 👋\n@alice");

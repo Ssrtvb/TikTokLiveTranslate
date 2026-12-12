@@ -5,8 +5,14 @@ import android.app.Dialog;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.Editable;
@@ -20,7 +26,10 @@ import android.text.method.BaseMovementMethod;
 import android.text.method.MovementMethod;
 import android.text.style.CharacterStyle;
 import android.text.style.ClickableSpan;
+import android.text.style.DynamicDrawableSpan;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.ImageSpan;
+import android.text.style.ReplacementSpan;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -31,6 +40,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -50,6 +60,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -60,6 +71,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Dependency-free device tests for the production LIVE presentation and HTTP path.
@@ -81,68 +94,108 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     private int passed;
     private int skipped;
     private boolean skipRetry;
+    private boolean colorTouchOnly;
+    private boolean emojiOnly;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         skipRetry = arguments != null && Boolean.parseBoolean(arguments.getString("skipRetry", "false"));
+        colorTouchOnly = arguments != null && Boolean.parseBoolean(arguments.getString("colorTouchOnly", "false"));
+        emojiOnly = arguments != null && Boolean.parseBoolean(arguments.getString("emojiOnly", "false"));
         start();
     }
 
     @Override public void onStart() {
+        if (colorTouchOnly) {
+            Bundle results = new Bundle();
+            try {
+                LiveTranslationSettingsChecks.runColorTouch(this);
+                results.putInt("tests", 1);
+                results.putInt("passed", 1);
+                results.putInt("failures", 0);
+                results.putString("stream", "\nRGB real-touch check: PASS\n");
+                finish(Activity.RESULT_OK, results);
+            } catch (Throwable failure) {
+                results.putInt("tests", 1);
+                results.putInt("passed", 0);
+                results.putInt("failures", 1);
+                results.putString("stream", "\nRGB real-touch check: FAIL\n" + android.util.Log.getStackTraceString(failure));
+                finish(Activity.RESULT_CANCELED, results);
+            }
+            return;
+        }
         try {
             setup();
-            scenario("androidJsonNullRefusalAndExplicitRefusal", this::androidJsonRefusal);
-            scenario("incomingProgressKeepsOriginalAndModelThenShowsTranslation", this::incomingKeepsOriginalAndModel);
-            scenario("incomingTranslationColorUpdatesWithoutNewRequestOrNativeChanges", this::incomingTranslationColorUpdates);
-            scenario("incomingFailureKeepsOriginalAndShowsBriefStatus", this::incomingFailureKeepsOriginal);
-            scenario("incomingFailureRetrySucceedsAndKeepsNativeTouchHandling", this::incomingFailureRetrySucceeds);
-            scenario("incomingRetryViewDispatchPreservesNativeFlagsAndParentTouches", this::incomingRetryViewDispatchPreservesNativeFlags);
-            scenario("incomingRetryHiddenRejectsLateResult", () -> incomingRetryCancellation(false));
-            scenario("incomingRetryRecycledRejectsLateResult", () -> incomingRetryCancellation(true));
-            scenario("incomingHiddenFailureClearsRetryAndCanRequestAgain", this::incomingHiddenFailureCanRequestAgain);
-            scenario("incomingRetryCleanupPreservesLaterNativePresentation", this::incomingRetryPreservesNativeChanges);
-            scenario("incomingExcludedChineseDoesNotRequest", this::incomingExcludedChineseDoesNotRequest);
-            scenario("incomingSkipSimplifiedStillTranslatesTraditional", () -> incomingChineseVariantsAreIndependent(
-                    "zh-Hans", "欢迎来到直播间，大家好！", "歡迎來到直播間，大家好！"));
-            scenario("incomingSkipTraditionalStillTranslatesSimplified", () -> incomingChineseVariantsAreIndependent(
-                    "zh-Hant", "謝謝大家的喜歡！", "谢谢大家的喜欢！"));
-            scenario("incomingIdenticalResultClearsProgress", this::incomingIdenticalResultClearsProgress);
-            scenario("incomingHiddenClearsPendingStatus", () -> incomingPendingCancellation("hidden", () -> {
-                activity.comment.setVisibility(View.INVISIBLE);
-                activity.comment.getViewTreeObserver().dispatchOnPreDraw();
-            }));
-            scenario("incomingDetachedClearsPendingStatus", () -> incomingPendingCancellation("detached",
-                    () -> activity.content.removeView(activity.comment)));
-            scenario("incomingDisabledClearsPendingStatus", () -> incomingPendingCancellation("disabled",
-                    () -> AiTranslationSettings.setReceiveEnabled(false)));
-            scenario("incomingRoomExitClearsPendingStatus", () -> incomingPendingCancellation("room exit",
-                    LiveTranslation::leaveRoom));
-            scenario("incomingRecycledTextRejectsPendingResult", this::incomingRecycledTextRejectsPendingResult);
-            scenario("incomingCleanupPreservesNativeMaxLinesChange", this::incomingPreservesNativeMaxLinesChange);
-            scenario("composerTranslationAndUndo", this::composerTranslationAndUndo);
-            scenario("replyQuoteSurvivesUnchangedTranslation", this::replyQuoteSurvivesUnchangedTranslation);
-            scenario("changedReplyTranslationAndUndoPreserveNativeState", this::changedReplyTranslationAndUndoPreserveNativeState);
-            scenario("translatedDraftHiddenSuffixIsImmediatelyDeletable", this::translatedDraftHiddenSuffixIsImmediatelyDeletable);
-            scenario("rejectedReplyTranslationPreservesSelectionSpansAndFilters", this::rejectedReplyTranslationPreservesSelectionSpansAndFilters);
-            scenario("changedReplyRecipientIsRejectedWithoutTouchingNativeState", this::changedReplyRecipientIsRejectedWithoutTouchingNativeState);
-            scenario("acceptedReplyTranslationRunsStatefulInputFilterOnce", this::acceptedReplyTranslationRunsStatefulInputFilterOnce);
-            scenario("replyReplacementKeepsSurrogateBoundariesForInputFilters", this::replyReplacementKeepsSurrogateBoundariesForInputFilters);
-            scenario("replyNameWithSpacesNeverReachesProvider", this::replyNameWithSpacesNeverReachesProvider);
-            scenario("nativeMentionWithoutBodyDoesNotRequest", this::nativeMentionWithoutBodyDoesNotRequest);
-            scenario("nativeReplyDialogDismissCleansToolbarAndRejectsLateResult", this::nativeReplyDialogDismiss);
-            scenario("pendingResultDoesNotOverwriteEditedDraft", this::pendingResultDoesNotOverwriteEditedDraft);
-            scenario("composerDetachAndReattachHasOneWorkingToolbar", this::composerDetachAndReattach);
-            scenario("composerRemainsResponsiveDuringReplyPanelResize", this::composerRemainsResponsiveDuringReplyPanelResize);
-            scenario("composerToolbarKeepsNativeReplyQuoteFullyVisible", this::composerToolbarKeepsNativeReplyQuoteVisible);
-            scenario("composerToolbarFollowsQuoteVisibilityWithoutInputMovement", this::composerToolbarFollowsQuoteVisibility);
-            scenario("composerToolbarUsesWindowCoordinatesInOffsetDialog", this::composerToolbarUsesWindowCoordinatesInOffsetDialog);
-            scenario("composerWithoutQuoteKeepsInputAnchor", this::composerWithoutQuoteKeepsInputAnchor);
-            scenario("liveHookRootScanThrottlesLayoutBurst", this::liveHookRootScanThrottlesLayoutBurst);
-            server.expectError("Hello, welcome to the live room.", 400,
-                    new JSONObject().put("error", new JSONObject().put("code", "chat_completions_disabled")
-                            .put("message", LiveTranslationSettingsChecks.PROVIDER_ERROR_MESSAGE)).toString());
-            scenario("settingsLightNavigationConfigurationAndKeyboard", () -> LiveTranslationSettingsChecks.run(this, false, profile));
-            scenario("settingsDarkNavigationConfigurationAndKeyboard", () -> LiveTranslationSettingsChecks.run(this, true, profile));
+            scenario("incomingCustomEmojiPreservesOriginalAndTranslatedImage", this::incomingCustomEmojiPreservesOriginalAndTranslatedImage);
+            scenario("composerCustomEmojiPreservesEditableAndImage", this::composerCustomEmojiPreservesEditableAndImage);
+            scenario("incomingStreamCustomEmojiNeverShowsPartialCode", this::incomingStreamCustomEmojiNeverShowsPartialCode);
+            if (!emojiOnly) {
+                scenario("androidJsonNullRefusalAndExplicitRefusal", this::androidJsonRefusal);
+                scenario("incomingProgressKeepsOriginalAndModelThenShowsTranslation", this::incomingKeepsOriginalAndModel);
+                scenario("incomingNonstreamRevealPreservesNativeTextAndSuccessCache", this::incomingNonstreamReveal);
+                scenario("incomingStreamShowsCoalescedPreviewBeforeCompletion", this::incomingStreamPreview);
+                scenario("incomingConcurrentStreamBurstsUseBoundedStableFrames", this::incomingConcurrentStreamBursts);
+                scenario("incomingBufferedStreamWaitsThenRevealsAcceptedText", this::incomingBufferedStream);
+                scenario("incomingRevealDurationAndStylePreserveCompleteCharacters", this::incomingRevealDurationAndStyle);
+                scenario("incomingOwnCommentPolicyKeepsOtherCommentsAndCache", this::incomingOwnCommentPolicy);
+                scenario("incomingOwnCommentOptInDoesNotAffectManualDrafts", this::incomingOwnCommentOptIn);
+                scenario("incomingIncompleteStreamIsMarkedAndNotCached", this::incomingIncompleteStream);
+                scenario("incomingRevealSettingChangesWithoutAnotherRequest", this::incomingRevealSetting);
+                scenario("incomingHiddenStreamRejectsLatePreviewAndCompletion", this::incomingHiddenStream);
+                scenario("incomingRecycledRevealPreservesTheNewNativeRow", this::incomingRecycledReveal);
+                scenario("incomingTranslationColorUpdatesWithoutNewRequestOrNativeChanges", this::incomingTranslationColorUpdates);
+                scenario("incomingFailureKeepsOriginalAndShowsBriefStatus", this::incomingFailureKeepsOriginal);
+                scenario("incomingFailureRetrySucceedsAndKeepsNativeTouchHandling", this::incomingFailureRetrySucceeds);
+                scenario("incomingRetryViewDispatchPreservesNativeFlagsAndParentTouches", this::incomingRetryViewDispatchPreservesNativeFlags);
+                scenario("incomingRetryHiddenRejectsLateResult", () -> incomingRetryCancellation(false));
+                scenario("incomingRetryRecycledRejectsLateResult", () -> incomingRetryCancellation(true));
+                scenario("incomingHiddenFailureClearsRetryAndCanRequestAgain", this::incomingHiddenFailureCanRequestAgain);
+                scenario("incomingRetryCleanupPreservesLaterNativePresentation", this::incomingRetryPreservesNativeChanges);
+                scenario("incomingExcludedChineseDoesNotRequest", this::incomingExcludedChineseDoesNotRequest);
+                scenario("incomingSkipSimplifiedStillTranslatesTraditional", () -> incomingChineseVariantsAreIndependent(
+                        "zh-Hans", "欢迎来到直播间，大家好！", "歡迎來到直播間，大家好！"));
+                scenario("incomingSkipTraditionalStillTranslatesSimplified", () -> incomingChineseVariantsAreIndependent(
+                        "zh-Hant", "謝謝大家的喜歡！", "谢谢大家的喜欢！"));
+                scenario("incomingIdenticalResultClearsProgress", this::incomingIdenticalResultClearsProgress);
+                scenario("incomingHiddenClearsPendingStatus", () -> incomingPendingCancellation("hidden", () -> {
+                    activity.comment.setVisibility(View.INVISIBLE);
+                    activity.comment.getViewTreeObserver().dispatchOnPreDraw();
+                }));
+                scenario("incomingDetachedClearsPendingStatus", () -> incomingPendingCancellation("detached",
+                        () -> activity.content.removeView(activity.comment)));
+                scenario("incomingDisabledClearsPendingStatus", () -> incomingPendingCancellation("disabled",
+                        () -> AiTranslationSettings.setReceiveEnabled(false)));
+                scenario("incomingRoomExitClearsPendingStatus", () -> incomingPendingCancellation("room exit",
+                        LiveTranslation::leaveRoom));
+                scenario("incomingRecycledTextRejectsPendingResult", this::incomingRecycledTextRejectsPendingResult);
+                scenario("incomingCleanupPreservesNativeMaxLinesChange", this::incomingPreservesNativeMaxLinesChange);
+                scenario("composerTranslationAndUndo", this::composerTranslationAndUndo);
+                scenario("replyQuoteSurvivesUnchangedTranslation", this::replyQuoteSurvivesUnchangedTranslation);
+                scenario("changedReplyTranslationAndUndoPreserveNativeState", this::changedReplyTranslationAndUndoPreserveNativeState);
+                scenario("translatedDraftHiddenSuffixIsImmediatelyDeletable", this::translatedDraftHiddenSuffixIsImmediatelyDeletable);
+                scenario("rejectedReplyTranslationPreservesSelectionSpansAndFilters", this::rejectedReplyTranslationPreservesSelectionSpansAndFilters);
+                scenario("changedReplyRecipientIsRejectedWithoutTouchingNativeState", this::changedReplyRecipientIsRejectedWithoutTouchingNativeState);
+                scenario("acceptedReplyTranslationRunsStatefulInputFilterOnce", this::acceptedReplyTranslationRunsStatefulInputFilterOnce);
+                scenario("replyReplacementKeepsSurrogateBoundariesForInputFilters", this::replyReplacementKeepsSurrogateBoundariesForInputFilters);
+                scenario("replyNameWithSpacesNeverReachesProvider", this::replyNameWithSpacesNeverReachesProvider);
+                scenario("nativeMentionWithoutBodyDoesNotRequest", this::nativeMentionWithoutBodyDoesNotRequest);
+                scenario("nativeReplyDialogDismissCleansToolbarAndRejectsLateResult", this::nativeReplyDialogDismiss);
+                scenario("pendingResultDoesNotOverwriteEditedDraft", this::pendingResultDoesNotOverwriteEditedDraft);
+                scenario("composerDetachAndReattachHasOneWorkingToolbar", this::composerDetachAndReattach);
+                scenario("composerRemainsResponsiveDuringReplyPanelResize", this::composerRemainsResponsiveDuringReplyPanelResize);
+                scenario("composerToolbarKeepsNativeReplyQuoteFullyVisible", this::composerToolbarKeepsNativeReplyQuoteVisible);
+                scenario("composerToolbarFollowsQuoteVisibilityWithoutInputMovement", this::composerToolbarFollowsQuoteVisibility);
+                scenario("composerToolbarUsesWindowCoordinatesInOffsetDialog", this::composerToolbarUsesWindowCoordinatesInOffsetDialog);
+                scenario("composerWithoutQuoteKeepsInputAnchor", this::composerWithoutQuoteKeepsInputAnchor);
+                scenario("liveHookRootScanThrottlesLayoutBurst", this::liveHookRootScanThrottlesLayoutBurst);
+                server.expectError("Hello, welcome to the live room.", 400,
+                        new JSONObject().put("error", new JSONObject().put("code", "chat_completions_disabled")
+                                .put("message", LiveTranslationSettingsChecks.PROVIDER_ERROR_MESSAGE)).toString());
+                scenario("settingsLightNavigationConfigurationAndKeyboard", () -> LiveTranslationSettingsChecks.run(this, false, profile));
+                scenario("settingsDarkNavigationConfigurationAndKeyboard", () -> LiveTranslationSettingsChecks.run(this, true, profile));
+                scenario("settingsMoreLightBackupImportAndReset", () -> LiveTranslationMoreChecks.run(this, false));
+                scenario("settingsMoreDarkBackupImportAndReset", () -> LiveTranslationMoreChecks.run(this, true));
+            }
             server.assertHealthy();
         } catch (Throwable failure) {
             failures.add("setup/teardown: " + failure);
@@ -178,6 +231,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             AiTranslationSettings.setSendLanguage("en");
             AiTranslationSettings.setReceiveEnabled(true);
             AiTranslationSettings.setSendEnabled(true);
+            AiTranslationSettings.setAnimatedTranslationEnabled(true);
         });
         Intent intent = new Intent(getTargetContext(), LiveTranslationTestActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -230,9 +284,16 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             AiTranslationSettings.setReceiveEnabled(true);
             AiTranslationSettings.setSendEnabled(true);
             AiTranslationSettings.setExcludedReceiveLanguages(Collections.singletonList("zh-Hans"));
+            AiTranslationSettings.setAnimatedTranslationEnabled(true);
+            AiTranslationSettings.setRevealAfterComplete(false);
+            AiTranslationSettings.setRevealDurationMillis(600);
+            AiTranslationSettings.setRevealByCharacter(false);
+            AiTranslationSettings.setTranslateOwnCommentsEnabled(false);
+            selectStreamingTransport(false);
             activity.comment.setText("");
             activity.comment.setMovementMethod(null);
             activity.comment.setMaxLines(2);
+            activity.comment.setMinHeight(0);
             activity.comment.setVisibility(View.VISIBLE);
             if (activity.comment.getParent() == null) {
                 activity.content.addView(activity.comment, 0, activity.comment.getLayoutParams());
@@ -294,6 +355,490 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         } finally {
             bitmap.recycle();
         }
+    }
+
+    private void incomingNonstreamReveal() throws Exception {
+        String original = "Animate this complete JSON result while keeping the original comment.";
+        String translated = "非流式服务先完整返回，再逐段显示这条译文，保留原评论与昵称样式。👩‍💻";
+        Message model = new Message(original);
+        Response response = server.expect(original, translated, false);
+        int nativeMinimum = uiValue(() -> activity.comment.getMinHeight());
+        bindPendingIncoming(model);
+        await("a complete nonstream result has a visible intermediate reveal", () -> incomingPreview(original, "非流式"));
+        check(response.sent.await(WAIT_MS, TimeUnit.MILLISECONDS), "nonstream body was fully returned before its animation");
+        ui(() -> {
+            equal(original, model.content, "a reveal never changes the native message model");
+            assertIncomingNativeSpans(original);
+            check(activity.comment.getMinHeight() >= nativeMinimum, "revealing never reduces the native minimum height");
+        });
+        incomingScreenshot("incoming-nonstream-reveal.png");
+        await("nonstream reveal completes", () -> activity.comment.getText().toString().equals("Alice: " + original + "\n" + translated));
+        ui(() -> equal(nativeMinimum, activity.comment.getMinHeight(), "an accepted result releases the temporary reveal height"));
+        Message rebound = new Message(original);
+        ui(() -> {
+            setIncomingText(rebound);
+            LiveTranslation.bindIncoming(activity.comment, rebound, original);
+            equal("Alice: " + original + "\n" + translated, activity.comment.getText().toString(),
+                    "a rebound comment shows a cached result immediately without replaying animation");
+        });
+        equal(1, response.requests.get(), "a completed result stays cached while the row is rebound");
+        equal(original, rebound.content, "the new native binding remains alive and unchanged through cache delivery");
+        ui(() -> {
+            AiTranslationSettings.setReceiveEnabled(false);
+            equal(nativeMinimum, activity.comment.getMinHeight(), "removing our reveal restores the native minimum height");
+            assertIncomingPresentation(original, null, 2);
+        });
+    }
+
+    private void incomingBufferedStream() throws Exception {
+        ui(() -> { selectStreamingTransport(true); AiTranslationSettings.setRevealAfterComplete(true); });
+        String original = "Buffer all service events before showing the accepted complete translation.";
+        String partial = "完整成功之前不要显示网络片段";
+        String complete = partial + "，完整返回之后再播放译文动画。";
+        Message model = new Message(original);
+        Response stream = server.expectStream(original, partial, complete, true);
+        bindPendingIncoming(model);
+        check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "buffered stream sends translated fragments");
+        SystemClock.sleep(240);
+        ui(() -> {
+            assertIncomingPresentation(original, progressLabel(), 5);
+            check(!activity.comment.getText().toString().contains(partial), "buffered stream does not disclose unfinished fragments");
+            equal(1L, stream.sent.getCount(), "no complete success event has arrived yet");
+        });
+        stream.finishStream.countDown();
+        await("buffered stream animates only after acceptance", () -> activity.comment.getText().toString().contains(revealingLabel())
+                && activity.comment.getText().toString().contains("完整成功"));
+        ui(() -> check(!activity.comment.getText().toString().contains(progressLabel()), "accepted text is labelled as revealing instead of translating"));
+        incomingScreenshot("incoming-buffered-reveal.png");
+        await("buffered stream finishes its local animation", () -> activity.comment.getText().toString().equals("Alice: " + original + "\n" + complete));
+
+        String failedSource = "Discard buffered fragments if the service never reports a complete result.";
+        Response failed = server.expectStream(failedSource, "未被接受的内部片段", "未被接受的内部片段", false);
+        Message failedModel = new Message(failedSource);
+        bindPendingIncoming(failedModel);
+        check(failed.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "buffered incomplete response sends its private fragments");
+        failed.finishStream.countDown();
+        await("buffered incomplete response has a normal failure state", () -> activity.comment.getText().toString().contains(
+                LiveTranslation.label(activity, "翻译失败", "Translation failed")));
+        ui(() -> {
+            String shown = activity.comment.getText().toString();
+            check(!shown.contains("未被接受的内部片段") && !shown.contains(incompleteLabel()), "hidden buffered fragments never become a visible incomplete preview");
+            equal(failedSource, failedModel.content, "buffered failure preserves the native message");
+        });
+    }
+
+    private void incomingRevealDurationAndStyle() throws Exception {
+        ui(() -> { AiTranslationSettings.setRevealDurationMillis(1200); AiTranslationSettings.setRevealByCharacter(true); });
+        String original = "Use a longer character reveal while keeping complete emoji and usernames.";
+        String translated = "👩‍💻👍🏽e\u0301 @Whole.User_123，逐字显示也不能拆开完整字符或用户名，而且播放时长应遵循所选设置。";
+        Message model = new Message(original);
+        Response slow = server.expect(original, translated, true);
+        AtomicReference<String> brokenBoundary = new AtomicReference<>();
+        TextWatcher watcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void afterTextChanged(Editable value) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                String shown = text.toString();
+                int status = shown.indexOf(revealingLabel());
+                if (status < 0) return;
+                String body = shown.substring(status + revealingLabel().length()).trim();
+                if (!body.isEmpty() && Character.isHighSurrogate(body.charAt(body.length() - 1))) brokenBoundary.set(body);
+                if (!body.isEmpty() && "👩‍💻".startsWith(body) && !body.startsWith("👩‍💻")) brokenBoundary.set(body);
+                int mention = body.indexOf('@');
+                if (mention >= 0 && !body.substring(mention).startsWith("@Whole.User_123")) brokenBoundary.set(body);
+            }
+        };
+        ui(() -> activity.comment.addTextChangedListener(watcher));
+        try {
+            bindPendingIncoming(model);
+            check(slow.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "slow reveal response is ready");
+            long start = SystemClock.uptimeMillis();
+            slow.release.countDown();
+            await("long character reveal begins", () -> activity.comment.getText().toString().contains(revealingLabel()));
+            SystemClock.sleep(600);
+            ui(() -> check(activity.comment.getText().toString().contains(revealingLabel()), "1200ms playback has not collapsed to a single short tick"));
+            await("long character reveal completes", () -> activity.comment.getText().toString().equals("Alice: " + original + "\n" + translated));
+            check(SystemClock.uptimeMillis() - start >= 950, "slow playback follows the configured duration");
+            check(brokenBoundary.get() == null, "intermediate text never splits a surrogate, joined emoji or username: " + brokenBoundary.get());
+        } finally { ui(() -> activity.comment.removeTextChangedListener(watcher)); }
+
+        ui(() -> { AiTranslationSettings.setRevealDurationMillis(100); AiTranslationSettings.setRevealByCharacter(false); });
+        String fastSource = "Use the minimum duration for a short chunk animation.";
+        String fastText = "最短播放时长也会完整显示译文。";
+        Message fastModel = new Message(fastSource);
+        Response fast = server.expect(fastSource, fastText, true);
+        bindPendingIncoming(fastModel);
+        check(fast.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "fast response is ready");
+        long start = SystemClock.uptimeMillis();
+        fast.release.countDown();
+        await("minimum-duration chunks complete", () -> activity.comment.getText().toString().equals("Alice: " + fastSource + "\n" + fastText));
+        check(SystemClock.uptimeMillis() - start < 800, "100ms chunk playback completes within a bounded few UI batches");
+        equal(fastSource, fastModel.content, "fast playback preserves its message model");
+    }
+
+    private void incomingOwnCommentPolicy() throws Exception {
+        String original = "An identical body can belong to me or to another person.";
+        String translated = "同样正文的其他人评论仍然应该翻译。";
+        Message own = new Message(original), other = new Message(original);
+        Response result = server.expect(original, translated, false);
+        ui(() -> {
+            setIncomingText(own);
+            LiveTranslation.bindIncoming(activity.comment, own, original, true);
+            assertIncomingPresentation(original, null, 2);
+        });
+        dispatcherBarrier();
+        equal(0, result.requests.get(), "own comments do not request translation by default");
+        bindPendingIncoming(other);
+        await("same body from another author still translates", () -> activity.comment.getText().toString().equals("Alice: " + original + "\n" + translated));
+        ui(() -> { AiTranslationSettings.setTranslateOwnCommentsEnabled(true); AiTranslationSettings.setTranslateOwnCommentsEnabled(false); });
+        Message rebound = new Message(original);
+        ui(() -> {
+            setIncomingText(rebound);
+            LiveTranslation.bindIncoming(activity.comment, rebound, original, false);
+            equal("Alice: " + original + "\n" + translated, activity.comment.getText().toString(), "own-comment policy changes preserve other authors' accepted cache");
+        });
+        equal(1, result.requests.get(), "changing own-comment policy does not repeat others' successful work");
+
+        String skippedSource = "A visible own comment can translate when its option is enabled.";
+        Message skippedModel = new Message(skippedSource);
+        String accepted = "开启选项后允许翻译自己的评论。";
+        Response skipped = server.expect(skippedSource, accepted, false);
+        ui(() -> {
+            setIncomingText(skippedModel);
+            LiveTranslation.bindIncoming(activity.comment, skippedModel, skippedSource, true);
+        });
+        dispatcherBarrier();
+        ui(() -> assertIncomingPresentation(skippedSource, null, 2));
+        equal(0, skipped.requests.get(), "a skipped own binding cannot request while filtering is active");
+        ui(() -> {
+            AiTranslationSettings.setTranslateOwnCommentsEnabled(true);
+            // The independent fixture has no TikTok binder hook; invoke its visible rebind explicitly.
+            LiveTranslation.bindIncoming(activity.comment, skippedModel, skippedSource, true);
+        });
+        await("a visible own comment can translate after enabling its option", () -> activity.comment.getText().toString().equals("Alice: " + skippedSource + "\n" + accepted));
+        equal(1, skipped.requests.get(), "visible own rebind shares one request after opt-in");
+    }
+
+    private void incomingOwnCommentOptIn() throws Exception {
+        ui(() -> AiTranslationSettings.setTranslateOwnCommentsEnabled(true));
+        String original = "Translate my received comment when I explicitly enable this option.";
+        String translated = "主动开启后可以翻译自己的评论。";
+        Message own = new Message(original);
+        Response result = server.expect(original, translated, false);
+        ui(() -> { setIncomingText(own); LiveTranslation.bindIncoming(activity.comment, own, original, true); });
+        await("own comments translate after explicit opt-in", () -> activity.comment.getText().toString().equals("Alice: " + original + "\n" + translated));
+        equal(1, result.requests.get(), "opted-in own comment requests only once");
+
+        ui(() -> selectStreamingTransport(true));
+        String otherSource = "Keep another author's accepted translation while filtering my pending stream.";
+        String otherText = "其他人的成功译文不受自己的评论开关影响。";
+        Message other = new Message(otherSource);
+        Response otherResult = server.expect(otherSource, otherText, false);
+        bindPendingIncoming(other);
+        await("another author's translation is cached", () -> activity.comment.getText().toString().equals("Alice: " + otherSource + "\n" + otherText));
+        String pendingSource = "Late events from my own disabled stream must stay invisible.";
+        String pendingPart = "自己的等待中片段";
+        Message pendingOwn = new Message(pendingSource);
+        Response stream = server.expectStream(pendingSource, pendingPart, pendingPart + "不能迟到覆盖。", true);
+        ui(() -> { setIncomingText(pendingOwn); LiveTranslation.bindIncoming(activity.comment, pendingOwn, pendingSource, true); });
+        check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "opted-in own stream sends a preview");
+        await("opted-in own stream preview is shown", () -> incomingPreview(pendingSource, "自己的等待"));
+        ui(() -> {
+            AiTranslationSettings.setTranslateOwnCommentsEnabled(false);
+            assertIncomingPresentation(pendingSource, null, 2);
+        });
+        stream.finishStream.countDown();
+        check(stream.sent.await(WAIT_MS, TimeUnit.MILLISECONDS), "disabled own stream still receives its late ending");
+        dispatcherBarrier();
+        SystemClock.sleep(160);
+        ui(() -> {
+            assertIncomingPresentation(pendingSource, null, 2);
+            setIncomingText(other);
+            LiveTranslation.bindIncoming(activity.comment, other, otherSource, false);
+            equal("Alice: " + otherSource + "\n" + otherText, activity.comment.getText().toString(),
+                    "disabling a pending own stream retains another author's immediate cached result");
+        });
+        equal(1, otherResult.requests.get(), "own-stream cancellation never repeats other authors' requests");
+        equal(pendingSource, pendingOwn.content, "canceling an own stream preserves its native message object");
+        String draft = "手动输入仍然可以翻译。", draftTranslation = "Manual drafts can still be translated.";
+        server.expect(draft, draftTranslation, false);
+        prepareComposer(draft);
+        click(translateLabel());
+        await("own-comment filtering does not disable manual composer translation", () -> activity.composer.getText().toString().equals(draftTranslation));
+        equal(original, own.content, "own-comment translation does not edit its message model");
+    }
+
+    private void incomingStreamPreview() throws Exception {
+        ui(() -> selectStreamingTransport(true));
+        String original = "Show each translated part before the provider finishes this response.";
+        String partial = "流式服务已经返回了一部分内容，这些片段应合并刷新，保留原文与昵称样式。"
+                + "即使片段很长超过了当前行数，用户也必须能够看到未完成状态，不能把预览误认为最终完整译文。";
+        String translated = partial + "完整结束后移除翻译中标记。";
+        Message model = new Message(original);
+        Response stream = server.expectStream(original, partial, translated, true);
+        AtomicInteger changes = new AtomicInteger();
+        TextWatcher watcher = countChanges(changes);
+        ui(() -> activity.comment.addTextChangedListener(watcher));
+        try {
+            bindPendingIncoming(model);
+            check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "the mock sends a burst of stream fragments");
+            await("stream preview is visible before a completion event", () -> incomingPreview(original, "流式服务"));
+            ui(() -> {
+                check(stream.sent.getCount() == 1, "the provider has not completed generation yet");
+                equal(original, model.content, "streaming leaves the native message unchanged");
+                assertIncomingNativeSpans(original);
+            });
+            await("the progress marker stays on the first translated line", () -> {
+                String text = activity.comment.getText().toString();
+                int status = text.indexOf(progressLabel()), start = text.indexOf('\n') + 1;
+                return activity.comment.getLayout() != null && status >= start
+                        && activity.comment.getLayout().getLineForOffset(status) == activity.comment.getLayout().getLineForOffset(start)
+                        && activity.comment.getLayout().getLineForOffset(status) < activity.comment.getMaxLines();
+            });
+            check(changes.get() < partial.codePointCount(0, partial.length()),
+                    "the burst is merged into fewer view updates than provider fragments");
+            incomingScreenshot("incoming-stream-preview.png");
+            stream.finishStream.countDown();
+            await("stream completes to the full translation", () -> activity.comment.getText().toString()
+                    .equals("Alice: " + original + "\n" + translated));
+            equal(1, stream.requests.get(), "preview and completion share one HTTP request");
+            equal(original, model.content, "stream completion leaves the native message unchanged");
+        } finally {
+            stream.finishStream.countDown();
+            ui(() -> activity.comment.removeTextChangedListener(watcher));
+        }
+    }
+
+    private void incomingConcurrentStreamBursts() throws Exception {
+        final int count = 10;
+        String partial = "批量片段需要在统一帧内合并刷新，不能为每个网络事件单独重排评论行。"
+                + "多条评论同时接收流式内容时仍保留稳定的预留空间和清楚的翻译中标记。";
+        List<TextView> comments = new ArrayList<>();
+        List<Message> models = new ArrayList<>();
+        List<Response> streams = new ArrayList<>();
+        List<Long> redraws = new ArrayList<>();
+        int[] minimums = new int[count], heights = new int[count], tops = new int[count];
+        AtomicInteger changes = new AtomicInteger();
+        LinearLayout group = uiValue(() -> {
+            selectStreamingTransport(true);
+            AiTranslationSettings.setConcurrency(count);
+            LinearLayout rows = new LinearLayout(activity);
+            rows.setOrientation(LinearLayout.VERTICAL);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+            params.topMargin = dp(48);
+            activity.content.addView(rows, params);
+            for (int index = 0; index < count; index++) {
+                Message model = new Message("Concurrent stream number " + index + ".");
+                models.add(model);
+                streams.add(server.expectStream(model.content, partial, partial + "完成。", true));
+                TextView row = new TextView(activity);
+                row.setTextSize(10);
+                row.setMaxLines(2);
+                row.setMinHeight(dp(16));
+                row.setText("Alice: " + model.content);
+                row.addTextChangedListener(new TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence text, int start, int length, int after) { }
+                    @Override public void afterTextChanged(Editable value) { }
+                    @Override public void onTextChanged(CharSequence text, int start, int before, int length) {
+                        if (text.toString().contains("批量") && text.toString().contains(progressLabel())) {
+                            changes.incrementAndGet();
+                            redraws.add(SystemClock.uptimeMillis());
+                        }
+                    }
+                });
+                comments.add(row);
+                rows.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            }
+            return rows;
+        });
+        try {
+            await("all concurrent stream rows are attached and visible", () -> comments.stream().allMatch(row -> row.getGlobalVisibleRect(new Rect())));
+            ui(() -> {
+                for (int index = 0; index < count; index++) {
+                    LiveTranslation.bindIncoming(comments.get(index), models.get(index), models.get(index).content);
+                    minimums[index] = comments.get(index).getMinHeight();
+                }
+            });
+            for (Response stream : streams) check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "all ten streams send their bursts before completion");
+            await("all concurrent streams show their live prefix", () -> comments.stream().allMatch(row -> row.getText().toString().contains("批量") && row.getText().toString().contains(progressLabel())));
+            ui(() -> {
+                for (int index = 0; index < count; index++) {
+                    equal(minimums[index], comments.get(index).getMinHeight(), "burst updates retain a stable reserved minimum");
+                    heights[index] = comments.get(index).getHeight();
+                    tops[index] = comments.get(index).getTop();
+                }
+                for (int start = 0, end = 0; end < redraws.size(); end++) {
+                    while (redraws.get(end) - redraws.get(start) >= 55) start++;
+                    check(end - start + 1 <= 8, "a sub-frame interval redraws at most eight comments");
+                }
+            });
+            SystemClock.sleep(240);
+            ui(() -> {
+                check(changes.get() < count * partial.codePointCount(0, partial.length()) / 4, "concurrent token bursts are coalesced into far fewer layout updates");
+                for (int index = 0; index < count; index++) {
+                    equal(heights[index], comments.get(index).getHeight(), "holding a stream preview does not change row height");
+                    equal(tops[index], comments.get(index).getTop(), "holding a stream preview does not move following rows");
+                    equal(1L, streams.get(index).sent.getCount(), "all previews appear before the provider finishes");
+                    streams.get(index).finishStream.countDown();
+                }
+            });
+            await("all concurrent streams finish independently", () -> comments.stream().allMatch(row -> row.getText().toString().endsWith(partial + "完成。") && !row.getText().toString().contains(progressLabel())));
+        } finally {
+            for (Response stream : streams) stream.finishStream.countDown();
+            ui(() -> { LiveTranslation.leaveRoom(); activity.content.removeView(group); AiTranslationSettings.setConcurrency(1); });
+        }
+    }
+
+    private void incomingIncompleteStream() throws Exception {
+        ui(() -> selectStreamingTransport(true));
+        String original = "Do not cache the visible fragments of an unfinished provider response.";
+        String partial = "这是一段尚未完整结束的译文";
+        Response stream = server.expectStream(original, partial, partial, false);
+        Message model = new Message(original);
+        bindPendingIncoming(model);
+        check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "unfinished stream sends some translated text");
+        await("unfinished stream first has a live preview", () -> incomingPreview(original, "这是一段"));
+        stream.finishStream.countDown();
+        await("unfinished stream is explicitly marked", () -> activity.comment.getText().toString().contains(incompleteLabel()));
+        ui(() -> {
+            String text = activity.comment.getText().toString();
+            check(text.startsWith("Alice: " + original + "\n") && text.contains("这是一段"),
+                    "the original and clearly marked partial text remain visible");
+            check(!text.contains(progressLabel()), "failure does not keep an active progress indicator");
+            equal(original, model.content, "an unfinished preview preserves its native message");
+        });
+        incomingScreenshot("incoming-stream-incomplete.png");
+        String accepted = "新的独立评论绑定需要重新取得完整结果，不能命中上次的片段。";
+        Response fresh = server.replaceCompleted(original, accepted);
+        Message newBinding = new Message(original);
+        bindPendingIncoming(newBinding);
+        check(fresh.received.await(WAIT_MS, TimeUnit.MILLISECONDS),
+                "a new row cannot use an incomplete stream as a cached success");
+        await("new row receives a complete result", () -> activity.comment.getText().toString()
+                .equals("Alice: " + original + "\n" + accepted));
+        equal(1, fresh.requests.get(), "the new binding makes exactly one independent request without clicking any failure action");
+        equal(original, newBinding.content, "the new binding stays unchanged after a complete result");
+    }
+
+    private void incomingRevealSetting() throws Exception {
+        String original = "Finish a local reveal immediately when its display switch is disabled.";
+        String translated = "关闭逐段显示时，已完整取得的译文应立即全部显示，不再发起请求。";
+        Response result = server.expect(original, translated, false);
+        Message model = new Message(original);
+        bindPendingIncoming(model);
+        await("nonstream result starts revealing", () -> incomingPreview(original, "关闭逐段"));
+        ui(() -> {
+            AiTranslationSettings.setAnimatedTranslationEnabled(false);
+            equal("Alice: " + original + "\n" + translated, activity.comment.getText().toString(),
+                    "turning off reveal immediately displays an accepted complete result");
+            AiTranslationSettings.setAnimatedTranslationEnabled(true);
+            equal("Alice: " + original + "\n" + translated, activity.comment.getText().toString(),
+                    "reenabling reveal keeps already completed text visible");
+        });
+        equal(1, result.requests.get(), "a display switch does not restart a successful request");
+        equal(original, model.content, "display changes preserve the first native binding");
+
+        ui(() -> selectStreamingTransport(true));
+        String streamingSource = "Hiding a pending stream preview must not restart its network request.";
+        String partial = "正在接收的译文预览";
+        String complete = partial + "会在完整成功后显示。";
+        Response stream = server.expectStream(streamingSource, partial, complete, true);
+        Message streamingModel = new Message(streamingSource);
+        bindPendingIncoming(streamingModel);
+        check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "pending stream sends its preview");
+        await("pending stream preview is visible", () -> incomingPreview(streamingSource, "正在接收"));
+        ui(() -> {
+            AiTranslationSettings.setAnimatedTranslationEnabled(false);
+            equal("Alice: " + streamingSource + "\n" + progressLabel(), activity.comment.getText().toString(),
+                    "turning off reveal hides unfinished text until the request succeeds");
+            AiTranslationSettings.setAnimatedTranslationEnabled(true);
+        });
+        await("reenabling reveal can show the current stream preview", () -> incomingPreview(streamingSource, "正在接收"));
+        equal(1, stream.requests.get(), "toggling a pending preview does not restart its HTTP request");
+        stream.finishStream.countDown();
+        await("the original pending request finishes", () -> activity.comment.getText().toString()
+                .equals("Alice: " + streamingSource + "\n" + complete));
+        equal(streamingSource, streamingModel.content, "display changes preserve the streaming native binding");
+    }
+
+    private void incomingHiddenStream() throws Exception {
+        ui(() -> selectStreamingTransport(true));
+        String original = "Do not update a hidden row when later stream events arrive.";
+        String partial = "隐藏前已经可见的片段";
+        Response stream = server.expectStream(original, partial, partial + "不应写入隐藏行。", true);
+        Message model = new Message(original);
+        bindPendingIncoming(model);
+        check(stream.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "stream prefix arrives before hiding");
+        await("stream prefix appears before hiding", () -> incomingPreview(original, "隐藏前"));
+        ui(() -> {
+            activity.comment.setVisibility(View.INVISIBLE);
+            activity.comment.getViewTreeObserver().dispatchOnPreDraw();
+            assertIncomingPresentation(original, null, 2);
+        });
+        stream.finishStream.countDown();
+        check(stream.sent.await(WAIT_MS, TimeUnit.MILLISECONDS), "the provider sends the now-stale final events");
+        dispatcherBarrier();
+        SystemClock.sleep(240);
+        ui(() -> {
+            assertIncomingPresentation(original, null, 2);
+            equal(original, model.content, "hiding never mutates the message model");
+        });
+    }
+
+    private void incomingRecycledReveal() throws Exception {
+        String original = "A local reveal must stop as soon as the native row is reused.";
+        String translated = "这段已经完整取得但仍在动画中的长译文，不能覆盖随后复用在同一视图中的新评论。";
+        server.expect(original, translated, false);
+        Message model = new Message(original);
+        bindPendingIncoming(model);
+        await("a local animation begins before recycling", () -> incomingPreview(original, "这段已经"));
+        String replacement = "Bob: A newer native comment owns this row now.";
+        ui(() -> {
+            activity.comment.setText(replacement);
+            activity.comment.setMaxLines(11);
+            activity.comment.setMinHeight(dp(44));
+            activity.comment.getViewTreeObserver().dispatchOnPreDraw();
+        });
+        SystemClock.sleep(1100);
+        ui(() -> {
+            equal(replacement, activity.comment.getText().toString(), "stale animation frames cannot overwrite a recycled row");
+            equal(11, activity.comment.getMaxLines(), "cleanup retains the new native row's maxLines");
+            equal(dp(44), activity.comment.getMinHeight(), "cleanup retains the new native row's minimum height");
+            equal(original, model.content, "recycling leaves the old message object unchanged");
+        });
+    }
+
+    private boolean incomingPreview(String original, String prefix) {
+        String text = activity.comment.getText().toString();
+        return text.startsWith("Alice: " + original + "\n") && text.contains(prefix)
+                && (text.contains(progressLabel()) || text.contains(revealingLabel()));
+    }
+
+    private void assertIncomingNativeSpans(String original) {
+        Spanned text = (Spanned) activity.comment.getText();
+        StyleSpan[] styles = text.getSpans(0, 5, StyleSpan.class);
+        equal(1, styles.length, "the native nickname span remains during intermediate presentation");
+        equal(0, text.getSpanStart(styles[0]), "nickname span keeps its start");
+        equal(5, text.getSpanEnd(styles[0]), "nickname span keeps its end");
+        check(text.toString().startsWith("Alice: " + original + "\n"), "the native original is never replaced by a preview");
+    }
+
+    private static TextWatcher countChanges(AtomicInteger count) {
+        return new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int length, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int countChanged) { count.incrementAndGet(); }
+            @Override public void afterTextChanged(Editable value) { }
+        };
+    }
+
+    /** Called on the UI thread; only dummy loopback profiles are ever copied here. */
+    private void selectStreamingTransport(boolean streaming) {
+        if (profile.streamingEnabled == streaming) return;
+        profile = new AiTranslationSettings.Profile(profile.id, profile.name, profile.protocol, profile.baseUrl,
+                profile.model, profile.apiKey, profile.thinking, profile.userAgent, profile.thinkingEnabled,
+                profile.customThinking, profile.thinkingFormat, profile.thinkingEnabledJson, profile.thinkingDisabledJson, streaming);
+        AiTranslationSettings.save(profile);
+        AiTranslationSettings.select(profile.id);
     }
 
     private void incomingTranslationColorUpdates() throws Exception {
@@ -735,14 +1280,18 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
 
     private void bindPendingIncoming(Message model) throws Exception {
         ui(() -> {
-            SpannableString rendered = new SpannableString("Alice: " + model.content);
-            rendered.setSpan(new StyleSpan(Typeface.BOLD), 0, 5, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            activity.comment.setText(rendered);
+            setIncomingText(model);
             LiveTranslation.bindIncoming(activity.comment, model, model.content);
             // Assert in the same UI turn: progress cannot wait for a response or another frame.
             assertIncomingPresentation(model.content, progressLabel(), 5);
             activity.comment.invalidate();
         });
+    }
+
+    private void setIncomingText(Message model) {
+        SpannableString rendered = new SpannableString("Alice: " + model.content);
+        rendered.setSpan(new StyleSpan(Typeface.BOLD), 0, 5, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        activity.comment.setText(rendered);
     }
 
     private void assertIncomingPresentation(String original, String suffix, int maxLines) {
@@ -778,6 +1327,264 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             equal(9, activity.comment.getMaxLines(), "cleanup preserves a later native maxLines change");
             equal(source, model.content, "the message stays unchanged through cleanup");
         });
+    }
+
+    private void incomingCustomEmojiPreservesOriginalAndTranslatedImage() throws Exception {
+        String code = "[thanks]";
+        String original = "Hello " + code + " friend 👩‍💻";
+        String translated = "你好 " + code + " 朋友 👩‍💻";
+        String renderedText = "Alice: " + original;
+        Message model = new Message(original);
+        server.expect(original, translated, false);
+        ImageSpan nativeEmoji = fixtureEmojiSpan();
+        Rect nativeBounds = new Rect(nativeEmoji.getDrawable().getBounds());
+        int originalStart = renderedText.indexOf(code);
+        ui(() -> {
+            assertUncloneableEmojiIsNeverMutated();
+            AiTranslationSettings.setAnimatedTranslationEnabled(false);
+            SpannableString rendered = new SpannableString(renderedText);
+            rendered.setSpan(new StyleSpan(Typeface.BOLD), 0, 5, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            rendered.setSpan(nativeEmoji, originalStart, originalStart + code.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            activity.comment.setText(rendered);
+            LiveTranslation.bindIncoming(activity.comment, model, original);
+        });
+        await("custom emoji translation reaches the comment", () -> activity.comment.getText().toString()
+                .equals(renderedText + "\n" + translated));
+        ui(() -> {
+            Spanned actual = (Spanned) activity.comment.getText();
+            equal(originalStart, actual.getSpanStart(nativeEmoji), "original custom emoji span start is unchanged");
+            equal(originalStart + code.length(), actual.getSpanEnd(nativeEmoji), "original custom emoji span end is unchanged");
+            equal(Spanned.SPAN_EXCLUSIVE_EXCLUSIVE, actual.getSpanFlags(nativeEmoji), "original custom emoji span flags are unchanged");
+            equal(original, model.content, "custom emoji rendering never changes the native comment model");
+            int translatedStart = renderedText.length() + 1 + translated.indexOf(code);
+            ReplacementSpan translatedEmoji = exactEmojiSpan(actual, translatedStart, translatedStart + code.length());
+            check(translatedEmoji != null, "translated custom emoji has a replacement span instead of raw [thanks] text");
+            check(translatedEmoji != nativeEmoji, "translated custom emoji uses an independent span without moving the original");
+            assertIndependentEmojiDraw(actual, translatedStart, translatedEmoji, nativeEmoji, nativeBounds);
+        });
+    }
+
+    private void composerCustomEmojiPreservesEditableAndImage() throws Exception {
+        String code = "[thanks]";
+        String original = "你好 " + code + " 朋友 👩‍💻";
+        String translated = "Hello " + code + " friend 👩‍💻";
+        server.expect(original, translated, false);
+        prepareComposer(original);
+        Editable originalEditable = uiValue(() -> activity.composer.getText());
+        ImageSpan nativeEmoji = fixtureEmojiSpan();
+        Rect nativeBounds = new Rect(nativeEmoji.getDrawable().getBounds());
+        ui(() -> originalEditable.setSpan(nativeEmoji, original.indexOf(code), original.indexOf(code) + code.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE));
+        click(translateLabel());
+        await("custom emoji translation fills the composer", () -> activity.composer.getText().toString().equals(translated));
+        ui(() -> {
+            Editable actual = activity.composer.getText();
+            check(actual == originalEditable, "custom emoji translation retains the native Editable instance");
+            int translatedStart = translated.indexOf(code);
+            ReplacementSpan translatedEmoji = exactEmojiSpan(actual, translatedStart, translatedStart + code.length());
+            check(translatedEmoji != null,
+                    "translated composer custom emoji has a replacement span instead of raw [thanks] text");
+            check(translatedEmoji != nativeEmoji, "composer translation copies the custom emoji span");
+            assertIndependentEmojiDraw(actual, translatedStart, translatedEmoji, nativeEmoji, nativeBounds);
+            TextView undo = action(undoLabel());
+            check(undo != null && undo.isShown(), "custom emoji draft exposes undo");
+            check(undo.performClick(), "custom emoji draft handles undo");
+            check(activity.composer.getText() == originalEditable, "custom emoji undo keeps the native Editable");
+            equal(original, originalEditable.toString(), "custom emoji undo restores original code and Unicode emoji");
+            int restoredStart = original.indexOf(code);
+            check(exactEmojiSpan(originalEditable, restoredStart, restoredStart + code.length()) != null,
+                    "custom emoji undo restores the original graphically rendered emoji");
+            equal(nativeBounds, nativeEmoji.getDrawable().getBounds(), "custom emoji undo never changes the original drawable bounds");
+        });
+    }
+
+    private void incomingStreamCustomEmojiNeverShowsPartialCode() throws Exception {
+        String code = "[thanks]";
+        String original = "Keep this streamed " + code + " emoji complete 👩‍💻";
+        String prefix = "你好 " + code + " ";
+        String translated = prefix + "朋友 👩‍💻";
+        String renderedText = "Alice: " + original;
+        Message model = new Message(original);
+        Response response = server.expectStream(original, prefix, translated, true);
+        ImageSpan nativeEmoji = fixtureEmojiSpan();
+        Rect nativeBounds = new Rect(nativeEmoji.getDrawable().getBounds());
+        AtomicReference<String> broken = new AtomicReference<>();
+        ViewTreeObserver.OnPreDrawListener frames = () -> {
+            CharSequence current = activity.comment.getText();
+            String full = current.toString();
+            int newline = full.indexOf('\n');
+            if (newline < 0) return true;
+            String suffix = full.substring(newline + 1);
+            if (suffix.indexOf('@') >= 0 || suffix.contains("TPX_EMOJI") || suffix.contains("TPX_MENTION")) {
+                broken.compareAndSet(null, "anonymous marker reached the rendered preview");
+            }
+            int bracket = suffix.indexOf('[');
+            if (bracket >= 0 && !suffix.startsWith(code, bracket)) {
+                broken.compareAndSet(null, "partial custom emoji reached the rendered preview: " + suffix);
+            }
+            if (bracket >= 0 && suffix.startsWith(code, bracket)
+                    && (!(current instanceof Spanned) || exactEmojiSpan((Spanned) current,
+                            newline + 1 + bracket, newline + 1 + bracket + code.length()) == null)) {
+                broken.compareAndSet(null, "complete custom emoji preview lost its graphic span");
+            }
+            int unicode = suffix.indexOf("👩");
+            if (unicode >= 0 && !suffix.startsWith("👩‍💻", unicode)
+                    || !suffix.isEmpty() && Character.isHighSurrogate(suffix.charAt(suffix.length() - 1))) {
+                broken.compareAndSet(null, "Unicode emoji was split in the custom emoji stream");
+            }
+            return true;
+        };
+        ui(() -> {
+            selectStreamingTransport(true);
+            AiTranslationSettings.setRevealDurationMillis(1200);
+            AiTranslationSettings.setRevealByCharacter(true);
+            SpannableString rendered = new SpannableString(renderedText);
+            int from = renderedText.indexOf(code);
+            rendered.setSpan(nativeEmoji, from, from + code.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            activity.comment.setText(rendered);
+            activity.comment.getViewTreeObserver().addOnPreDrawListener(frames);
+            LiveTranslation.bindIncoming(activity.comment, model, original);
+        });
+        try {
+            check(response.prefixSent.await(WAIT_MS, TimeUnit.MILLISECONDS), "stream fixture sends the complete protected emoji prefix");
+            await("streamed custom emoji appears as a complete preview before completion", () ->
+                    activity.comment.getText().toString().contains("\n" + progressLabel() + " 你好 " + code));
+            ui(() -> {
+                Spanned actual = (Spanned) activity.comment.getText();
+                int from = actual.toString().indexOf(code, renderedText.length());
+                ReplacementSpan previewEmoji = exactEmojiSpan(actual, from, from + code.length());
+                check(previewEmoji != null && previewEmoji != nativeEmoji, "stream preview renders its own custom emoji span");
+                assertIndependentEmojiDraw(actual, from, previewEmoji, nativeEmoji, nativeBounds);
+            });
+            response.finishStream.countDown();
+            await("streamed custom emoji reaches the accepted result", () ->
+                    activity.comment.getText().toString().equals(renderedText + "\n" + translated));
+            ui(() -> {
+                check(broken.get() == null, "custom emoji stream and reveal stay atomic: " + broken.get());
+                Spanned actual = (Spanned) activity.comment.getText();
+                int from = renderedText.length() + 1 + translated.indexOf(code);
+                ReplacementSpan acceptedEmoji = exactEmojiSpan(actual, from, from + code.length());
+                check(acceptedEmoji != null, "accepted stream retains the custom emoji graphic");
+                assertIndependentEmojiDraw(actual, from, acceptedEmoji, nativeEmoji, nativeBounds);
+            });
+        } finally {
+            response.finishStream.countDown();
+            ui(() -> {
+                ViewTreeObserver observer = activity.comment.getViewTreeObserver();
+                if (observer.isAlive()) observer.removeOnPreDrawListener(frames);
+            });
+        }
+    }
+
+    private void assertIndependentEmojiDraw(Spanned text, int start, ReplacementSpan translatedEmoji,
+                                           ImageSpan nativeEmoji, Rect nativeBounds) {
+        check(translatedEmoji instanceof DynamicDrawableSpan, "translated emoji is a drawable replacement span");
+        check(((DynamicDrawableSpan) translatedEmoji).getDrawable() != nativeEmoji.getDrawable(),
+                "translated emoji owns an independent drawable");
+        Bitmap bitmap = Bitmap.createBitmap(dp(64), dp(64), Bitmap.Config.ARGB_8888);
+        try {
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setTextSize(dp(20));
+            int end = text.getSpanEnd(translatedEmoji);
+            int width = translatedEmoji.getSize(paint, text, start, end, new Paint.FontMetricsInt());
+            check(width > 0, "translated custom emoji reserves visible graphic width");
+            translatedEmoji.draw(new Canvas(bitmap), text, start, end, 0, 0, dp(24), dp(40), paint);
+            boolean visible = false;
+            for (int y = 0; y < bitmap.getHeight() && !visible; y++) {
+                for (int x = 0; x < bitmap.getWidth(); x++) {
+                    if ((bitmap.getPixel(x, y) >>> 24) != 0) { visible = true; break; }
+                }
+            }
+            check(visible, "translated custom emoji draws visible pixels");
+            equal(nativeBounds, nativeEmoji.getDrawable().getBounds(), "drawing a translation leaves the original emoji bounds unchanged");
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private ImageSpan fixtureEmojiSpan() {
+        ColorDrawable drawable = new ColorDrawable(0xffff5500);
+        drawable.setBounds(0, 0, dp(20), dp(20));
+        return new ImageSpan(drawable, ImageSpan.ALIGN_BOTTOM);
+    }
+
+    private void assertUncloneableEmojiIsNeverMutated() {
+        String uncloneableCode = "[wow]";
+        String cloneableCode = "[thanks]";
+        String original = uncloneableCode + " beside " + cloneableCode;
+        String translated = "保留 " + cloneableCode + " 和 " + uncloneableCode;
+        UncloneableEmojiDrawable uncloneable = new UncloneableEmojiDrawable();
+        uncloneable.setBounds(2, 3, dp(24), dp(18));
+        uncloneable.setAlpha(139);
+        ImageSpan originalUncloneable = new ImageSpan(uncloneable, ImageSpan.ALIGN_BOTTOM);
+        ImageSpan originalCloneable = fixtureEmojiSpan();
+        Rect uncloneableBounds = new Rect(uncloneable.getBounds());
+        Rect cloneableBounds = new Rect(originalCloneable.getDrawable().getBounds());
+        int uncloneableStart = original.indexOf(uncloneableCode);
+        int cloneableStart = original.indexOf(cloneableCode);
+        SpannableString source = new SpannableString(original);
+        source.setSpan(originalUncloneable, uncloneableStart, uncloneableStart + uncloneableCode.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        source.setSpan(originalCloneable, cloneableStart, cloneableStart + cloneableCode.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        uncloneable.boundsCalls = uncloneable.alphaCalls = uncloneable.drawCalls = 0;
+
+        // Keep this source off-screen so any native draw cannot mask a capture/render side effect.
+        LiveEmojiSpans captured = LiveEmojiSpans.capture(source, activity.getResources());
+        CharSequence result = captured.render(translated);
+        equal(translated, result.toString(), "uncloneable emoji keeps its protected shortcode unchanged");
+        check(result instanceof Spanned, "a cloneable companion still produces graphic translation spans");
+        Spanned rendered = (Spanned) result;
+        int missingStart = translated.indexOf(uncloneableCode);
+        check(exactEmojiSpan(rendered, missingStart, missingStart + uncloneableCode.length()) == null,
+                "an uncloneable emoji is never rendered through its original mutable drawable");
+        int renderedCloneableStart = translated.indexOf(cloneableCode);
+        ReplacementSpan copied = exactEmojiSpan(rendered, renderedCloneableStart,
+                renderedCloneableStart + cloneableCode.length());
+        check(copied != null && copied != originalCloneable,
+                "an uncloneable emoji does not prevent another emoji from being copied");
+        assertIndependentEmojiDraw(rendered, renderedCloneableStart, copied, originalCloneable, cloneableBounds);
+
+        captured.apply(source);
+        equal(original, source.toString(), "emoji capture and restoration preserve the original text");
+        equal(uncloneableStart, source.getSpanStart(originalUncloneable), "uncloneable native span start is retained");
+        equal(uncloneableStart + uncloneableCode.length(), source.getSpanEnd(originalUncloneable),
+                "uncloneable native span end is retained");
+        equal(Spanned.SPAN_EXCLUSIVE_EXCLUSIVE, source.getSpanFlags(originalUncloneable),
+                "uncloneable native span flags are retained");
+        check(exactEmojiSpan(source, cloneableStart, cloneableStart + cloneableCode.length()) == originalCloneable,
+                "restoration also retains the companion's original native span");
+        equal(0, uncloneable.boundsCalls, "capture/render never sets bounds on an uncloneable source drawable");
+        equal(0, uncloneable.alphaCalls, "capture/render never sets alpha on an uncloneable source drawable");
+        equal(0, uncloneable.drawCalls, "capture/render never draws an uncloneable source drawable");
+        equal(uncloneableBounds, uncloneable.getBounds(), "uncloneable source bounds remain unchanged");
+        equal(139, uncloneable.getAlpha(), "uncloneable source alpha remains unchanged");
+    }
+
+    private static final class UncloneableEmojiDrawable extends Drawable {
+        int boundsCalls;
+        int alphaCalls;
+        int drawCalls;
+        private int alpha = 255;
+
+        @Override public void setBounds(int left, int top, int right, int bottom) {
+            boundsCalls++;
+            super.setBounds(left, top, right, bottom);
+        }
+
+        @Override public void setAlpha(int value) { alphaCalls++; alpha = value; }
+        @Override public int getAlpha() { return alpha; }
+        @Override public void draw(Canvas canvas) { drawCalls++; }
+        @Override public void setColorFilter(ColorFilter colorFilter) { }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        @Override public ConstantState getConstantState() { return null; }
+    }
+
+    private static ReplacementSpan exactEmojiSpan(Spanned text, int start, int end) {
+        for (ReplacementSpan span : text.getSpans(start, end, ReplacementSpan.class)) {
+            if (text.getSpanStart(span) == start && text.getSpanEnd(span) == end) return span;
+        }
+        return null;
     }
 
     private void composerTranslationAndUndo() throws Exception {
@@ -1534,6 +2341,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     }
 
     private String progressLabel() { return LiveTranslation.label(activity, "翻译中…", "Translating…"); }
+    private String revealingLabel() { return LiveTranslation.label(activity, "显示中…", "Revealing…"); }
+    private String incompleteLabel() { return LiveTranslation.label(activity, "译文未完成", "Incomplete translation"); }
     private String failureLabel() { return LiveTranslation.label(activity, "翻译失败", "Translation failed") + " · " + retryLabel(); }
     private String retryLabel() { return LiveTranslation.label(activity, "重试", "Retry"); }
     private String translateLabel() { return LiveTranslation.label(activity, "翻译", "Translate"); }
@@ -1640,6 +2449,10 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         final CountDownLatch received = new CountDownLatch(1);
         final CountDownLatch release;
         final CountDownLatch sent = new CountDownLatch(1);
+        final CountDownLatch prefixSent = new CountDownLatch(1);
+        final CountDownLatch finishStream = new CountDownLatch(1);
+        String streamPrefix;
+        boolean streamCompleted;
         Response(String translation, boolean delayed) {
             this(translation, delayed, 200, null);
         }
@@ -1653,6 +2466,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
 
     /** Small loopback HTTP mock so the tests execute the real client and dispatcher. */
     private static final class MockAiServer implements AutoCloseable {
+        private static final Pattern EMOJI_CODE = Pattern.compile("\\[(?:wow|laugh|thanks|laughcry|thumb|hi|heart|congrat|rockyserious|rockyloveit|rockyproud|rockycool|rosiedislike|rosiekisskiss|rosieawkward|rosiecute|jolliekissingface|jolliewow|jolliesatisfied|jolliespeechless|sagethink|sagefulfilled|sageclever|sagemoney)\\]");
+        private static final Pattern EMOJI_TOKEN = Pattern.compile("@TPX_EMOJI_[a-f0-9]{32}_[0-9]+_END");
         final ServerSocket socket = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
         final Map<String, Response> expected = Collections.synchronizedMap(new LinkedHashMap<>());
         final AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -1680,6 +2495,24 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         Response expect(String original, String translation, boolean delayed) {
             Response response = new Response(translation, delayed);
             check(expected.put(original, response) == null, "unique mock source");
+            return response;
+        }
+
+        Response expectStream(String original, String partial, String complete, boolean completed) {
+            check(complete.startsWith(partial), "stream fixture extends the partial text");
+            Response response = new Response(complete, false);
+            response.streamPrefix = partial;
+            response.streamCompleted = completed;
+            check(expected.put(original, response) == null, "unique stream mock source");
+            return response;
+        }
+
+        Response replaceCompleted(String original, String translation) {
+            Response previous = expected.get(original);
+            check(previous != null && previous.sent.getCount() == 0,
+                    "a new native row replaces a completed fixture response");
+            Response response = new Response(translation, false);
+            expected.put(original, response);
             return response;
         }
 
@@ -1728,14 +2561,21 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 equal("test-translation-model", request.getString("model"), "configured model is used");
                 JSONArray messages = request.getJSONArray("messages");
                 String original = messages.getJSONObject(1).getString("content");
-                response = expected.get(original);
+                EmojiExchange exchange = matchSource(original);
+                response = exchange == null ? null : exchange.response;
                 check(response != null, "request has an expected source");
                 response.requests.incrementAndGet();
                 response.received.countDown();
                 check(response.release.await(WAIT_MS, TimeUnit.MILLISECONDS), "controlled mock response released");
+                if (response.streamPrefix != null) {
+                    check(request.getBoolean("stream"), "stream preview uses the selected stream transport");
+                    equal("text/event-stream", headers.get("accept"), "stream preview requests SSE");
+                    sendStream(connection, response, exchange);
+                    return;
+                }
                 String json = response.errorBody != null ? response.errorBody : new JSONObject()
                         .put("choices", new JSONArray().put(new JSONObject().put("finish_reason", "stop")
-                                .put("message", new JSONObject().put("content", response.translation).put("refusal", JSONObject.NULL))))
+                                .put("message", new JSONObject().put("content", exchange.wire(response.translation)).put("refusal", JSONObject.NULL))))
                         .toString();
                 byte[] body = json.getBytes(StandardCharsets.UTF_8);
                 OutputStream out = connection.getOutputStream();
@@ -1746,6 +2586,98 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 response.sent.countDown();
             } catch (Throwable error) { if (!closed) failure.compareAndSet(null, error); }
             finally { clients.remove(client); }
+        }
+
+        private EmojiExchange matchSource(String original) {
+            Response direct = expected.get(original);
+            if (direct != null) return new EmojiExchange(direct, Collections.emptyMap());
+            List<String> tokens = new ArrayList<>();
+            Matcher received = EMOJI_TOKEN.matcher(original);
+            while (received.find()) tokens.add(received.group());
+            if (tokens.isEmpty()) return null;
+            synchronized (expected) {
+                for (Map.Entry<String, Response> entry : expected.entrySet()) {
+                    Matcher codes = EMOJI_CODE.matcher(entry.getKey());
+                    Map<String, List<String>> replacements = new LinkedHashMap<>();
+                    StringBuffer masked = new StringBuffer();
+                    int occurrence = 0;
+                    while (codes.find()) {
+                        if (occurrence == tokens.size()) break;
+                        String token = tokens.get(occurrence++);
+                        replacements.computeIfAbsent(codes.group(), ignored -> new ArrayList<>()).add(token);
+                        codes.appendReplacement(masked, Matcher.quoteReplacement(token));
+                    }
+                    codes.appendTail(masked);
+                    if (occurrence == tokens.size() && original.contentEquals(masked)) {
+                        return new EmojiExchange(entry.getValue(), replacements);
+                    }
+                }
+            }
+            return null;
+        }
+
+        /** Test-only model behavior: copy each received anonymous emoji token verbatim. */
+        private static final class EmojiExchange {
+            final Response response;
+            final Map<String, List<String>> tokensByCode;
+
+            EmojiExchange(Response response, Map<String, List<String>> tokensByCode) {
+                this.response = response;
+                this.tokensByCode = tokensByCode;
+            }
+
+            String wire(String value) {
+                if (value == null || tokensByCode.isEmpty()) return value;
+                Map<String, Integer> used = new HashMap<>();
+                Matcher codes = EMOJI_CODE.matcher(value);
+                StringBuffer wire = new StringBuffer();
+                while (codes.find()) {
+                    List<String> tokens = tokensByCode.get(codes.group());
+                    if (tokens == null) continue;
+                    int index = used.getOrDefault(codes.group(), 0);
+                    check(index < tokens.size(), "mock output does not duplicate protected emoji");
+                    used.put(codes.group(), index + 1);
+                    codes.appendReplacement(wire, Matcher.quoteReplacement(tokens.get(index)));
+                }
+                codes.appendTail(wire);
+                return wire.toString();
+            }
+        }
+
+        private void sendStream(Socket connection, Response response, EmojiExchange exchange) throws Exception {
+            String streamPrefix = exchange.wire(response.streamPrefix);
+            String translation = exchange.wire(response.translation);
+            check(translation.startsWith(streamPrefix), "masked stream prefix remains a prefix of the complete fixture");
+            StringBuilder prefix = new StringBuilder();
+            for (int offset = 0; offset < streamPrefix.length();) {
+                int end = offset + Character.charCount(streamPrefix.codePointAt(offset));
+                prefix.append(chatEvent(streamPrefix.substring(offset, end), null));
+                offset = end;
+            }
+            String suffix = response.streamCompleted
+                    ? chatEvent(translation.substring(streamPrefix.length()), null)
+                        + chatEvent(null, "stop") + "data: [DONE]\n\n"
+                    : "";
+            byte[] beginning = prefix.toString().getBytes(StandardCharsets.UTF_8);
+            byte[] ending = suffix.getBytes(StandardCharsets.UTF_8);
+            OutputStream output = connection.getOutputStream();
+            output.write(("HTTP/1.1 200 Mock\r\nContent-Type: text/event-stream; charset=utf-8\r\nContent-Length: "
+                    + (beginning.length + ending.length + (response.streamCompleted ? 0 : 128))
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            output.write(beginning);
+            output.flush();
+            response.prefixSent.countDown();
+            check(response.finishStream.await(WAIT_MS, TimeUnit.MILLISECONDS), "stream fixture completion is released");
+            output.write(ending);
+            output.flush();
+            response.sent.countDown();
+        }
+
+        private static String chatEvent(String text, String reason) throws Exception {
+            JSONObject delta = new JSONObject();
+            if (text != null) delta.put("content", text);
+            return "data: " + new JSONObject().put("choices", new JSONArray().put(new JSONObject()
+                    .put("index", 0).put("delta", delta).put("finish_reason", reason == null ? JSONObject.NULL : reason))) + "\n\n";
         }
 
         static String line(InputStream in) throws IOException {
@@ -1765,7 +2697,12 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         }
 
         void releaseAll() {
-            synchronized (expected) { for (Response response : expected.values()) response.release.countDown(); }
+            synchronized (expected) {
+                for (Response response : expected.values()) {
+                    response.release.countDown();
+                    response.finishStream.countDown();
+                }
+            }
         }
 
         @Override public void close() throws IOException {

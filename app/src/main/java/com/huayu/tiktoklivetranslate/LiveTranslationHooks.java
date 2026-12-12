@@ -177,13 +177,10 @@ final class LiveTranslationHooks {
         // only a complete adapter; named-class loads and Activity resume retry partial ones.
         if (count > 0 && composerReady && roomReady) LOADERS.add(loader);
         if (count > 0) {
-            FeatureStatus.available("LIVE translation");
             RuntimeLog.log("LIVE translation: comment binder hooks=" + count);
         } else if (messageFound) {
-            FeatureStatus.failed("LIVE translation", "LIVE comment binder not found for this version");
             RuntimeLog.log("LIVE translation: comment binder not found; incoming translation unavailable");
         } else {
-            FeatureStatus.failed("LIVE translation", "Waiting for LIVE comment component");
             RuntimeLog.log("LIVE translation: waiting for LIVE component class loader");
         }
     }
@@ -228,7 +225,7 @@ final class LiveTranslationHooks {
                     // Keep that binding so roomVisible can translate the existing row later.
                     if (inLiveRoom(text) && belongsToCurrentRoom(model)) LiveTranslation.bindIncoming(text, model, original);
                 } catch (ReflectiveOperationException ignored) {
-                    FeatureStatus.failed("LIVE translation", "LIVE comment binding changed");
+                    // Ignore an incompatible binding; other adapters and settings remain available.
                 }
             }
         })) {

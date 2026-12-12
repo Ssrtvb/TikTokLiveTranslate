@@ -17,6 +17,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -35,6 +36,8 @@ final class TranslationDispatcher implements AutoCloseable {
 
     interface Callback {
         void completed(String value, Throwable error);
+        default void completed(String value, Throwable error, boolean fromCache) { completed(value, error); }
+        default void progressed(String value) { }
     }
 
     interface Cancelable {
@@ -43,6 +46,10 @@ final class TranslationDispatcher implements AutoCloseable {
 
     interface TimedWork {
         String call(long remainingMillis) throws Exception;
+    }
+
+    interface ProgressWork {
+        String call(long remainingMillis, Consumer<String> progress) throws Exception;
     }
 
     private final ScheduledExecutorService executor;
@@ -97,12 +104,19 @@ final class TranslationDispatcher implements AutoCloseable {
     Cancelable submit(String key, boolean isOutgoing, BooleanSupplier valid,
                       Callable<String> work, Callback callback) {
         if (work == null) throw new IllegalArgumentException("Translation requires work");
-        return submitInternal(key, isOutgoing, valid, 0, remaining -> work.call(), callback);
+        return submitInternal(key, isOutgoing, valid, 0, (remaining, progress) -> work.call(), callback);
     }
 
     /** The budget starts at submission and includes queueing as well as the HTTP request. */
     Cancelable submit(String key, boolean isOutgoing, BooleanSupplier valid, long timeoutMillis,
                       TimedWork work, Callback callback) {
+        if (work == null) throw new IllegalArgumentException("Translation requires work");
+        return submit(key, isOutgoing, valid, timeoutMillis, (remaining, progress) -> work.call(remaining), callback);
+    }
+
+    /** Progress contains the latest full snapshot, never a successful result or cache entry. */
+    Cancelable submit(String key, boolean isOutgoing, BooleanSupplier valid, long timeoutMillis,
+                      ProgressWork work, Callback callback) {
         if (timeoutMillis <= 0 || timeoutMillis > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Translation timeout must be positive and finite");
         }
@@ -110,13 +124,16 @@ final class TranslationDispatcher implements AutoCloseable {
     }
 
     private Cancelable submitInternal(String key, boolean isOutgoing, BooleanSupplier valid, long timeoutMillis,
-                                      TimedWork work, Callback callback) {
+                                      ProgressWork work, Callback callback) {
         if (key == null || key.isEmpty() || valid == null || work == null || callback == null) {
             throw new IllegalArgumentException("Translation requires a key, validity, work and callback");
         }
         Subscription subscription;
         String hit = null;
         Throwable rejected = null;
+        Job replay = null;
+        String snapshot = null;
+        long sequence = 0;
         synchronized (this) {
             subscription = new Subscription(valid, callback, generation);
             if (closed) {
@@ -141,6 +158,9 @@ final class TranslationDispatcher implements AutoCloseable {
                             scheduleDeadline(existing);
                             existing.subscribers.add(subscription);
                             subscription.job = existing;
+                            replay = existing;
+                            snapshot = existing.progress;
+                            sequence = existing.progressSequence;
                             if (isOutgoing && !existing.outgoing) {
                                 if (!existing.started) incoming.remove(existing);
                                 existing.outgoing = true;
@@ -171,7 +191,8 @@ final class TranslationDispatcher implements AutoCloseable {
                 }
             }
         }
-        if (hit != null || rejected != null) deliver(subscription, hit, rejected);
+        if (hit != null || rejected != null) deliver(subscription, hit, rejected, hit != null);
+        else if (snapshot != null) deliverProgress(subscription, replay, snapshot, sequence);
         dispatch();
         return subscription;
     }
@@ -270,7 +291,7 @@ final class TranslationDispatcher implements AutoCloseable {
                     return;
                 }
             }
-            value = job.work.call(remaining);
+            value = job.work.call(remaining, snapshot -> progress(job, snapshot));
             if (value == null || value.trim().isEmpty()) throw new IOException("Translation returned empty text");
         } catch (Throwable failure) {
             error = failure;
@@ -298,16 +319,54 @@ final class TranslationDispatcher implements AutoCloseable {
             job.terminal = true;
         }
         // Callers may apply a Retry-After pause here before more automatic work starts.
-        for (Subscription item : subscribers) deliver(item, value, error);
+        for (Subscription item : subscribers) deliver(item, value, error, false);
         dispatch();
     }
 
-    private void deliver(Subscription item, String value, Throwable error) {
-        synchronized (this) {
-            if (closed || item.generation != generation || !alive(item)) return;
+    private void deliver(Subscription item, String value, Throwable error, boolean fromCache) {
+        // A timeout may complete on a different worker while a progress callback is running.
+        // Serialize each subscription without invoking client code under the dispatcher lock.
+        synchronized (item.callbackLock) {
+            synchronized (this) {
+                if (closed || item.completed || item.generation != generation || !alive(item)) return;
+                item.completed = true;
+            }
+            try { item.callback.completed(value, error, fromCache); }
+            catch (Throwable ignored) { /* A UI callback must not stall the remaining requests. */ }
         }
-        try { item.callback.completed(value, error); }
-        catch (Throwable ignored) { /* A UI callback must not stall the remaining requests. */ }
+    }
+
+    private void progress(Job job, String value) {
+        if (value == null) return;
+        List<Subscription> subscribers;
+        long sequence;
+        synchronized (this) {
+            if (!currentProgress(job) || value.equals(job.progress)) return;
+            job.progress = value;
+            sequence = ++job.progressSequence;
+            job.subscribers.removeIf(item -> !alive(item));
+            subscribers = new ArrayList<>(job.subscribers);
+        }
+        for (Subscription item : subscribers) deliverProgress(item, job, value, sequence);
+    }
+
+    private void deliverProgress(Subscription item, Job job, String value, long sequence) {
+        synchronized (item.callbackLock) {
+            synchronized (this) {
+                if (!currentProgress(job) || item.completed || item.generation != generation
+                        || !alive(item) || !job.subscribers.contains(item)
+                        || sequence != job.progressSequence || sequence <= item.progressSequence) return;
+                item.progressSequence = sequence;
+            }
+            try { item.callback.progressed(value); }
+            catch (Throwable ignored) { /* Progress is optional; keep delivering the final result. */ }
+        }
+    }
+
+    /** Call while holding the dispatcher lock; delayed timers must not permit late snapshots. */
+    private boolean currentProgress(Job job) {
+        return !closed && !job.terminal && job.generation == generation
+                && pending.get(job.key) == job && remaining(job) > 0;
     }
 
     private boolean alive(Subscription item) {
@@ -370,7 +429,7 @@ final class TranslationDispatcher implements AutoCloseable {
             job.subscribers.clear();
             // A running or reserved worker retains its slot until run()/finish() actually ends.
         }
-        for (Subscription item : subscribers) deliver(item, null, timeout());
+        for (Subscription item : subscribers) deliver(item, null, timeout(), false);
         dispatch();
     }
 
@@ -418,7 +477,10 @@ final class TranslationDispatcher implements AutoCloseable {
         final BooleanSupplier valid;
         final Callback callback;
         final long generation;
+        final Object callbackLock = new Object();
         volatile boolean cancelled;
+        boolean completed;
+        long progressSequence;
         Job job;
 
         Subscription(BooleanSupplier valid, Callback callback, long generation) {
@@ -442,15 +504,17 @@ final class TranslationDispatcher implements AutoCloseable {
     private static final class Job {
         final String key;
         boolean outgoing;
-        final TimedWork work;
+        final ProgressWork work;
         final long generation;
         final long deadline;
         final List<Subscription> subscribers = new ArrayList<>();
         boolean started;
         boolean terminal;
+        String progress;
+        long progressSequence;
         ScheduledFuture<?> deadlineTask;
 
-        Job(String key, boolean outgoing, TimedWork work, long generation, long deadline) {
+        Job(String key, boolean outgoing, ProgressWork work, long generation, long deadline) {
             this.key = key;
             this.outgoing = outgoing;
             this.work = work;

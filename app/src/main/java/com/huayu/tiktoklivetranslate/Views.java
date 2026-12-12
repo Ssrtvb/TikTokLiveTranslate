@@ -9,8 +9,6 @@ import android.widget.TextView;
 
 /** Small view lookups shared by the features that add to TikTok's own screens. */
 final class Views {
-    private static final String RECYCLER = "androidx.recyclerview.widget.RecyclerView";
-
     private Views() { }
 
     /** The activity behind a context, through its wrappers. */
@@ -21,14 +19,6 @@ final class Views {
             context = ((ContextWrapper) context).getBaseContext();
         }
         return null;
-    }
-
-    /** TikTok's lists are AndroidX RecyclerViews, often subclassed. */
-    static boolean isRecycler(View view) {
-        for (Class<?> type = view.getClass(); type != null && type != View.class; type = type.getSuperclass()) {
-            if (RECYCLER.equals(type.getName())) return true;
-        }
-        return false;
     }
 
     /** The first text view with text, depth first. */
