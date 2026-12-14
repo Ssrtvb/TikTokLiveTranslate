@@ -12,7 +12,7 @@ module configuration, retrieve real API settings, change Xposed module enablemen
 uninstall packages, build APKs, or start/stop an emulator. Installation uses -r -t
 to preserve existing app data. The fixture restores its own public settings after
 testing; TikTok is not needed. Requires Python 3.9+ and an already running device.
-By default all 62 scenarios run. --skip-retry runs 55 and verifies that seven
+By default all 73 scenarios run. --skip-retry runs 64 and verifies that nine
 retry-related scenarios were explicitly skipped, including the failure-row check.
 """
 
@@ -29,10 +29,10 @@ import time
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-APPLICATION_ID = "com.huayu.tiktoklivetranslate"
+APPLICATION_ID = "com.ssrtvb.tiktoklivetranslate"
 RUNNER = APPLICATION_ID + ".LiveTranslationInstrumentation"
-EXPECTED_TESTS = 62
-RETRY_TESTS = 7
+EXPECTED_TESTS = 73
+RETRY_TESTS = 9
 EXPECTED_SCREENSHOTS = {
     "incoming-progress.png",
     "incoming-pending-compact.png",
@@ -79,7 +79,7 @@ def arguments():
     parser.add_argument("--timeout", type=int, default=600,
                         help="instrumentation timeout in seconds (default: 600)")
     parser.add_argument("--skip-retry", action="store_true",
-                        help="skip seven retry-related scenarios; run and require the other 55")
+                        help="skip nine retry-related scenarios; run and require the other 64")
     return parser.parse_args()
 
 
@@ -225,7 +225,7 @@ def main():
     adb_command = None
     instrumentation_started = False
     try:
-        if not re.fullmatch(r"com\.huayu\.tiktoklivetranslate(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
+        if not re.fullmatch(re.escape(APPLICATION_ID) + r"(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
                             args.application_id):
             raise VerificationError("--application-id must be the independent app ID or its debug suffix")
         if args.timeout <= 0:

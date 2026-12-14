@@ -12,16 +12,16 @@ val releaseSigning = System.getenv("TLT_SIGNING_PROPERTIES")?.let { path ->
 }
 
 android {
-    namespace = "com.huayu.tiktoklivetranslate"
+    namespace = "com.ssrtvb.tiktoklivetranslate"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.huayu.tiktoklivetranslate"
+        applicationId = "com.ssrtvb.tiktoklivetranslate"
         minSdk = 27
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.1"
-        testInstrumentationRunner = "com.huayu.tiktoklivetranslate.LiveTranslationInstrumentation"
+        versionCode = 4
+        versionName = "1.1.2"
+        testInstrumentationRunner = "com.ssrtvb.tiktoklivetranslate.LiveTranslationInstrumentation"
     }
     buildFeatures {
         buildConfig = true

@@ -1,0 +1,1447 @@
+package com.ssrtvb.tiktoklivetranslate;
+
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.KeyEvent;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.SeekBar;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.lang.reflect.Field;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Exercises the production settings activity in the debug app's private data directory. */
+final class LiveTranslationSettingsChecks {
+    private static final long WAIT_MS = 8000;
+    private static final String TITLE = "直播翻译";
+    static final String PROVIDER_ERROR_MESSAGE = "dummy-view-test-key；虚构私密评论：仅供回归测试";
+    private final Instrumentation instrumentation;
+    private final boolean dark;
+    private final AiTranslationSettings.Profile mockProfile;
+    private ModSettingsActivity activity;
+    private String aiBackup;
+    private boolean originalSaving;
+    private boolean animationStateCaptured;
+
+    private LiveTranslationSettingsChecks(Instrumentation instrumentation, boolean dark, AiTranslationSettings.Profile mockProfile) {
+        this.instrumentation = instrumentation;
+        this.dark = dark;
+        this.mockProfile = mockProfile;
+    }
+
+    static void run(Instrumentation instrumentation, boolean dark, AiTranslationSettings.Profile mockProfile) throws Exception {
+        new LiveTranslationSettingsChecks(instrumentation, dark, mockProfile).run();
+    }
+
+    /** A fast real-touch seam; no model fixture, HTTP server or host process is involved. */
+    static void runColorTouch(Instrumentation instrumentation) throws Exception {
+        new LiveTranslationSettingsChecks(instrumentation, false, null).colorTouch();
+    }
+
+    private void colorTouch() throws Exception {
+        check(BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.equals(instrumentation.getTargetContext().getPackageName()),
+                "color touch checks must run in the independent debug sandbox");
+        try {
+            ui(() -> {
+                AiTranslationSettings.init(instrumentation.getTargetContext());
+                aiBackup = AiTranslationSettings.exportPublic();
+            });
+            Intent intent = new Intent(instrumentation.getTargetContext(), ModSettingsActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(ModSettingsActivity.EXTRA + ".LANG", "zh")
+                    .putExtra(ModSettingsActivity.EXTRA_DARK, false);
+            activity = (ModSettingsActivity) instrumentation.startActivitySync(intent);
+            await("color settings window receives focus", () -> activity.hasWindowFocus());
+            ui(() -> {
+                Field saving = field("saving");
+                originalSaving = saving.getBoolean(null);
+                animationStateCaptured = true;
+                saving.setBoolean(null, true);
+                click(page(), "译文颜色");
+                input(page(), "自定义 HEX 颜色").clearFocus();
+                activity.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(
+                        activity.getWindow().getDecorView().getWindowToken(), 0);
+            });
+            await("color sliders receive their layout", () -> colorChannel(page(), "蓝色 B").getWidth() > 0);
+            if (Build.VERSION.SDK_INT >= 30) {
+                await("color drag keyboard is closed", () -> !activity.getWindow().getDecorView()
+                        .getRootWindowInsets().isVisible(WindowInsets.Type.ime()));
+            }
+            ScrollView scroll = uiValue(() -> first(page(), ScrollView.class));
+            check(scroll != null, "color sliders are inside the production scrolling page");
+            for (int pass = 0; pass < 2; pass++) {
+                final boolean scrolled = pass == 1;
+                ui(() -> {
+                    scroll.scrollTo(0, 0);
+                    if (scrolled) {
+                        // Also exercise the actual parent ScrollView at a nonzero offset on
+                        // large screens where this short settings page otherwise fits.
+                        int contentHeight = scroll.getChildAt(0).getHeight() + scroll.getPaddingTop() + scroll.getPaddingBottom();
+                        if (contentHeight <= scroll.getHeight()) {
+                            ViewGroup.LayoutParams params = scroll.getLayoutParams();
+                            params.height = Math.max(dp(400), contentHeight - dp(96));
+                            scroll.setLayoutParams(params);
+                        }
+                    }
+                });
+                instrumentation.waitForIdleSync();
+                if (scrolled) {
+                    ui(() -> scroll.scrollTo(0, dp(48)));
+                    await("color page has a real scrolled offset", () -> scroll.getScrollY() > 0);
+                }
+                for (int pace : new int[]{18, 0}) {
+                    ui(() -> input(page(), "自定义 HEX 颜色").setText("#406080"));
+                    instrumentation.waitForIdleSync();
+                    dragColorChannel("红色 R", scroll, pace, false);
+                }
+                if (scrolled) {
+                    ui(() -> input(page(), "自定义 HEX 颜色").setText("#406080"));
+                    instrumentation.waitForIdleSync();
+                    dragColorChannel("红色 R", scroll, 0, true);
+                }
+            }
+            screenshot("color-touch");
+        } finally {
+            ui(() -> {
+                if (activity != null) activity.finish();
+                if (animationStateCaptured) field("saving").setBoolean(null, originalSaving);
+                if (aiBackup != null) check(AiTranslationSettings.importPublic(aiBackup), "color touch fixture restores its settings");
+            });
+        }
+    }
+
+    private void dragColorChannel(String description, ScrollView scroll, int pauseMillis, boolean awayFromThumb) throws Exception {
+        SeekBar slider = uiValue(() -> colorChannel(page(), description));
+        awaitColorFrame(slider);
+        int[] geometry = uiValue(() -> colorTouchGeometry(slider, scroll));
+        ui(() -> {
+            Rect bounds = new Rect();
+            check(slider.getGlobalVisibleRect(bounds) && bounds.height() == slider.getHeight(),
+                    "entire color touch target is visible: " + description);
+        });
+        check(geometry[2] > dp(80), "color slider has enough touch travel");
+        int channelIndex = "红色 R".equals(description) ? 0 : "绿色 G".equals(description) ? 1 : 2;
+        int[] original = uiValue(() -> colorTouchSample(scroll));
+        float[] positions = awayFromThumb ? new float[]{.20f, .36f, .52f, .68f, .84f, 1f, .80f, .60f, .40f, .20f, 0f, .30f, .60f, .90f}
+                : new float[]{.36f, .52f, .68f, .84f, 1f, .88f, .72f, .56f, .40f, .24f, .08f, 0f, .18f, .42f, .66f, .90f};
+        long down = SystemClock.uptimeMillis();
+        float previousPosition = awayFromThumb ? .04f : (geometry[10] - geometry[0]) / (float) geometry[2];
+        float previousDeliveredPosition = Float.NaN;
+        int previousProgress = -1;
+        AtomicReference<DeliveredColorTouch> delivered = new AtomicReference<>();
+        ui(() -> slider.setOnTouchListener((view, event) -> {
+            delivered.set(new DeliveredColorTouch(event));
+            return false;
+        }));
+        touchTrace("START " + description + " pace=" + pauseMillis + "ms away=" + awayFromThumb
+                + " geometry=" + Arrays.toString(geometry) + " down=" + previousPosition);
+        sendColorTouch(down, MotionEvent.ACTION_DOWN, geometry[0] + geometry[2] * previousPosition, geometry[1]);
+        touchTrace("DOWN sample=" + Arrays.toString(uiValue(() -> colorTouchSample(scroll)))
+                + " geometry=" + Arrays.toString(uiValue(() -> colorTouchGeometry(slider, scroll))));
+        try {
+            for (int index = 0; index < positions.length; index++) {
+                float position = positions[index];
+                if (pauseMillis > 0) SystemClock.sleep(pauseMillis);
+                sendColorTouch(down, MotionEvent.ACTION_MOVE, geometry[0] + geometry[2] * position,
+                        geometry[1] + (index % 2 == 0 ? dp(2) : -dp(2)));
+                int[] sample = uiValue(() -> colorTouchSample(scroll));
+                int[] immediate = uiValue(() -> colorTouchGeometry(slider, scroll));
+                touchTrace(description + " pace=" + pauseMillis + "ms x=" + Math.round(position * 100)
+                        + "% rgb=" + sample[0] + "," + sample[1] + "," + sample[2]
+                        + " scroll=" + sample[3] + " hex=" + String.format(java.util.Locale.ROOT, "#%06X", sample[4] & 0xffffff)
+                        + " immediate=" + Arrays.toString(immediate));
+                // First locate a synchronous mismatch, then allow one presented frame;
+                // asserting only before drawing could confuse a normal pending frame
+                // with a thumb that jumps away from the user's actual finger.
+                awaitColorFrame(slider);
+                ColorTouchSnapshot frame = uiValue(() -> new ColorTouchSnapshot(
+                        colorTouchSample(scroll), colorTouchGeometry(slider, scroll), delivered.get()));
+                sample = frame.sample;
+                int[] drawn = frame.geometry;
+                DeliveredColorTouch actual = frame.delivered;
+                check(actual != null && actual.action == MotionEvent.ACTION_MOVE,
+                        "the native slider receives the real MOVE event");
+                float deliveredPosition = Math.max(0f, Math.min(1f, (actual.rawX - geometry[0]) / geometry[2]));
+                float deliveredTrackX = geometry[0] + geometry[2] * deliveredPosition;
+                touchTrace("FRAME geometry=" + Arrays.toString(drawn)
+                        + " requestedX=" + (geometry[0] + geometry[2] * position)
+                        + " delivered=" + actual + " rgb=" + Arrays.toString(sample)
+                        + " thumbDelta=" + (drawn[10] - deliveredTrackX));
+                int trackHeight = drawn[18] - drawn[16];
+                check(trackHeight > 0 && trackHeight <= dp(8),
+                        "color gradient remains a thin six-dp track after real dragging: " + description
+                                + " bounds=" + Arrays.toString(Arrays.copyOfRange(drawn, 15, 19))
+                                + " height=" + trackHeight + " max=" + dp(8));
+                int value = sample[channelIndex];
+                equal(geometry[0], drawn[0], "track screen origin stays stable during drag");
+                equal(geometry[1], drawn[1], "track screen height stays stable during drag");
+                equal(geometry[2], drawn[2], "track travel stays stable during drag");
+                equal(geometry[3], sample[3], "horizontal color dragging must not scroll the page");
+                if (previousProgress >= 0) {
+                    check(deliveredPosition > previousDeliveredPosition ? value >= previousProgress - 1 : value <= previousProgress + 1,
+                            "color progress follows each drag direction without jumping backward: " + description);
+                }
+                if (!awayFromThumb) {
+                    check(Math.abs(value - Math.round(deliveredPosition * 255)) <= 12,
+                            "color progress tracks the delivered touch position: " + description
+                                    + " requested=" + position + " delivered=" + deliveredPosition + " value=" + value);
+                    check(Math.abs(drawn[10] - deliveredTrackX) <= dp(12),
+                            "drawn color thumb follows the delivered touch after a frame: " + description);
+                }
+                for (int other = 0; other < 3; other++) {
+                    if (other != channelIndex) equal(original[other], sample[other], "dragging one channel preserves the others");
+                }
+                int rgb = 0xff000000 | sample[0] << 16 | sample[1] << 8 | sample[2];
+                equal(rgb, sample[4], "dragged RGB channels match HEX");
+                equal(rgb, sample[5], "dragged RGB channels match preview");
+                previousPosition = position;
+                previousDeliveredPosition = deliveredPosition;
+                previousProgress = value;
+            }
+        } finally {
+            try { sendColorTouch(down, MotionEvent.ACTION_UP, geometry[0] + geometry[2] * previousPosition, geometry[1]); }
+            finally { ui(() -> slider.setOnTouchListener(null)); }
+        }
+        instrumentation.waitForIdleSync();
+        int[] finalSample = uiValue(() -> colorTouchSample(scroll));
+        if (!awayFromThumb) check(finalSample[channelIndex] >= 218 && finalSample[channelIndex] <= 242,
+                "color drag ends near ninety percent after both directions and boundaries");
+        equal(geometry[3], finalSample[3], "releasing color drag preserves the page offset");
+    }
+
+    private static final class ColorTouchSnapshot {
+        final int[] sample;
+        final int[] geometry;
+        final DeliveredColorTouch delivered;
+
+        ColorTouchSnapshot(int[] sample, int[] geometry, DeliveredColorTouch delivered) {
+            this.sample = sample;
+            this.geometry = geometry;
+            this.delivered = delivered;
+        }
+    }
+
+    /** Copies numeric event data before Android recycles the dispatched event. */
+    private static final class DeliveredColorTouch {
+        final int action;
+        final float x;
+        final float rawX;
+        final long time;
+        final int historySize;
+        final float lastHistoryX;
+
+        DeliveredColorTouch(MotionEvent event) {
+            action = event.getActionMasked();
+            x = event.getX();
+            rawX = event.getRawX();
+            time = event.getEventTime();
+            historySize = event.getHistorySize();
+            lastHistoryX = historySize == 0 ? Float.NaN : event.getHistoricalX(historySize - 1);
+        }
+
+        @Override public String toString() {
+            return "{action=" + action + ",x=" + x + ",rawX=" + rawX + ",time=" + time
+                    + ",history=" + historySize + ",lastHistoryX=" + lastHistoryX + "}";
+        }
+    }
+
+    /** TrackX, centerY, travel, scrollY, viewX, width, paddings, thumb offset/width/center, thumb bounds, track bounds. */
+    private int[] colorTouchGeometry(SeekBar slider, ScrollView scroll) {
+        int[] location = new int[2];
+        slider.getLocationOnScreen(location);
+        Rect thumb = slider.getThumb().getBounds();
+        Rect track = slider.getProgressDrawable().getBounds();
+        return new int[]{location[0] + slider.getPaddingLeft(), location[1] + slider.getHeight() / 2,
+                slider.getWidth() - slider.getPaddingLeft() - slider.getPaddingRight(), scroll.getScrollY(),
+                location[0], slider.getWidth(), slider.getPaddingLeft(), slider.getPaddingRight(),
+                slider.getThumbOffset(), thumb.width(),
+                location[0] + slider.getPaddingLeft() - slider.getThumbOffset() + thumb.centerX(),
+                thumb.left, thumb.top, thumb.right, thumb.bottom,
+                track.left, track.top, track.right, track.bottom};
+    }
+
+    private void awaitColorFrame(View slider) throws Exception {
+        CountDownLatch frame = new CountDownLatch(1);
+        ui(() -> {
+            slider.invalidate();
+            slider.postOnAnimation(() -> slider.post(frame::countDown));
+        });
+        check(frame.await(2, TimeUnit.SECONDS), "a color slider draw frame completes");
+    }
+
+    private int[] colorTouchSample(ScrollView scroll) throws Exception {
+        return new int[]{colorChannel(page(), "红色 R").getProgress(), colorChannel(page(), "绿色 G").getProgress(),
+                colorChannel(page(), "蓝色 B").getProgress(), scroll.getScrollY(),
+                TranslationAppearance.resolveColor(input(page(), "自定义 HEX 颜色").getText().toString()),
+                onlyText(page(), "译文预览：欢迎来到直播间！ @viewer").getCurrentTextColor()};
+    }
+
+    private void sendColorTouch(long down, int action, float x, float y) {
+        MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try { instrumentation.sendPointerSync(event); }
+        finally { event.recycle(); }
+    }
+
+    private void touchTrace(String message) {
+        Bundle status = new Bundle();
+        status.putString("stream", "[color-touch] " + message + "\n");
+        instrumentation.sendStatus(0, status);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * instrumentation.getTargetContext().getResources().getDisplayMetrics().density);
+    }
+
+    private void run() throws Exception {
+        check(BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.equals(instrumentation.getTargetContext().getPackageName()),
+                "settings checks must run against the debug module, never TikTok");
+        check(BuildConfig.APPLICATION_ID.equals("com.ssrtvb.tiktoklivetranslate")
+                        || BuildConfig.APPLICATION_ID.startsWith("com.ssrtvb.tiktoklivetranslate."),
+                "settings are owned by the independent translation application");
+        try {
+            ui(() -> aiBackup = AiTranslationSettings.exportPublic());
+            Intent intent = new Intent(instrumentation.getTargetContext(), ModSettingsActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(ModSettingsActivity.EXTRA + ".LANG", "zh")
+                    .putExtra(ModSettingsActivity.EXTRA_DARK, dark);
+            activity = (ModSettingsActivity) instrumentation.startActivitySync(intent);
+            await("settings activity receives focus", () -> activity.hasWindowFocus());
+            ui(() -> {
+                // Keep the real production view path deterministic without changing global
+                // animator settings or relying on a frame between every programmatic click.
+                // Activity startup reads PowerManager, so override it only after startup.
+                Field saving = field("saving");
+                originalSaving = saving.getBoolean(null);
+                animationStateCaptured = true;
+                saving.setBoolean(null, true);
+            });
+            directSettingsRoot();
+            revealTogglePersistence();
+            animationControls();
+            screenshot("page");
+            excludedLanguageSelection();
+            promptTimeoutAndColorSettings();
+            translationFailureGuidance();
+            modelFailureAndSheetInteractions();
+            configurationSaveAndCancel();
+        } finally {
+            ui(() -> {
+                if (activity != null) activity.finish();
+                if (animationStateCaptured) field("saving").setBoolean(null, originalSaving);
+                if (aiBackup != null) {
+                    check(AiTranslationSettings.importPublic(aiBackup), "AI settings restored after UI checks");
+                }
+            });
+        }
+    }
+
+    private void directSettingsRoot() throws Exception {
+        await("translation settings open directly", () -> !textViews(page(), "添加模型配置", true).isEmpty());
+        ui(() -> {
+            equal(1, ((ArrayDeque<?>) field("pages").get(activity)).size(),
+                    "translation settings are the root page");
+            onlyText(page(), TITLE);
+            onlyText(page(), "自动翻译收到的评论");
+            onlyText(page(), "翻译自己发送的评论");
+            onlyText(page(), "逐段显示译文");
+            check(first(clickable(onlyText(page(), "逐段显示译文")), Toggle.class) == null,
+                    "gradual reveal is a navigation entry on the root page");
+            equal(0, textViews(page(), "动画设置", false).size(), "root has no separate animation-settings entry");
+            onlyText(page(), "发送评论翻译按钮");
+            equal(0, textViews(page(), "复制评论", false).size(), "root has no unrelated comment settings");
+            check(first(page(), Spinner.class) == null, "translation settings contain no framework spinners");
+            click(page(), "翻译并发数");
+            View sheet = nativeSheet();
+            for (int number = 1; number <= 10; number++) {
+                equal(1, textViews(sheet, Integer.toString(number), true).size(), "concurrency choice " + number);
+            }
+            activity.translationUi().closeSheet();
+        });
+    }
+
+    private void animationControls() throws Exception {
+        String before = uiValue(AiTranslationSettings::exportPublic);
+        boolean originalOwn = uiValue(AiTranslationSettings::translateOwnCommentsEnabled);
+        try {
+            ui(() -> {
+                Toggle own = first(clickable(onlyText(page(), "翻译自己发送的评论")), Toggle.class);
+                check(own != null && own.checked() == originalOwn, "own-comment switch reflects its stored value");
+                click(page(), "翻译自己发送的评论");
+                equal(!originalOwn, AiTranslationSettings.translateOwnCommentsEnabled(), "own-comment switch persists immediately");
+                click(page(), "逐段显示译文");
+            });
+            await("gradual reveal child page opens", () -> !textViews(page(), "启用逐段显示", true).isEmpty());
+            ui(() -> {
+                onlyText(page(), "逐段显示译文");
+                if (!AiTranslationSettings.animatedTranslationEnabled()) click(page(), "启用逐段显示");
+            });
+            await("animation settings page opens", () -> !textViews(page(), "显示时机", true).isEmpty());
+            ui(() -> {
+                onlyText(page(), "播放时长");
+                onlyText(page(), "显示方式");
+                check(visibleText(page()).contains("新评论可播放一次，已展示过的同一评论直接显示完整译文"), "animation page distinguishes new comments from previously shown messages");
+                click(page(), "显示时机");
+                onlyText(nativeSheet(), "边接收边显示");
+                click(nativeSheet(), "完整返回后播放");
+                check(AiTranslationSettings.revealAfterComplete(), "buffered display timing saves");
+                onlyText(clickable(onlyText(page(), "显示时机")), "完整返回后播放");
+                click(page(), "显示方式");
+                onlyText(nativeSheet(), "小段（默认）");
+                click(nativeSheet(), "逐字");
+                check(AiTranslationSettings.revealByCharacter(), "character reveal style saves");
+                click(page(), "播放时长");
+                onlyText(nativeSheet(), "300 毫秒");
+                onlyText(nativeSheet(), "600 毫秒（默认）");
+                click(nativeSheet(), "1200 毫秒");
+                equal(1200, AiTranslationSettings.revealDurationMillis(), "duration preset saves");
+                click(page(), "播放时长");
+                click(nativeSheet(), "自定义");
+                EditText custom = first(nativeSheet(), EditText.class);
+                check(custom != null, "custom playback duration has a number field");
+                equal("1200", custom.getText().toString(), "custom duration starts with the current value");
+                for (String invalid : new String[]{"99", "5001", "999999999999999999"}) {
+                    custom.setText(invalid);
+                    click(nativeSheet(), "保存");
+                    check(custom.getError() != null, "invalid duration stays in its editor: " + invalid);
+                    equal(1200, AiTranslationSettings.revealDurationMillis(), "invalid duration cannot overwrite its saved value");
+                }
+                custom.setText("5000");
+                click(nativeSheet(), "保存");
+                equal(5000, AiTranslationSettings.revealDurationMillis(), "maximum duration is accepted");
+                click(page(), "播放时长");
+                check(clickable(onlyText(nativeSheet(), "自定义")).isSelected(), "custom playback duration reopens selected");
+                click(nativeSheet(), "自定义");
+                first(nativeSheet(), EditText.class).setText("100");
+                click(nativeSheet(), "保存");
+                equal(100, AiTranslationSettings.revealDurationMillis(), "minimum duration is accepted");
+                onlyText(clickable(onlyText(page(), "播放时长")), "100 毫秒");
+                click(page(), "动画展示记录数量");
+                for (String label : new String[]{"1000", "5000", "10000（默认）", "20000", "50000", "自定义"}) {
+                    onlyText(nativeSheet(), label);
+                }
+                click(nativeSheet(), "20000");
+                equal(20000, AiTranslationSettings.displayRecordLimit(), "animation record preset saves");
+                onlyText(clickable(onlyText(page(), "动画展示记录数量")), "20000");
+                click(page(), "动画展示记录数量");
+                check(clickable(onlyText(nativeSheet(), "20000")).isSelected(), "animation record preset reopens selected");
+                click(nativeSheet(), "自定义");
+                EditText limit = first(nativeSheet(), EditText.class);
+                check(limit != null, "custom animation record limit has a number field");
+                equal("20000", limit.getText().toString(), "custom record limit starts with the current value");
+                for (String invalid : new String[]{"99", "50001", "999999999999999999"}) {
+                    limit.setText(invalid);
+                    click(nativeSheet(), "保存");
+                    check(limit.getError() != null, "invalid record limit stays in its editor: " + invalid);
+                    equal(20000, AiTranslationSettings.displayRecordLimit(), "invalid record limit cannot overwrite its saved value");
+                }
+                limit.setText("12345");
+                click(nativeSheet(), "保存");
+                equal(12345, AiTranslationSettings.displayRecordLimit(), "custom record limit saves");
+                click(page(), "动画展示记录数量");
+                check(clickable(onlyText(nativeSheet(), "自定义")).isSelected(), "custom animation record limit reopens selected");
+                activity.translationUi().closeSheet();
+                click(page(), "动画记录清理方式");
+                onlyText(nativeSheet(), "退出直播间时清空（默认）");
+                click(nativeSheet(), "保留到 TikTok 进程结束");
+                equal(AiTranslationSettings.DISPLAY_RETENTION_PROCESS, AiTranslationSettings.displayRetentionMode(),
+                        "process lifetime retention saves");
+                check(!AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit(), "process retention keeps records across live rooms");
+                onlyText(clickable(onlyText(page(), "动画记录清理方式")), "保留到 TikTok 进程结束");
+                click(page(), "动画记录清理方式");
+                check(clickable(onlyText(nativeSheet(), "保留到 TikTok 进程结束")).isSelected(),
+                        "process retention reopens selected");
+                click(nativeSheet(), "退出直播间时清空（默认）");
+                check(AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit(), "default room exit clearing can be restored");
+                click(page(), "动画记录清理方式");
+                click(nativeSheet(), "保留到 TikTok 进程结束");
+            });
+            screenshot("animation-settings");
+            ui(() -> {
+                activity.onBackPressed();
+                onlyText(clickable(onlyText(page(), "逐段显示译文")), "完整返回后播放");
+                click(page(), "逐段显示译文");
+            });
+            await("animation settings reopen with saved values", () -> !textViews(page(), "显示时机", true).isEmpty());
+            ui(() -> {
+                onlyText(clickable(onlyText(page(), "显示时机")), "完整返回后播放");
+                onlyText(clickable(onlyText(page(), "播放时长")), "100 毫秒");
+                onlyText(clickable(onlyText(page(), "显示方式")), "逐字");
+                onlyText(clickable(onlyText(page(), "动画展示记录数量")), "12345");
+                onlyText(clickable(onlyText(page(), "动画记录清理方式")), "保留到 TikTok 进程结束");
+                click(page(), "启用逐段显示");
+                check(!AiTranslationSettings.animatedTranslationEnabled(), "child-page master switch disables reveal");
+                equal(0, textViews(page(), "显示时机", true).size(), "disabled reveal hides timing controls");
+                equal(0, textViews(page(), "播放时长", true).size(), "disabled reveal hides duration controls");
+                equal(0, textViews(page(), "显示方式", true).size(), "disabled reveal hides style controls");
+                equal(0, textViews(page(), "动画展示记录数量", true).size(), "disabled reveal hides record limit controls");
+                equal(0, textViews(page(), "动画记录清理方式", true).size(), "disabled reveal hides retention controls");
+                check(!visibleText(page()).contains("播放时长和显示方式用于"), "disabled reveal hides animation details");
+                activity.onBackPressed();
+                onlyText(clickable(onlyText(page(), "逐段显示译文")), "已关闭");
+                click(page(), "逐段显示译文");
+                click(page(), "启用逐段显示");
+                onlyText(clickable(onlyText(page(), "显示时机")), "完整返回后播放");
+                onlyText(clickable(onlyText(page(), "播放时长")), "100 毫秒");
+                onlyText(clickable(onlyText(page(), "显示方式")), "逐字");
+                activity.onBackPressed();
+                check(first(clickable(onlyText(page(), "翻译自己发送的评论")), Toggle.class).checked() != originalOwn,
+                        "own-comment preference survives child-page navigation");
+            });
+        } finally {
+            ui(() -> {
+                if (field("sheet").get(activity) != null) activity.translationUi().closeSheet();
+                while (((ArrayDeque<?>) field("pages").get(activity)).size() > 1) activity.translationUi().closePage();
+                check(AiTranslationSettings.importPublic(before), "animation UI checks restore the fixture's previous preferences");
+            });
+        }
+    }
+
+    private void revealTogglePersistence() throws Exception {
+        boolean before = uiValue(AiTranslationSettings::animatedTranslationEnabled);
+        try {
+            ui(() -> click(page(), "逐段显示译文"));
+            await("reveal child page opens for its master switch", () -> !textViews(page(), "启用逐段显示", true).isEmpty());
+            ui(() -> {
+                Toggle reveal = first(clickable(onlyText(page(), "启用逐段显示")), Toggle.class);
+                check(reveal != null && reveal.checked() == before, "reveal toggle reflects its saved setting");
+                click(page(), "启用逐段显示");
+                equal(!before, AiTranslationSettings.animatedTranslationEnabled(), "reveal toggle saves immediately");
+            });
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            await("returning restores the translation root", () -> !textViews(page(), "逐段显示译文", true).isEmpty());
+            ui(() -> click(page(), "逐段显示译文"));
+            await("reveal child page can be opened even when disabled", () -> !textViews(page(), "启用逐段显示", true).isEmpty());
+            ui(() -> {
+                Toggle reveal = first(clickable(onlyText(page(), "启用逐段显示")), Toggle.class);
+                check(reveal != null && reveal.checked() != before, "returning to settings restores the saved reveal selection");
+                click(page(), "启用逐段显示");
+                equal(before, AiTranslationSettings.animatedTranslationEnabled(), "reveal selection can be restored");
+                activity.onBackPressed();
+            });
+        } finally {
+            ui(() -> {
+                while (((ArrayDeque<?>) field("pages").get(activity)).size() > 1) activity.translationUi().closePage();
+                AiTranslationSettings.setAnimatedTranslationEnabled(before);
+            });
+        }
+    }
+
+    private void translationFailureGuidance() throws Exception {
+        ui(() -> {
+            click(page(), mockProfile.name);
+            click(nativeSheet(), "测试翻译");
+        });
+        await("test translation shows protocol migration guidance", () -> {
+            String text = visibleText(nativeSheet());
+            return text.contains("HTTP 400") && text.contains("OpenAI Responses") && text.contains("接口协议");
+        });
+        ui(() -> {
+            String text = visibleText(nativeSheet());
+            check(text.contains("重新填写 API Key"), "protocol change explains credential re-entry");
+            check(!text.contains("dummy-view-test-key") && !text.contains("虚构私密评论")
+                    && !text.contains(PROVIDER_ERROR_MESSAGE), "provider error content is never displayed");
+        });
+        screenshot("translation-error");
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        await("error sheet closes without leaving translation settings", () -> field("sheet").get(activity) == null
+                && !textViews(page(), "添加模型配置", true).isEmpty());
+    }
+
+    private void excludedLanguageSelection() throws Exception {
+        String before = uiValue(AiTranslationSettings::exportPublic);
+        try {
+            languageMenuConsistency();
+            ui(() -> click(page(), "不翻译语言"));
+            await("skip-language sheet completes layout", () -> field("sheet").get(activity) instanceof View
+                    && ((View) field("sheet").get(activity)).getHeight() > 0);
+            ui(() -> {
+                View sheet = nativeSheet();
+                check(visibleText(sheet).contains("混合语言、简繁混用或无法确定的评论仍会翻译"),
+                        "skip-language sheet explains conservative local detection");
+                check(visibleText(sheet).contains("简体和繁体独立选择"),
+                        "skip-language sheet explains the separate Chinese choices");
+                equal(0, textViews(sheet, "恢复默认（跟随接收目标语言）", false).size(),
+                        "skip-language sheet has no restore-default shortcut");
+                equal(0, textViews(sheet, "清空（所有语言均可翻译）", false).size(),
+                        "skip-language sheet has no clear-all shortcut");
+                onlyText(sheet, "简体中文");
+                onlyText(sheet, "繁体中文");
+                equal(11, countLanguageToggles(sheet), "skip-language list keeps the eleven target-language choices");
+                onlyText(sheet, "自定义语言");
+                equal("语言代码，如 th, it", input(sheet, "自定义语言").getHint().toString(),
+                        "custom skip languages use a compact language-code hint");
+                equal(0, textViews(sheet, "语言代码", false).size(),
+                        "custom skip languages do not repeat a second field label");
+                check(!visibleText(sheet).contains("th、el、he、it、vi、tr、id、ms、tl、hi、uk、fa、bn"),
+                        "custom skip languages omit the long supported-code note");
+                View save = clickable(onlyText(sheet, "保存"));
+                Rect saveBounds = new Rect();
+                check(save.getGlobalVisibleRect(saveBounds), "skip-language Save is visible");
+                equal(save.getHeight(), saveBounds.height(), "skip-language Save is not clipped by the language list");
+            });
+            screenshot("skip-languages-sheet");
+            ui(() -> {
+                List<String> saved = AiTranslationSettings.excludedReceiveLanguages();
+                clearLanguageSelections(nativeSheet());
+                equal(saved, AiTranslationSettings.excludedReceiveLanguages(), "unchecking all languages still waits for Save");
+                click(nativeSheet(), "保存");
+            });
+            await("saving no skip languages returns to settings", () -> field("sheet").get(activity) == null);
+            ui(() -> {
+                check(!AiTranslationSettings.excludedReceiveLanguagesDefault(), "an empty saved selection is explicit");
+                check(AiTranslationSettings.excludedReceiveLanguages().isEmpty(), "manually unchecking all allows every incoming language");
+                onlyText(clickable(onlyText(page(), "不翻译语言")), "无");
+                click(page(), "不翻译语言");
+                View sheet = nativeSheet();
+                click(sheet, "简体中文");
+                click(sheet, "日本語");
+                check(AiTranslationSettings.excludedReceiveLanguages().isEmpty(), "multi-select changes wait for Save");
+                click(sheet, "保存");
+            });
+            await("saving skip languages returns to settings", () -> field("sheet").get(activity) == null);
+            ui(() -> {
+                equal(Arrays.asList("zh-Hans", "ja"), AiTranslationSettings.excludedReceiveLanguages(),
+                        "multiple skip languages are saved through production controls");
+                onlyText(clickable(onlyText(page(), "不翻译语言")), "已选 2");
+                click(page(), "不翻译语言");
+                View sheet = nativeSheet();
+                languageSelected(sheet, "简体中文", true);
+                languageSelected(sheet, "繁体中文", false);
+                check(first(clickable(onlyText(sheet, "日本語")), Toggle.class).checked(),
+                        "saved Japanese choice reopens selected");
+                click(sheet, "简体中文");
+                click(sheet, "繁体中文");
+                click(sheet, "保存");
+            });
+            await("saving Traditional Chinese returns to settings", () -> field("sheet").get(activity) == null);
+            ui(() -> {
+                equal(Arrays.asList("zh-Hant", "ja"), AiTranslationSettings.excludedReceiveLanguages(),
+                        "Traditional Chinese saves independently of Simplified Chinese");
+                click(page(), "不翻译语言");
+                View sheet = nativeSheet();
+                languageSelected(sheet, "简体中文", false);
+                languageSelected(sheet, "繁体中文", true);
+                click(sheet, "简体中文");
+                click(sheet, "保存");
+            });
+            await("saving both Chinese scripts returns to settings", () -> field("sheet").get(activity) == null);
+            ui(() -> {
+                equal(Arrays.asList("zh-Hans", "zh-Hant", "ja"), AiTranslationSettings.excludedReceiveLanguages(),
+                        "both Chinese scripts can be saved together");
+                onlyText(clickable(onlyText(page(), "不翻译语言")), "已选 3");
+                click(page(), "不翻译语言");
+                View sheet = nativeSheet();
+                languageSelected(sheet, "简体中文", true);
+                languageSelected(sheet, "繁体中文", true);
+                click(sheet, "简体中文");
+                click(sheet, "繁体中文");
+                equal(Arrays.asList("zh-Hans", "zh-Hant", "ja"), AiTranslationSettings.excludedReceiveLanguages(),
+                        "editing both Chinese choices does not save before confirmation");
+            });
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            await("Back cancels skip-language edits", () -> field("sheet").get(activity) == null);
+            ui(() -> {
+                equal(Arrays.asList("zh-Hans", "zh-Hant", "ja"), AiTranslationSettings.excludedReceiveLanguages(),
+                        "closing without Save preserves both Chinese choices");
+                click(page(), "不翻译语言");
+                View sheet = nativeSheet();
+                languageSelected(sheet, "简体中文", true);
+                languageSelected(sheet, "繁体中文", true);
+                clearLanguageSelections(sheet);
+                click(sheet, "保存");
+            });
+            await("manual empty selection saves from a multi-language state", () -> field("sheet").get(activity) == null);
+            ui(() -> {
+                check(AiTranslationSettings.excludedReceiveLanguages().isEmpty(), "all saved languages can be individually unchecked");
+                click(page(), "不翻译语言");
+                View sheet = nativeSheet();
+                languageSelected(sheet, "简体中文", false);
+                languageSelected(sheet, "繁体中文", false);
+                languageSelected(sheet, "日本語", false);
+                activity.translationUi().closeSheet();
+            });
+            customExcludedLanguageSelection();
+            ui(() -> {
+                // Default-follow remains supported for fresh settings and imported backups;
+                // seed that fixture directly because it is no longer a user-facing action.
+                AiTranslationSettings.setReceiveLanguage("zh-Hans");
+                AiTranslationSettings.setExcludedReceiveLanguages(null);
+            });
+            await("fresh-settings default is reflected on the root", () ->
+                    !textViews(clickable(onlyText(page(), "不翻译语言")), "简体中文", true).isEmpty());
+            ui(() -> {
+                check(AiTranslationSettings.excludedReceiveLanguagesDefault(), "default follows incoming target language");
+                equal(LiveTranslationLanguagePolicy.defaultsForTarget(AiTranslationSettings.receiveLanguage()),
+                        AiTranslationSettings.excludedReceiveLanguages(), "default resolves the selected incoming target");
+                onlyText(clickable(onlyText(page(), "不翻译语言")), "简体中文");
+                check(!visibleText(clickable(onlyText(page(), "不翻译语言"))).contains("默认："),
+                        "settings row shows the language without a default prefix");
+                click(page(), "接收目标语言");
+                View sheet = nativeSheet();
+                onlyText(sheet, "简体中文");
+                onlyText(sheet, "繁体中文");
+                click(sheet, "简体中文");
+                equal("zh-Hans", AiTranslationSettings.receiveLanguage(), "Simplified Chinese target shortcut saves");
+                equal(Arrays.asList("zh-Hans"), AiTranslationSettings.excludedReceiveLanguages(),
+                        "Simplified Chinese default excludes only its own script");
+                onlyText(clickable(onlyText(page(), "不翻译语言")), "简体中文");
+                click(page(), "不翻译语言");
+                sheet = nativeSheet();
+                languageSelected(sheet, "简体中文", true);
+                languageSelected(sheet, "繁体中文", false);
+                activity.translationUi().closeSheet();
+                click(page(), "接收目标语言");
+                click(nativeSheet(), "繁体中文");
+                equal("zh-Hant", AiTranslationSettings.receiveLanguage(), "Traditional Chinese target shortcut saves");
+                check(AiTranslationSettings.excludedReceiveLanguagesDefault(), "changing target retains default mode");
+                equal(Arrays.asList("zh-Hant"), AiTranslationSettings.excludedReceiveLanguages(),
+                        "Traditional Chinese default excludes only its own script");
+                onlyText(clickable(onlyText(page(), "不翻译语言")), "繁体中文");
+                click(page(), "不翻译语言");
+                sheet = nativeSheet();
+                languageSelected(sheet, "简体中文", false);
+                languageSelected(sheet, "繁体中文", true);
+                activity.translationUi().closeSheet();
+                click(page(), "发送目标语言");
+                sheet = nativeSheet();
+                onlyText(sheet, "简体中文");
+                click(sheet, "繁体中文");
+                equal("zh-Hant", AiTranslationSettings.sendLanguage(), "outgoing target also offers Traditional Chinese");
+                equal(Arrays.asList("zh-Hant"), AiTranslationSettings.excludedReceiveLanguages(),
+                        "changing outgoing target does not change incoming exclusions");
+            });
+            screenshot("skip-languages");
+        } finally {
+            ui(() -> {
+                if (field("sheet").get(activity) != null) activity.translationUi().closeSheet();
+                check(AiTranslationSettings.importPublic(before), "skip-language checks restore their original configuration");
+            });
+        }
+    }
+
+    private void languageMenuConsistency() throws Exception {
+        String before = uiValue(AiTranslationSettings::exportPublic);
+        List<String> expected = Arrays.asList("简体中文", "繁体中文", "English", "日本語", "한국어",
+                "Español", "Français", "Deutsch", "Português", "Русский", "العربية");
+        ui(() -> {
+            click(page(), "接收目标语言");
+            List<String> incoming = languageMenuLabels(nativeSheet(), false);
+            activity.translationUi().closeSheet();
+            click(page(), "发送目标语言");
+            List<String> outgoing = languageMenuLabels(nativeSheet(), false);
+            activity.translationUi().closeSheet();
+            click(page(), "不翻译语言");
+            List<String> excluded = languageMenuLabels(nativeSheet(), true);
+            activity.translationUi().closeSheet();
+            equal(expected, incoming, "incoming target menu has the expected language labels and order");
+            equal(incoming, outgoing, "incoming and outgoing menus expose the same language labels and order");
+            equal(incoming, excluded, "skip-language toggles exactly match the target-language labels and order");
+            equal(before, AiTranslationSettings.exportPublic(), "inspecting all three language menus saves no setting");
+        });
+    }
+
+    private static List<String> languageMenuLabels(View sheet, boolean togglesOnly) {
+        ScrollView scroll = first(sheet, ScrollView.class);
+        check(scroll != null && scroll.getChildAt(0) instanceof ViewGroup, "language menu has a scrolling list");
+        ViewGroup list = (ViewGroup) scroll.getChildAt(0);
+        List<String> labels = new ArrayList<>();
+        for (int index = 0; index < list.getChildCount(); index++) {
+            View row = list.getChildAt(index);
+            if (!row.isClickable() || (togglesOnly && first(row, Toggle.class) == null)) continue;
+            TextView label = first(row, TextView.class);
+            check(label != null, "language choice has a text label");
+            if (!"自定义".contentEquals(label.getText())) labels.add(label.getText().toString());
+        }
+        return labels;
+    }
+
+    private void customExcludedLanguageSelection() throws Exception {
+        List<String> combined = Arrays.asList("ja", "th", "el", "he", "it");
+        ui(() -> {
+            check(AiTranslationSettings.excludedReceiveLanguages().isEmpty(), "custom-language fixture starts empty");
+            AiTranslationSettings.setExcludedReceiveLanguages(Arrays.asList("th", "el", "he"));
+            click(page(), "不翻译语言");
+            equal("th, el, he", input(nativeSheet(), "自定义语言").getText().toString(),
+                    "previously saved Thai, Greek and Hebrew selections reopen as custom codes");
+            equal(11, countLanguageToggles(nativeSheet()), "moved custom languages do not add preset toggles");
+            click(nativeSheet(), "保存");
+            equal(Arrays.asList("th", "el", "he"), AiTranslationSettings.excludedReceiveLanguages(),
+                    "saving the prefilled custom field preserves languages moved out of the preset list");
+            AiTranslationSettings.setExcludedReceiveLanguages(new ArrayList<>());
+            click(page(), "不翻译语言");
+            View sheet = nativeSheet();
+            EditText codes = input(sheet, "自定义语言");
+            equal("", codes.getText().toString(), "empty custom selections open with an empty field");
+            ScrollView list = first(sheet, ScrollView.class);
+            check(list != null, "presets and custom language input share the capped scrolling list");
+            list.fullScroll(View.FOCUS_DOWN);
+            click(sheet, "日本語");
+            codes.setText("TH-th， el he it, th, el, ja-JP");
+            check(AiTranslationSettings.excludedReceiveLanguages().isEmpty(),
+                    "pending preset and custom-code edits wait for Save");
+            codes.setText("TH-th, zz-ZZ, el");
+            click(sheet, "保存");
+            check(codes.getError() != null, "unsupported custom language displays a field error");
+            check(field("sheet").get(activity) == sheet, "invalid custom input keeps the editor open");
+            check(AiTranslationSettings.excludedReceiveLanguages().isEmpty(),
+                    "invalid custom input cannot partially save valid codes or the pending preset");
+            codes.setText("TH-th， el he it, th, el, ja-JP");
+            codes.clearFocus();
+            activity.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(
+                    activity.getWindow().getDecorView().getWindowToken(), 0);
+        });
+        instrumentation.waitForIdleSync();
+        if (Build.VERSION.SDK_INT >= 30) {
+            await("custom-language Back check closes the keyboard first", () -> !activity.getWindow().getDecorView()
+                    .getRootWindowInsets().isVisible(WindowInsets.Type.ime()));
+        }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        await("Back discards custom and preset edits", () -> field("sheet").get(activity) == null);
+        ui(() -> {
+            check(AiTranslationSettings.excludedReceiveLanguages().isEmpty(),
+                    "Back preserves the previous language selection");
+            click(page(), "不翻译语言");
+            View sheet = nativeSheet();
+            languageSelected(sheet, "日本語", false);
+            equal("", input(sheet, "自定义语言").getText().toString(), "discarded custom codes do not reopen");
+            click(sheet, "日本語");
+            input(sheet, "自定义语言").setText("TH-th， el he it, th, el, ja-JP");
+            click(sheet, "保存");
+        });
+        await("valid custom languages save together with the preset", () -> field("sheet").get(activity) == null);
+        ui(() -> {
+            equal(combined, AiTranslationSettings.excludedReceiveLanguages(),
+                    "custom codes canonicalize, deduplicate and combine with pending presets");
+            onlyText(clickable(onlyText(page(), "不翻译语言")), "已选 5");
+            click(page(), "不翻译语言");
+            View sheet = nativeSheet();
+            languageSelected(sheet, "日本語", true);
+            equal("th, el, he, it", input(sheet, "自定义语言").getText().toString(),
+                    "saved custom codes reopen canonically without duplicating the preset");
+        });
+        await("custom-language input receives its layout", () -> input(nativeSheet(), "自定义语言").getHeight() > 0);
+        ui(() -> first(nativeSheet(), ScrollView.class).fullScroll(View.FOCUS_DOWN));
+        await("custom-language input is reachable at the bottom of the list", () -> {
+            EditText codes = input(nativeSheet(), "自定义语言");
+            Rect bounds = new Rect();
+            return codes.getGlobalVisibleRect(bounds) && bounds.height() == codes.getHeight();
+        });
+        screenshot("skip-languages-custom");
+        ui(() -> {
+            View sheet = nativeSheet();
+            input(sheet, "自定义语言").setText("");
+            equal(combined, AiTranslationSettings.excludedReceiveLanguages(),
+                    "clearing custom codes still waits for Save");
+            click(sheet, "保存");
+        });
+        await("deleting custom codes saves", () -> field("sheet").get(activity) == null);
+        ui(() -> {
+            equal(Arrays.asList("ja"), AiTranslationSettings.excludedReceiveLanguages(),
+                    "deleting custom codes preserves checked presets");
+            onlyText(clickable(onlyText(page(), "不翻译语言")), "日本語");
+            click(page(), "不翻译语言");
+            View sheet = nativeSheet();
+            languageSelected(sheet, "日本語", true);
+            equal("", input(sheet, "自定义语言").getText().toString(), "deleted custom codes reopen empty");
+            clearLanguageSelections(sheet);
+            click(sheet, "保存");
+        });
+        await("custom-language fixture returns to an explicit empty selection", () -> field("sheet").get(activity) == null);
+        ui(() -> {
+            click(page(), "不翻译语言");
+            View sheet = nativeSheet();
+            click(sheet, "Русский");
+            click(sheet, "العربية");
+            check(AiTranslationSettings.excludedReceiveLanguages().isEmpty(),
+                    "Russian and Arabic preset edits still wait for Save");
+            click(sheet, "保存");
+        });
+        await("Russian and Arabic save as preset choices", () -> field("sheet").get(activity) == null);
+        ui(() -> {
+            equal(Arrays.asList("ru", "ar"), AiTranslationSettings.excludedReceiveLanguages(),
+                    "Russian and Arabic are saved through their preset toggles");
+            click(page(), "不翻译语言");
+            View sheet = nativeSheet();
+            languageSelected(sheet, "Русский", true);
+            languageSelected(sheet, "العربية", true);
+            equal("", input(sheet, "自定义语言").getText().toString(),
+                    "Russian and Arabic reopen as toggles instead of custom codes");
+            clearLanguageSelections(sheet);
+            click(sheet, "保存");
+        });
+        await("preset checks return to an explicit empty selection", () -> field("sheet").get(activity) == null);
+    }
+
+    private static void languageSelected(View sheet, String label, boolean expected) {
+        Toggle toggle = first(clickable(onlyText(sheet, label)), Toggle.class);
+        check(toggle != null, "skip language has its native toggle: " + label);
+        equal(expected, toggle.checked(), "skip language reopens with the saved selection: " + label);
+    }
+
+    private static int countLanguageToggles(View root) {
+        int count = root instanceof Toggle ? 1 : 0;
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) count += countLanguageToggles(group.getChildAt(index));
+        }
+        return count;
+    }
+
+    private static void clearLanguageSelections(View root) {
+        if (root instanceof Toggle && ((Toggle) root).checked()) {
+            check(clickable(root).performClick(), "selected language can be unchecked individually");
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) clearLanguageSelections(group.getChildAt(index));
+        }
+    }
+
+    private void promptTimeoutAndColorSettings() throws Exception {
+        String before = uiValue(AiTranslationSettings::exportPublic);
+        String originalPrompt = uiValue(AiTranslationSettings::promptTemplate);
+        int originalTimeout = uiValue(AiTranslationSettings::timeoutSeconds);
+        String originalColor = uiValue(AiTranslationSettings::translationColor);
+        String customPrompt = "Translate naturally into {targetLanguage}.\nKeep the speaker's casual tone.";
+        try {
+            ui(() -> click(page(), "翻译提示词"));
+            await("prompt editor opens", () -> !textViews(page(), "提示词内容", true).isEmpty());
+            ui(() -> {
+                check(visibleText(page()).contains("{targetLanguage}"), "prompt editor explains the target language variable");
+                equal(originalPrompt, input(page(), "提示词内容").getText().toString(), "prompt editor loads the saved prompt");
+                input(page(), "提示词内容").setText(customPrompt);
+                equal(originalPrompt, AiTranslationSettings.promptTemplate(), "editing a prompt does not save before confirmation");
+                activity.onBackPressed();
+                equal(originalPrompt, AiTranslationSettings.promptTemplate(), "Back discards prompt edits");
+                click(page(), "翻译提示词");
+                input(page(), "提示词内容").setText(customPrompt);
+            });
+            screenshot("prompt");
+            ui(() -> {
+                click(page(), "保存");
+                equal(customPrompt, AiTranslationSettings.promptTemplate(), "multiline custom prompt saves through production controls");
+                onlyText(clickable(onlyText(page(), "翻译提示词")), "自定义");
+                click(page(), "翻译提示词");
+                equal(customPrompt, input(page(), "提示词内容").getText().toString(), "saved custom prompt reopens unchanged");
+                click(page(), "恢复默认提示词");
+                equal(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, input(page(), "提示词内容").getText().toString(),
+                        "restore default fills the prompt editor");
+                equal(customPrompt, AiTranslationSettings.promptTemplate(), "restoring default waits for Save");
+                click(page(), "保存");
+                equal(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, AiTranslationSettings.promptTemplate(), "default prompt saves");
+                onlyText(clickable(onlyText(page(), "翻译提示词")), "默认");
+                click(page(), "翻译提示词");
+                input(page(), "提示词内容").setText("   \n");
+                click(page(), "保存");
+                equal(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, AiTranslationSettings.promptTemplate(), "blank prompt restores the default");
+                click(page(), "翻译超时时间");
+                View sheet = nativeSheet();
+                onlyText(sheet, "15 秒（默认）");
+                onlyText(sheet, "5 秒");
+                onlyText(sheet, "120 秒");
+            });
+            screenshot("timeout");
+            ui(() -> {
+                click(nativeSheet(), "30 秒");
+                equal(30, AiTranslationSettings.timeoutSeconds(), "timeout preset saves");
+                onlyText(clickable(onlyText(page(), "翻译超时时间")), "30 秒");
+                click(page(), "翻译超时时间");
+                click(nativeSheet(), "自定义");
+                EditText input = first(nativeSheet(), EditText.class);
+                equal("30", input.getText().toString(), "custom timeout opens the current value");
+                input.setText("4");
+                click(nativeSheet(), "保存");
+                check(input.getError() != null, "timeout below the range shows a field error");
+                equal(30, AiTranslationSettings.timeoutSeconds(), "invalid timeout leaves the saved value unchanged");
+                input.setText("121");
+                click(nativeSheet(), "保存");
+                check(input.getError() != null, "timeout above the range shows a field error");
+                equal(30, AiTranslationSettings.timeoutSeconds(), "too-long timeout is not saved");
+                input.setText("23");
+                click(nativeSheet(), "保存");
+                equal(23, AiTranslationSettings.timeoutSeconds(), "valid custom timeout saves");
+                onlyText(clickable(onlyText(page(), "翻译超时时间")), "23 秒");
+                click(page(), "翻译超时时间");
+                check(clickable(onlyText(nativeSheet(), "自定义")).isSelected(), "custom timeout reopens with its radio selected");
+                activity.translationUi().closeSheet();
+                click(page(), "译文颜色");
+            });
+            await("translation color editor opens", () -> !textViews(page(), "自定义 HEX 颜色", true).isEmpty());
+            ui(() -> {
+                check(visibleText(page()).contains("不改变昵称、原评论和输入框文字"), "color editor states which text it changes");
+                for (String preset : new String[]{"默认（浅蓝）", "薄荷绿", "暖黄", "粉色", "白色", "淡紫"}) {
+                    check(onlyText(page(), preset).isClickable(), "all six color presets are selectable: " + preset);
+                }
+                check(textViews(page(), "浅蓝", false).isEmpty(), "default is the only light-blue preset");
+                EditText hex = input(page(), "自定义 HEX 颜色");
+                equal(originalColor, hex.getText().toString(), "color editor opens the stored value");
+                colorSlidersMatch(page(), TranslationAppearance.resolveColor(originalColor));
+                hex.setText("#12abef");
+                TextView preview = onlyText(page(), "译文预览：欢迎来到直播间！ @viewer");
+                equal(0xff12abef, preview.getCurrentTextColor(), "custom color previews immediately");
+                colorSlidersMatch(page(), 0xff12abef);
+                equal(originalColor, AiTranslationSettings.translationColor(), "color preview does not save before confirmation");
+                setColorChannel(page(), "红色 R", 52);
+                setColorChannel(page(), "绿色 G", 86);
+                setColorChannel(page(), "蓝色 B", 120);
+                equal("#345678", hex.getText().toString(), "RGB picker updates the HEX editor through real user actions");
+                equal(0xff345678, preview.getCurrentTextColor(), "RGB picker updates the preview immediately");
+                colorSlidersMatch(page(), 0xff345678);
+                equal(originalColor, AiTranslationSettings.translationColor(), "RGB changes wait for Save");
+                activity.onBackPressed();
+                equal(originalColor, AiTranslationSettings.translationColor(), "Back discards RGB picker changes");
+                click(page(), "译文颜色");
+                hex = input(page(), "自定义 HEX 颜色");
+                equal(originalColor, hex.getText().toString(), "cancelled RGB changes do not reappear");
+                colorSlidersMatch(page(), TranslationAppearance.resolveColor(originalColor));
+                hex.setText("#12abef");
+                click(page(), "保存");
+                equal("#12ABEF", AiTranslationSettings.translationColor(), "custom color saves in canonical HEX form");
+                onlyText(clickable(onlyText(page(), "译文颜色")), "#12ABEF");
+                click(page(), "译文颜色");
+                hex = input(page(), "自定义 HEX 颜色");
+                equal("#12ABEF", hex.getText().toString(), "saved custom color reopens");
+                colorSlidersMatch(page(), 0xff12abef);
+                hex.setText("#GGGGGG");
+                click(page(), "保存");
+                check(hex.getError() != null, "invalid HEX color shows a field error");
+                equal("#12ABEF", AiTranslationSettings.translationColor(), "invalid color cannot overwrite the saved value");
+                hex.setText("#8012ABEF");
+                click(page(), "保存");
+                check(hex.getError() != null, "an alpha color is rejected instead of being truncated into another color");
+                equal("#12ABEF", AiTranslationSettings.translationColor(), "alpha input leaves the saved color unchanged");
+                click(page(), "暖黄");
+                equal("#FFD166", hex.getText().toString(), "preset fills the HEX editor");
+                equal(0xffffd166, onlyText(page(), "译文预览：欢迎来到直播间！ @viewer").getCurrentTextColor(),
+                        "preset previews immediately");
+                colorSlidersMatch(page(), 0xffffd166);
+                check(clickable(onlyText(page(), "暖黄")).isSelected(), "chosen color preset has its selected state");
+                equal("#12ABEF", AiTranslationSettings.translationColor(), "preset selection also waits for Save");
+            });
+            screenshot("translation-color");
+            ui(() -> {
+                click(page(), "保存");
+                equal("#FFD166", AiTranslationSettings.translationColor(), "color preset saves");
+                click(page(), "译文颜色");
+                input(page(), "自定义 HEX 颜色").setText("#FF9FC9");
+                colorSlidersMatch(page(), 0xffff9fc9);
+                activity.onBackPressed();
+                equal("#FFD166", AiTranslationSettings.translationColor(), "Back discards color edits");
+                click(page(), "译文颜色");
+                click(page(), "淡紫");
+                equal("#C4B5FD", input(page(), "自定义 HEX 颜色").getText().toString(), "lavender preset fills HEX");
+                colorSlidersMatch(page(), 0xffc4b5fd);
+                equal(0xffc4b5fd, onlyText(page(), "译文预览：欢迎来到直播间！ @viewer").getCurrentTextColor(),
+                        "lavender preset updates the preview");
+                check(onlyText(page(), "淡紫").isSelected(), "lavender preset is selected");
+                equal("#FFD166", AiTranslationSettings.translationColor(), "lavender selection waits for Save");
+                click(page(), "保存");
+                equal("#C4B5FD", AiTranslationSettings.translationColor(), "lavender preset saves");
+                click(page(), "译文颜色");
+                check(onlyText(page(), "淡紫").isSelected(), "saved lavender preset reopens selected");
+                click(page(), "默认（浅蓝）");
+                equal("", input(page(), "自定义 HEX 颜色").getText().toString(), "default preset keeps the empty override");
+                colorSlidersMatch(page(), TranslationAppearance.resolveColor(""));
+                click(page(), "保存");
+                equal("", AiTranslationSettings.translationColor(), "default color clears the custom override");
+                onlyText(clickable(onlyText(page(), "译文颜色")), "默认");
+            });
+        } finally {
+            ui(() -> {
+                if (field("sheet").get(activity) != null) activity.translationUi().closeSheet();
+                while (((ArrayDeque<?>) field("pages").get(activity)).size() > 1) activity.translationUi().closePage();
+                check(AiTranslationSettings.importPublic(before), "prompt, timeout and color checks restore their original configuration");
+                equal(originalPrompt, AiTranslationSettings.promptTemplate(), "original prompt restored after checks");
+                equal(originalTimeout, AiTranslationSettings.timeoutSeconds(), "original timeout restored after checks");
+                equal(originalColor, AiTranslationSettings.translationColor(), "original color restored after checks");
+            });
+        }
+    }
+
+    private static void colorSlidersMatch(View root, int color) {
+        String[] channels = {"红色 R", "绿色 G", "蓝色 B"};
+        for (int index = 0; index < channels.length; index++) {
+            SeekBar slider = colorChannel(root, channels[index]);
+            equal(255, slider.getMax(), "color slider exposes the full channel range: " + channels[index]);
+            equal((color >> (16 - index * 8)) & 255, slider.getProgress(), "color slider follows the current color: " + channels[index]);
+        }
+    }
+
+    private static void setColorChannel(View root, String description, int value) {
+        SeekBar slider = colorChannel(root, description);
+        Bundle arguments = new Bundle();
+        arguments.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value);
+        check(slider.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.getId(), arguments),
+                "color slider accepts a user accessibility action: " + description);
+        equal(value, slider.getProgress(), "color slider changes to the selected value: " + description);
+    }
+
+    private static SeekBar colorChannel(View root, String description) {
+        SeekBar slider = findColorChannel(root, description);
+        check(slider != null, "color slider has an accessible channel name: " + description);
+        return slider;
+    }
+
+    private static SeekBar findColorChannel(View root, String description) {
+        if (root instanceof SeekBar && root.getContentDescription() != null
+                && description.contentEquals(root.getContentDescription())) return (SeekBar) root;
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                SeekBar slider = findColorChannel(group.getChildAt(index), description);
+                if (slider != null) return slider;
+            }
+        }
+        return null;
+    }
+
+    private static String visibleText(View root) {
+        StringBuilder text = new StringBuilder();
+        if (root instanceof TextView && root.isShown()) text.append(((TextView) root).getText()).append('\n');
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) text.append(visibleText(group.getChildAt(i)));
+        }
+        return text.toString();
+    }
+
+    private void modelFailureAndSheetInteractions() throws Exception {
+        ui(() -> click(page(), "添加模型配置"));
+        await("configuration editor opens", () -> !textViews(page(), "配置名称", true).isEmpty());
+        screenshot("streaming-off");
+        ui(() -> {
+            input(page(), "API 地址").setText("http://127.0.0.1:1/v1");
+            click(page(), "模型");
+        });
+        String failure = "无法获取模型，请检查地址、密钥和网络，也可自定义模型 ID";
+        await("model list failure remains actionable", () -> !textViews(nativeSheet(), failure, true).isEmpty());
+        ui(() -> {
+            onlyText(nativeSheet(), "自定义模型 ID");
+            onlyText(nativeSheet(), "重新获取");
+        });
+        screenshot("models-error");
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        await("system Back dismisses the model sheet", () -> field("sheet").get(activity) == null);
+        ui(() -> {
+            check(!textViews(page(), "配置名称", true).isEmpty(), "Back preserves the editor");
+            click(page(), "接口协议");
+            ((ViewGroup) nativeSheet()).getChildAt(0).performClick();
+            check(field("sheet").get(activity) == null, "tapping the dim dismisses the sheet");
+            click(page(), "模型");
+            click(nativeSheet(), "自定义模型 ID");
+            EditText input = first(nativeSheet(), EditText.class);
+            input.setText("keyboard-check-model");
+            input.requestFocus();
+            activity.getSystemService(InputMethodManager.class).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+        });
+        if (Build.VERSION.SDK_INT >= 30) {
+            await("custom model keyboard is visible", () -> activity.getWindow().getDecorView()
+                    .getRootWindowInsets().isVisible(WindowInsets.Type.ime()));
+            instrumentation.waitForIdleSync();
+            ui(() -> {
+                View save = clickable(onlyText(nativeSheet(), "保存"));
+                Rect visible = new Rect();
+                check(save.getGlobalVisibleRect(visible), "Save is visible while typing");
+                equal(save.getHeight(), visible.height(), "Save is not clipped by the sheet");
+                View root = activity.getWindow().getDecorView();
+                int keyboard = root.getRootWindowInsets().getInsets(WindowInsets.Type.ime()).bottom;
+                check(visible.bottom <= root.getHeight() - keyboard, "Save stays above the keyboard");
+                check(visible.top >= root.getRootWindowInsets().getInsets(WindowInsets.Type.systemBars()).top,
+                        "Save stays below the status bar");
+            });
+            screenshot("keyboard");
+        }
+        ui(() -> click(nativeSheet(), "保存"));
+        await("saving dismisses the input sheet", () -> field("sheet").get(activity) == null);
+        if (Build.VERSION.SDK_INT >= 30) {
+            await("saving dismisses the keyboard", () -> !activity.getWindow().getDecorView()
+                    .getRootWindowInsets().isVisible(WindowInsets.Type.ime()));
+        }
+        ui(() -> {
+            onlyText(page(), "keyboard-check-model");
+            activity.onBackPressed();
+        });
+        await("canceling returns to translation settings", () -> !textViews(page(), "添加模型配置", true).isEmpty());
+    }
+
+    private void screenshot(String state) throws Exception {
+        instrumentation.waitForIdleSync();
+        // Insets and text can update before SurfaceFlinger presents the new frame.
+        // Allow the system keyboard animation to finish for reviewable screenshots.
+        SystemClock.sleep(400);
+        Bitmap bitmap = instrumentation.getUiAutomation().takeScreenshot();
+        check(bitmap != null, "settings screenshot is available");
+        File file = new File(instrumentation.getTargetContext().getExternalFilesDir(null),
+                "live-settings-" + (dark ? "dark-" : "light-") + state + ".png");
+        try (FileOutputStream output = new FileOutputStream(file)) {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output), "settings screenshot is saved");
+        } finally {
+            bitmap.recycle();
+        }
+    }
+
+    private void configurationSaveAndCancel() throws Exception {
+        String name = "UI check " + UUID.randomUUID();
+        String model = "ui-responses-model";
+        String customEffort = "custom.low-1";
+        ui(() -> click(page(), "添加模型配置"));
+        await("configuration editor opens", () -> !textViews(page(), "配置名称", true).isEmpty());
+        ui(() -> {
+            input(page(), "配置名称").setText(name);
+            Toggle streaming = first(clickable(onlyText(page(), "流式传输")), Toggle.class);
+            check(streaming != null && !streaming.checked(), "new configurations start with streaming disabled");
+            ImageView info = first(clickable(onlyText(page(), "流式传输")), ImageView.class);
+            check(info != null && "按服务支持选择；不支持流式时请关闭".contentEquals(info.getContentDescription()),
+                    "streaming explanation is available from the info control");
+            check(info.performClick(), "streaming info control opens its explanation");
+            onlyText(nativeSheet(), "按服务支持选择；不支持流式时请关闭");
+            check(!streaming.checked(), "reading the explanation does not change streaming");
+            activity.translationUi().closeSheet();
+            click(page(), "流式传输");
+            check(streaming.checked(), "streaming can be enabled in the configuration draft");
+            // Model discovery may start when opening its sheet. Never contact a real service.
+            input(page(), "API 地址").setText("http://127.0.0.1:1/v1");
+            click(page(), "接口协议");
+            View sheet = nativeSheet();
+            for (String label : new String[]{"OpenAI Chat Completions", "OpenAI Responses", "Claude (Anthropic)", "Gemini (Google)"}) {
+                equal(1, textViews(sheet, label, true).size(), "protocol is selectable: " + label);
+            }
+            click(sheet, "OpenAI Responses");
+            check(streaming.checked(), "protocol change retains the chosen streaming mode");
+            equal(name, input(page(), "配置名称").getText().toString(), "protocol change retains the editor name");
+            equal("http://127.0.0.1:1/v1", input(page(), "API 地址").getText().toString(), "protocol change retains a custom URL");
+            click(page(), "模型");
+            click(nativeSheet(), "自定义模型 ID");
+            EditText custom = first(nativeSheet(), EditText.class);
+            check(custom != null, "custom model uses the module input sheet");
+            custom.setText(model);
+            click(nativeSheet(), "保存");
+            equal(1, textViews(page(), model, true).size(), "custom model is applied to the draft");
+
+            TextView effort = onlyText(page(), "思考强度", false);
+            check(!effort.isShown(), "new configurations start with thinking disabled");
+            click(page(), "思考模式");
+            check(effort.isShown(), "enabling thinking reveals its effort control");
+            click(page(), "思考强度");
+            View efforts = nativeSheet();
+            for (String label : new String[]{"自动", "低", "中", "高", "超高", "极高", "自定义"}) {
+                equal(1, textViews(efforts, label, true).size(), "thinking effort is selectable: " + label);
+            }
+            click(efforts, "超高");
+            click(page(), "思考模式");
+            check(!effort.isShown(), "disabling thinking hides the effort control");
+            click(page(), "思考模式");
+            check(effort.isShown(), "reenabling thinking restores its effort control");
+            equal(1, textViews(page(), "超高", true).size(), "reenabling thinking preserves the selected effort");
+            click(page(), "思考强度");
+            click(nativeSheet(), "自定义");
+            EditText customThinking = first(nativeSheet(), EditText.class);
+            check(customThinking != null, "custom thinking uses the module input sheet");
+            customThinking.setText(customEffort);
+            click(nativeSheet(), "保存");
+            equal(1, textViews(page(), customEffort, true).size(), "custom effort is applied to the draft");
+            click(page(), "保存");
+        });
+        await("saving returns to translation settings", () -> !textViews(page(), "添加模型配置", true).isEmpty());
+        ui(() -> {
+            AiTranslationSettings.Profile saved = profile(name);
+            equal("openai_responses", saved.protocol, "Responses protocol is saved");
+            check(saved.streamingEnabled, "streaming mode is saved with the configuration");
+            equal(model, saved.model, "custom model is saved");
+            check(saved.thinkingEnabled, "thinking enabled state is saved");
+            equal("custom", saved.thinking, "custom effort mode is saved");
+            equal(customEffort, saved.customThinking, "custom effort value is saved");
+            click(page(), name);
+            click(nativeSheet(), "编辑");
+        });
+        await("saved configuration can be edited", () -> !textViews(page(), "配置名称", true).isEmpty());
+        screenshot("streaming-on");
+        ui(() -> {
+            equal(model, onlyText(page(), model).getText().toString(), "saved model is restored in the editor");
+            check(first(clickable(onlyText(page(), "流式传输")), Toggle.class).checked(),
+                    "saved streaming mode is restored in the editor");
+            equal(1, textViews(page(), customEffort, true).size(), "saved custom effort is restored");
+            click(page(), "思考参数格式");
+            click(nativeSheet(), "自定义 JSON");
+            EditText enabledJson = input(page(), "启用参数 JSON");
+            EditText disabledJson = input(page(), "关闭参数 JSON");
+            enabledJson.setText("{");
+            disabledJson.setText("{}");
+            click(page(), "思考参数格式");
+            click(nativeSheet(), "自动");
+            check(!enabledJson.isShown(), "switching formats hides the custom JSON controls");
+            View editor = page();
+            click(editor, "保存");
+            check(page() == editor, "invalid hidden JSON keeps the draft editor open");
+            check(enabledJson.isShown(), "invalid hidden JSON is revealed for correction");
+            check(enabledJson.getError() != null, "invalid JSON identifies its input error");
+            check(enabledJson.hasFocus(), "invalid JSON receives input focus");
+            equal(1, textViews(page(), "自定义 JSON", true).size(), "format control points to the invalid custom JSON");
+            equal("auto", profile(name).thinkingFormat, "invalid JSON does not change the saved configuration");
+
+            enabledJson.setText("   ");
+            disabledJson.setText(" \n ");
+            click(page(), "流式传输");
+            check(profile(name).streamingEnabled, "changing streaming waits for Save");
+            click(page(), "保存");
+            AiTranslationSettings.Profile normalized = profile(name);
+            check(!normalized.streamingEnabled, "disabling streaming is saved with the existing configuration");
+            equal("{}", normalized.thinkingEnabledJson, "blank enabled JSON is normalized to an object");
+            equal("{}", normalized.thinkingDisabledJson, "blank disabled JSON is normalized to an object");
+            equal("custom_json", normalized.thinkingFormat, "corrected custom JSON configuration saves");
+            click(page(), name);
+            click(nativeSheet(), "编辑");
+        });
+        await("normalized configuration reopens", () -> !textViews(page(), "配置名称", true).isEmpty());
+        ui(() -> {
+            equal("{}", input(page(), "启用参数 JSON").getText().toString(), "normalized enabled JSON is restored");
+            equal("{}", input(page(), "关闭参数 JSON").getText().toString(), "normalized disabled JSON is restored");
+            check(!first(clickable(onlyText(page(), "流式传输")), Toggle.class).checked(),
+                    "disabled streaming mode is restored in the editor");
+            input(page(), "配置名称").setText(name + " discarded");
+            click(page(), "思考模式");
+            click(page(), "流式传输");
+            activity.onBackPressed();
+            AiTranslationSettings.Profile unchanged = profile(name);
+            check(unchanged.thinkingEnabled, "canceling does not save the thinking toggle");
+            check(!unchanged.streamingEnabled, "canceling does not save the streaming toggle");
+            equal(customEffort, unchanged.customThinking, "canceling retains the saved effort");
+            equal(0L, AiTranslationSettings.profiles().stream().filter(p -> p.name.equals(name + " discarded")).count(), "canceling discards the edited name");
+        });
+    }
+
+    private AiTranslationSettings.Profile profile(String name) {
+        for (AiTranslationSettings.Profile value : AiTranslationSettings.profiles()) if (name.equals(value.name)) return value;
+        throw new AssertionError("saved configuration missing: " + name);
+    }
+
+    private View nativeSheet() throws Exception {
+        View sheet = (View) field("sheet").get(activity);
+        check(sheet != null && sheet.isAttachedToWindow(), "module bottom sheet is attached");
+        check(sheet.getParent() == field("root").get(activity), "sheet belongs to the existing settings window");
+        check(activity.hasWindowFocus(), "no separate dialog window takes settings focus");
+        check(first(sheet, Spinner.class) == null, "module sheet contains no framework spinners");
+        return sheet;
+    }
+
+    @SuppressWarnings("unchecked")
+    private View page() throws Exception {
+        return ((ArrayDeque<View>) field("pages").get(activity)).peek();
+    }
+
+    private static Field field(String name) throws Exception {
+        Field field = ModSettingsActivity.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    private static EditText input(View root, String label) {
+        TextView title = onlyText(root, label);
+        EditText input = first((View) title.getParent(), EditText.class);
+        check(input != null, "input is present for " + label);
+        return input;
+    }
+
+    private static void click(View root, String label) {
+        View view = clickable(onlyText(root, label));
+        check(view.isEnabled(), "control is enabled: " + label);
+        check(view.performClick(), "control handles click: " + label);
+    }
+
+    private static View clickable(View view) {
+        while (!view.isClickable() && view.getParent() instanceof View) view = (View) view.getParent();
+        check(view.isClickable(), "text belongs to a clickable row");
+        return view;
+    }
+
+    private static TextView onlyText(View root, String text) { return onlyText(root, text, true); }
+
+    private static TextView onlyText(View root, String text, boolean visible) {
+        List<TextView> matches = textViews(root, text, visible);
+        equal(1, matches.size(), "one label is present: " + text);
+        return matches.get(0);
+    }
+
+    private static List<TextView> textViews(View root, String text, boolean visible) {
+        List<TextView> found = new ArrayList<>();
+        collect(root, text, visible, found);
+        return found;
+    }
+
+    private static void collect(View view, String text, boolean visible, List<TextView> found) {
+        if (view instanceof TextView && !(view instanceof EditText) && (!visible || view.isShown())
+                && text.contentEquals(((TextView) view).getText())) found.add((TextView) view);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) collect(group.getChildAt(index), text, visible, found);
+        }
+    }
+
+    private static <T extends View> T first(View root, Class<T> type) {
+        if (type.isInstance(root)) return type.cast(root);
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                T match = first(group.getChildAt(index), type);
+                if (match != null) return match;
+            }
+        }
+        return null;
+    }
+
+    private void await(String description, Callable<Boolean> condition) throws Exception {
+        long deadline = SystemClock.uptimeMillis() + WAIT_MS;
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (uiValue(condition)) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Timed out: " + description);
+    }
+
+    private void ui(CheckedRunnable action) throws Exception { uiValue(() -> { action.run(); return null; }); }
+
+    private <T> T uiValue(Callable<T> action) throws Exception {
+        AtomicReference<T> result = new AtomicReference<>();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        instrumentation.runOnMainSync(() -> {
+            try { result.set(action.call()); }
+            catch (Throwable error) { failure.set(error); }
+        });
+        Throwable error = failure.get();
+        if (error instanceof Exception) throw (Exception) error;
+        if (error != null) throw new AssertionError(error);
+        return result.get();
+    }
+
+    private static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
+    private static void equal(Object expected, Object actual, String message) {
+        if (!expected.equals(actual)) throw new AssertionError(message + "; expected=" + expected + ", actual=" + actual);
+    }
+    private interface CheckedRunnable { void run() throws Exception; }
+}
