@@ -353,7 +353,8 @@ public class AiTranslationSettingsTest {
     }
 
     @Test public void shippedDefaultPromptsUpgradeOnlyExactValuesOnLoadAndImport() throws Exception {
-        for (String name : new String[]{"PARAGRAPH_DEFAULT_PROMPT_TEMPLATE", "PREVIOUS_DEFAULT_PROMPT_TEMPLATE", "LEGACY_DEFAULT_PROMPT_TEMPLATE"}) {
+        for (String name : new String[]{"COMPACT_DEFAULT_PROMPT_TEMPLATE", "PARAGRAPH_DEFAULT_PROMPT_TEMPLATE",
+                "PREVIOUS_DEFAULT_PROMPT_TEMPLATE", "LEGACY_DEFAULT_PROMPT_TEMPLATE"}) {
             String previous = (String) field(name).get(null);
             store.edit().putString("prompt_template", previous).apply();
             int writes = store.writes;
@@ -383,6 +384,7 @@ public class AiTranslationSettingsTest {
     @Test public void builtInPromptKeepsQualityAndFormattingWithoutMechanismRules() {
         String prompt = AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE;
         assertTrue(prompt.startsWith("Translate this TikTok LIVE chat comment into the target language."));
+        assertTrue(prompt.contains("natural, conversational chat wording"));
         assertTrue(prompt.contains("including mixed-language parts"));
         assertTrue(prompt.contains("at the original level of detail"));
         assertTrue(prompt.contains("Keep personal names, nicknames and streamer names exactly as written"));

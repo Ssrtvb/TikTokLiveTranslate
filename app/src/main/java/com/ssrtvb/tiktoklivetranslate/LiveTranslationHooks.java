@@ -68,10 +68,7 @@ final class LiveTranslationHooks {
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityResumed(Activity activity) {
                 if (!ROOM.equals(activity.getClass().getName())) return;
-                if (active.get() != activity) {
-                    LiveTranslation.stopRuntime();
-                    roomFragment.clear();
-                }
+                if (active.get() != activity) releaseRoomOwner();
                 active = new WeakReference<>(activity);
                 roomResumed = true;
                 pruneVisible(false);
@@ -95,7 +92,7 @@ final class LiveTranslationHooks {
             }
             @Override public void onActivityDestroyed(Activity activity) {
                 if (active.get() == activity) {
-                    LiveTranslation.stopRuntime();
+                    releaseRoomOwner();
                     if (LiveTranslationRoomHistory.clearOnActivityDestruction(activity.isFinishing(),
                             activity.isChangingConfigurations(), AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit())) {
                         LiveTranslation.clearDisplayHistory();
@@ -103,7 +100,6 @@ final class LiveTranslationHooks {
                     roomResumed = false;
                     active.clear();
                     VISIBLE.clear();
-                    roomFragment.clear();
                 }
             }
             @Override public void onActivityCreated(Activity activity, Bundle state) { }
@@ -285,9 +281,7 @@ final class LiveTranslationHooks {
                         if (visible || (hint && Boolean.TRUE.equals(call.args[0]))) {
                             roomVisible(call.thisObject);
                         } else if (roomFragment.get() == call.thisObject) {
-                            LiveTranslation.stopRuntime();
-                            // Keep prebound rows for the next room until its id is selected.
-                            roomFragment.clear();
+                            releaseRoomOwner();
                         }
                     }
                 });
@@ -300,11 +294,21 @@ final class LiveTranslationHooks {
         return visibleReady && hintReady && destroyedReady;
     }
 
+    private static void releaseRoomOwner() {
+        // Prebound rows may belong to the next room. Wait for a confirmed ID before binding.
+        ROOM_HISTORY.clearActiveRoom();
+        roomFragment.clear();
+        LiveTranslation.stopRuntime();
+    }
+
     private static void roomVisible(Object fragment) {
         Object owner = Reflect.call(fragment, "getActivity");
         if (!(owner instanceof Activity) || owner != active.get() || !roomResumed) return;
         Object value = Reflect.call(fragment, "getRoomId");
-        if (!(value instanceof Number) || ((Number) value).longValue() <= 0) return;
+        if (!(value instanceof Number) || ((Number) value).longValue() <= 0) {
+            if (ROOM_HISTORY.roomId() > 0) releaseRoomOwner();
+            return;
+        }
         long next = ((Number) value).longValue();
         if (ROOM_HISTORY.roomId() != next) {
             LiveTranslation.stopRuntime();

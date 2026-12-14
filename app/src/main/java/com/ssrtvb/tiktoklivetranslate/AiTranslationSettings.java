@@ -46,7 +46,7 @@ final class AiTranslationSettings {
     static final int MAX_PROMPT_LENGTH = 8000;
     static final int MAX_BACKUP_BYTES = 1024 * 1024;
     static final String DEFAULT_PROMPT_TEMPLATE = "Translate this TikTok LIVE chat comment into the target language. "
-            + "If it is already in that language, return it unchanged.\n"
+            + "If it is already in that language, return it unchanged. Use natural, conversational chat wording.\n"
             + "Translate everything, including mixed-language parts. Preserve all meaning (negation, questions, "
             + "conditions, time, quantity, uncertainty) and tone (emotion, humor, irony, profanity intensity, "
             + "emphasis such as repetition, ALL CAPS, laughter), at the original level of detail: no summarizing, "
@@ -68,6 +68,8 @@ final class AiTranslationSettings {
             + "@usernames, email addresses, numerals, URLs, hashtags, emoji and line breaks; do not convert "
             + "currencies or units. Keep punctuation exactly as written: add, remove or re-segment none. "
             + "Unpunctuated input stays unpunctuated.";
+    // v1.1.2 retained the text above with single line breaks.
+    private static final String COMPACT_DEFAULT_PROMPT_TEMPLATE = PARAGRAPH_DEFAULT_PROMPT_TEMPLATE.replace("\n\n", "\n");
     // Match only the exact previously shipped default. Loading upgrades it in memory,
     // leaving the stored value available if the user rolls back to an older build.
     private static final String PREVIOUS_DEFAULT_PROMPT_TEMPLATE = "Translate this TikTok LIVE chat comment into {targetLanguage}. "
@@ -238,7 +240,7 @@ final class AiTranslationSettings {
 
     private static String normalizeStoredPrompt(String value) {
         return LEGACY_DEFAULT_PROMPT_TEMPLATE.equals(value) || PREVIOUS_DEFAULT_PROMPT_TEMPLATE.equals(value)
-                || PARAGRAPH_DEFAULT_PROMPT_TEMPLATE.equals(value)
+                || PARAGRAPH_DEFAULT_PROMPT_TEMPLATE.equals(value) || COMPACT_DEFAULT_PROMPT_TEMPLATE.equals(value)
                 ? DEFAULT_PROMPT_TEMPLATE : normalizePrompt(value);
     }
 

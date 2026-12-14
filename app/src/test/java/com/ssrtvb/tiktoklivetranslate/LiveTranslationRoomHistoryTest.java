@@ -11,17 +11,28 @@ public class LiveTranslationRoomHistoryTest {
         assertFalse(rooms.selectRoom(11, true));
         TranslationDisplayRegistry.Entry original = consume(registry, rooms.roomId());
 
-        // Activity pause, a hidden/destroyed Fragment View and Activity replacement only
-        // detach runtime owners. Rebuilding with an unknown ID must not erase the last ID.
+        // A room without a confirmed ID must not inherit the previous room's binding gate.
         assertFalse(rooms.selectRoom(0, true));
+        assertEquals(0, rooms.roomId());
         assertFalse(rooms.selectRoom(-1, true));
-        assertEquals(11, rooms.roomId());
+        assertEquals(0, rooms.roomId());
         assertFalse(rooms.selectRoom(11, true));
         TranslationDisplayRegistry.Entry rebound = entry(registry, rooms.roomId());
         assertTrue(original.sharesWith(rebound));
         assertTrue(rebound.consumed());
         rebound.accept("translated", 2000, true, true, 1000, "");
         assertEquals("translated", rebound.display(2000));
+    }
+
+    @Test public void gapInRoomOwnershipBlocksBindingButDoesNotMaskTheNextSwitch() {
+        for (boolean clearOnExit : new boolean[]{true, false}) {
+            LiveTranslationRoomHistory rooms = new LiveTranslationRoomHistory();
+            assertFalse(rooms.selectRoom(11, clearOnExit));
+            assertFalse(rooms.selectRoom(0, clearOnExit));
+            assertEquals("no room may receive prebound comments", 0, rooms.roomId());
+            assertEquals(clearOnExit, rooms.selectRoom(12, clearOnExit));
+            assertEquals(12, rooms.roomId());
+        }
     }
 
     @Test public void confirmedRoomSwitchClearsOnlyInRoomExitMode() {

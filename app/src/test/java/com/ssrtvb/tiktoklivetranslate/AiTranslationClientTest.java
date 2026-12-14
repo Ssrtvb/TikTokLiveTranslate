@@ -691,7 +691,7 @@ public class AiTranslationClientTest {
             IOException error = assertThrows(IOException.class,
                     () -> AiTranslationClient.translate(localProfile("key"), "你好 @alice @alice", "en"));
             assertFalse(error.getMessage().contains("alice"));
-            assertFalse(error.getMessage().contains("TPX_MENTION_"));
+            assertFalse(error.getMessage().contains("⟦"));
         }
         assertEquals(9, requests.get());
     }

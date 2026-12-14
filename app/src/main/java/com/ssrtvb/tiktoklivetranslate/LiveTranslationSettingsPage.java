@@ -25,6 +25,8 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
 
 /** Translation controls share the host's rows, typography, navigation and bottom sheets. */
 @android.annotation.SuppressLint("ViewConstructor")
@@ -230,29 +232,18 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         String[] values = {"1000", "5000", "10000", "20000", "50000", "custom"};
         String[] labels = {"1000", "5000", "10000" + t("（默认）", " (default)"), "20000", "50000", t("自定义", "Custom")};
         String current = Integer.toString(AiTranslationSettings.displayRecordLimit());
+        Function<String, String> saveLimit = numberSaver(
+                AiTranslationSettings.MIN_DISPLAY_RECORD_LIMIT, AiTranslationSettings.MAX_DISPLAY_RECORD_LIMIT,
+                t("请输入 100–50000 之间的整数", "Enter a whole number from 100 to 50000"),
+                AiTranslationSettings::setDisplayRecordLimit, update);
         choose(t("动画展示记录数量", "Animation record limit"), values, labels,
                 index(values, current) < 0 ? "custom" : current, value -> {
                     if (!"custom".equals(value)) {
-                        if (save(() -> AiTranslationSettings.setDisplayRecordLimit(Integer.parseInt(value)))) update.run();
+                        saveLimit.apply(value);
                         return;
                     }
                     input(t("自定义动画展示记录数量（100–50000）", "Custom animation record limit (100–50000)"),
-                            Integer.toString(AiTranslationSettings.displayRecordLimit()), InputType.TYPE_CLASS_NUMBER, text -> {
-                                int count;
-                                try { count = Integer.parseInt(text); }
-                                catch (NumberFormatException error) {
-                                    return t("请输入 100–50000 之间的整数", "Enter a whole number from 100 to 50000");
-                                }
-                                if (!text.matches("[0-9]+") || count < AiTranslationSettings.MIN_DISPLAY_RECORD_LIMIT
-                                        || count > AiTranslationSettings.MAX_DISPLAY_RECORD_LIMIT) {
-                                    return t("请输入 100–50000 之间的整数", "Enter a whole number from 100 to 50000");
-                                }
-                                if (!save(() -> AiTranslationSettings.setDisplayRecordLimit(count))) {
-                                    return t("无法保存设置", "Could not save settings");
-                                }
-                                update.run();
-                                return null;
-                            });
+                            Integer.toString(AiTranslationSettings.displayRecordLimit()), InputType.TYPE_CLASS_NUMBER, saveLimit);
                 });
     }
 
@@ -261,30 +252,31 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         String[] labels = {revealDurationLabel(300), revealDurationLabel(600) + t("（默认）", " (default)"),
                 revealDurationLabel(1200), t("自定义", "Custom")};
         String current = Integer.toString(AiTranslationSettings.revealDurationMillis());
+        Function<String, String> saveDuration = numberSaver(
+                AiTranslationSettings.MIN_REVEAL_DURATION_MILLIS, AiTranslationSettings.MAX_REVEAL_DURATION_MILLIS,
+                t("请输入 100–5000 之间的整数毫秒数", "Enter a whole number from 100 to 5000 ms"),
+                AiTranslationSettings::setRevealDurationMillis, update);
         choose(t("播放时长", "Playback duration"), values, labels,
                 index(values, current) < 0 ? "custom" : current, value -> {
                     if (!"custom".equals(value)) {
-                        if (save(() -> AiTranslationSettings.setRevealDurationMillis(Integer.parseInt(value)))) update.run();
+                        saveDuration.apply(value);
                         return;
                     }
                     input(t("自定义播放时长（100–5000 毫秒）", "Custom playback duration (100–5000 ms)"),
-                            Integer.toString(AiTranslationSettings.revealDurationMillis()), InputType.TYPE_CLASS_NUMBER, text -> {
-                                int millis;
-                                try { millis = Integer.parseInt(text); }
-                                catch (NumberFormatException error) {
-                                    return t("请输入 100–5000 之间的整数毫秒数", "Enter a whole number from 100 to 5000 ms");
-                                }
-                                if (!text.matches("[0-9]+") || millis < AiTranslationSettings.MIN_REVEAL_DURATION_MILLIS
-                                        || millis > AiTranslationSettings.MAX_REVEAL_DURATION_MILLIS) {
-                                    return t("请输入 100–5000 之间的整数毫秒数", "Enter a whole number from 100 to 5000 ms");
-                                }
-                                if (!save(() -> AiTranslationSettings.setRevealDurationMillis(millis))) {
-                                    return t("无法保存设置", "Could not save settings");
-                                }
-                                update.run();
-                                return null;
-                            });
+                            Integer.toString(AiTranslationSettings.revealDurationMillis()), InputType.TYPE_CLASS_NUMBER, saveDuration);
                 });
+    }
+
+    private Function<String, String> numberSaver(int min, int max, String invalid, IntConsumer setter, Runnable update) {
+        return text -> {
+            int value;
+            try { value = Integer.parseInt(text); }
+            catch (NumberFormatException error) { return invalid; }
+            if (value < min || value > max || !text.matches("[0-9]+")) return invalid;
+            if (!save(() -> setter.accept(value))) return t("无法保存设置", "Could not save settings");
+            update.run();
+            return null;
+        };
     }
 
     private void chooseLanguage(boolean outgoing) {
@@ -538,8 +530,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 info.setClassName("android.widget.RadioButton");
-                info.setCheckable(true);
-                setAccessibilityChecked(info, host.isSelected());
+                ModSettingsActivity.setAccessibilityChecked(info, host.isSelected());
             }
         });
         return view;
@@ -661,31 +652,13 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             @Override public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
                 info.setClassName("android.widget.RadioButton");
-                info.setCheckable(true);
-                setAccessibilityChecked(info, selected);
+                ModSettingsActivity.setAccessibilityChecked(info, selected);
             }
         });
         row.setOnClickListener(Safe.click("settings", view -> {
             view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
             pick.run();
         }));
-    }
-
-    private static void setAccessibilityChecked(android.view.accessibility.AccessibilityNodeInfo info,
-                                                boolean checked) {
-        if (android.os.Build.VERSION.SDK_INT >= 36) {
-            info.setChecked(checked
-                    ? android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_TRUE
-                    : android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_FALSE);
-        } else {
-            setLegacyAccessibilityChecked(info, checked);
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private static void setLegacyAccessibilityChecked(android.view.accessibility.AccessibilityNodeInfo info,
-                                                      boolean checked) {
-        info.setChecked(checked);
     }
 
     private void edit(AiTranslationSettings.Profile previous) {
@@ -964,7 +937,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         }
     }
 
-    private void input(String title, String value, int type, java.util.function.Function<String, String> save) {
+    private void input(String title, String value, int type, Function<String, String> save) {
         LinearLayout content = column();
         heading(content, title);
         EditText input = field(content, null, value, false, false);

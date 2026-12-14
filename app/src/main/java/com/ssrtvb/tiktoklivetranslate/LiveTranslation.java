@@ -210,11 +210,14 @@ final class LiveTranslation {
             return;
         }
         if (previous != null) {
-            // Resolve a local model's newly assigned server ID before the same-row fast path.
-            DISPLAYS.entry(message, currentRoomId, previous.displayConfiguration, original);
             if (previous.message.get() == message && previous.ownComment == ownComment && previous.original.equals(original)
                     && previous.current() && (previous.displayed == null
-                    || text.getText().toString().contentEquals(previous.displayed))) return;
+                    || text.getText().toString().contentEquals(previous.displayed))) {
+                // A local ID promotion preserves the entry. A recycled model with a new ID does not.
+                TranslationDisplayRegistry.Entry resolved = DISPLAYS.entry(message, currentRoomId,
+                        previous.displayConfiguration, original);
+                if (previous.displayEntry.sharesWith(resolved)) return;
+            }
             previous.remove();
             ROWS.remove(text);
         }

@@ -635,17 +635,25 @@ public final class ModSettingsActivity extends Activity {
                 public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
                     super.onInitializeAccessibilityNodeInfo(host, info);
                     info.setClassName("android.widget.Switch");
-                    info.setCheckable(true);
-                    if (Build.VERSION.SDK_INT >= 36) {
-                        info.setChecked(toggle.checked() ? AccessibilityNodeInfo.CHECKED_STATE_TRUE
-                                : AccessibilityNodeInfo.CHECKED_STATE_FALSE);
-                    } else {
-                        info.setChecked(toggle.checked());
-                    }
+                    setAccessibilityChecked(info, toggle.checked());
                 }
             });
             return toggle;
         }
+    }
+
+    static void setAccessibilityChecked(AccessibilityNodeInfo info, boolean checked) {
+        info.setCheckable(true);
+        if (Build.VERSION.SDK_INT >= 36) {
+            info.setChecked(checked ? AccessibilityNodeInfo.CHECKED_STATE_TRUE : AccessibilityNodeInfo.CHECKED_STATE_FALSE);
+        } else {
+            setLegacyAccessibilityChecked(info, checked);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void setLegacyAccessibilityChecked(AccessibilityNodeInfo info, boolean checked) {
+        info.setChecked(checked);
     }
 
     private EditText searchBox(LinearLayout parent) {

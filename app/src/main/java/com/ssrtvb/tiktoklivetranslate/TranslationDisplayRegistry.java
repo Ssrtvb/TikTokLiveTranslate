@@ -45,10 +45,10 @@ final class TranslationDisplayRegistry {
         MessageKey previous = aliases.get(lookup);
         MessageKey identity = id > 0 ? new MessageKey(room, id, 0) : previous;
         if (identity == null || identity.room != room) identity = new MessageKey(room, 0, ++nextReference);
-        if (previous != null && !previous.equals(identity)) {
-            // Local messages can acquire their server ID after their first visible binding.
-            if (previous.room == room && previous.id == 0 && id > 0) migrate(previous, identity);
-            aliases.remove(lookup);
+        if (previous != null) {
+            if (previous.room != room) aliases.remove(lookup);
+            // Only local messages have aliases. Migrating their last record releases the alias.
+            else if (id > 0) migrate(previous, identity);
         }
         // Server messages need no per-object alias. Keep fallback aliases only while their
         // history remains retained, even when TikTok itself keeps old model objects alive.
@@ -179,7 +179,6 @@ final class TranslationDisplayRegistry {
             value.owners.removeIf(item -> item.get() == null || item.get() == owner);
             if (!value.hasOwners()) {
                 if (value.accepted != null) value.finish();
-                else value.preview = "";
                 // Retain only identity/consumption in history; successful text remains owned by
                 // the independent bounded HTTP cache, or by a row that is still attached.
                 value.accepted = null;
@@ -254,7 +253,8 @@ final class TranslationDisplayRegistry {
         @Override public int hashCode() { return hash; }
         @Override public boolean equals(Object value) {
             if (this == value) return true;
-            return value instanceof IdentityReference && get() != null && get() == ((IdentityReference) value).get();
+            Object model = get();
+            return model != null && value instanceof IdentityReference && model == ((IdentityReference) value).get();
         }
     }
 

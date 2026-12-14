@@ -188,25 +188,60 @@ public class AiTranslationStreamingTest {
     @Test public void whitespaceAfterMarkerOpeningNeverLeaksItsPrefixIntoProgress() throws Exception {
         for (String protocol : PROTOCOLS) for (String candidate : new String[]{
                 "⟦ M0:deadbeef⟧", "⟦\tE1:deadbeef⟧", "⟦ \nX2:deadbeef⟧"}) {
+            assertRejectedBeforePreview(protocol, singleCharacters(candidate));
+        }
+    }
+
+    @Test public void damagedLabelsStayHiddenBeforeTheNonceIdentifiesTheMarker() throws Exception {
+        for (String protocol : PROTOCOLS) {
+            assertRejectedBeforePreview(protocol, singleCharacters("⟦M-0:deadbeef⟧"));
+            assertRejectedBeforePreview(protocol, Arrays.asList("⟦ \tE.", "1:", "DEADBEE", "F⟧"));
+            assertRejectedBeforePreview(protocol, Arrays.asList("⟦unknown", "-type:12", "ab34", "cd⟧"));
+        }
+    }
+
+    @Test public void streamingReleasesBracketedProseAndCompleteOriginalLiterals() throws Exception {
+        String literal = "⟦M-0:deadbeef⟧";
+        String prose = "Bonjour ⟦texte libre⟧ ⟦note:cafe⟧";
+        for (String protocol : PROTOCOLS) {
             List<String> updates = new ArrayList<>();
-            try (LocalServer server = new LocalServer((request, socket) -> {
-                List<String> pieces = new ArrayList<>();
-                pieces.add("Bonjour ");
-                candidate.codePoints().forEach(point -> pieces.add(new String(Character.toChars(point))));
-                pieces.add(" 👋");
-                send(socket, "text/event-stream", stream(protocol, pieces), true);
-            })) {
-                assertThrows(protocol + "/" + candidate, IOException.class, () -> AiTranslationClient.translate(
-                        profile(protocol, server.base(), true), "Hello everyone", "fr",
+            List<String> pieces = new ArrayList<>(Arrays.asList("Bonjour ⟦tex", "te libre⟧ ⟦note:ca", "fe⟧ "));
+            pieces.addAll(singleCharacters(literal));
+            pieces.add(" !");
+            try (LocalServer server = new LocalServer((request, socket) ->
+                    send(socket, "text/event-stream", stream(protocol, pieces), true))) {
+                assertEquals(protocol, prose + " " + literal + " !", AiTranslationClient.translate(
+                        profile(protocol, server.base(), true), "Hello ⟦free text⟧ ⟦note:cafe⟧ " + literal + " !", "fr",
                         new AiTranslationSettings.RequestOptions(null, 5), 5000, updates::add));
-                assertFalse(protocol, updates.isEmpty());
-                for (String value : updates) {
-                    assertFalse(protocol + ": " + value, value.contains("⟦"));
-                    assertFalse(protocol + ": " + value, value.contains("⟧"));
-                    assertFalse(protocol + ": " + value, value.contains("deadbeef"));
-                }
+            }
+            assertTrue(protocol, updates.contains(prose));
+            assertTrue(protocol, updates.contains(prose + " " + literal));
+            for (String value : updates) {
+                if (value.startsWith(prose + " ")) assertTrue(protocol + ": " + value, value.contains(literal));
             }
         }
+    }
+
+    private static List<String> singleCharacters(String text) {
+        List<String> pieces = new ArrayList<>();
+        text.codePoints().forEach(point -> pieces.add(new String(Character.toChars(point))));
+        return pieces;
+    }
+
+    private static void assertRejectedBeforePreview(String protocol, List<String> fragments) throws Exception {
+        List<String> pieces = new ArrayList<>();
+        pieces.add("Bonjour ");
+        pieces.addAll(fragments);
+        pieces.add(" 👋");
+        List<String> updates = new ArrayList<>();
+        String context = protocol + "/" + String.join("", fragments);
+        try (LocalServer server = new LocalServer((request, socket) ->
+                send(socket, "text/event-stream", stream(protocol, pieces), true))) {
+            assertThrows(context, IOException.class, () -> AiTranslationClient.translate(
+                    profile(protocol, server.base(), true), "Hello everyone", "fr",
+                    new AiTranslationSettings.RequestOptions(null, 5), 5000, updates::add));
+        }
+        assertEquals(context, Collections.singletonList("Bonjour"), updates);
     }
 
     private static int count(String text, String needle) {

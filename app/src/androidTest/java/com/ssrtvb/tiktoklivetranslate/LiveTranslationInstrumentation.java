@@ -144,6 +144,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingNewMessageUsesCachedTextAndOwnAnimation", this::incomingNewMessageAnimation);
                 scenario("incomingSameMessageViewsShareAnimationAndSurviveDetach", this::incomingSharedMessageAnimation);
                 scenario("incomingLocalMessageIdPromotionKeepsAnimationHistory", this::incomingMessageIdPromotion);
+                scenario("incomingReusedModelWithNewServerIdAnimatesCachedText", this::incomingReusedModelWithNewServerId);
+                scenario("incomingExcludedRebindPreservesDisplayHistoryCapacity", this::incomingExcludedRebindPreservesHistory);
                 scenario("incomingAcceptedHiddenAnimationIsConsumed", this::incomingAcceptedHiddenAnimation);
                 scenario("incomingNoIdUsesModelIdentityWithoutCrossMessageConsumption", this::incomingNoIdIdentity);
                 scenario("incomingDisplayHistorySurvivesAppearanceButNotConfiguration", this::incomingDisplayConfiguration);
@@ -716,6 +718,57 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             equal(translated, incomingBody(original), "new model with the assigned ID inherits consumption history");
         });
         equal(1, response.requests.get(), "ID promotion does not repeat the request");
+    }
+
+    private void incomingReusedModelWithNewServerId() throws Exception {
+        String original = "A recycled native model can represent a different message with the same body.";
+        String translated = "同一行和消息对象换成新的服务器编号后，应该用缓存中的译文重新播放一次动画。";
+        Message model = new Message(original, 42, 920002);
+        Response response = server.expect(original, translated, false);
+        bindPendingIncoming(model);
+        await("first server message completes", () -> incomingBody(original).equals(translated));
+        ui(() -> {
+            AiTranslationSettings.setRevealDurationMillis(1200);
+            AiTranslationSettings.setRevealByCharacter(true);
+            // The host reuses both the model and the still-translated TextView.
+            model.baseMessage.messageId = 920003;
+            LiveTranslation.bindIncoming(activity.comment, model, original, 42L);
+            assertIncomingPresentation(original, progressLabel(), 5);
+        });
+        await("new server ID starts its own reveal", () -> incomingPartial(original, translated));
+        await("reused row completes without appending to the old translation", () -> incomingBody(original).equals(translated));
+        ui(() -> assertIncomingNativeSpans(original));
+        equal(1, response.requests.get(), "changing a server ID reuses the successful translation");
+    }
+
+    private void incomingExcludedRebindPreservesHistory() throws Exception {
+        String original = "An excluded comment must not evict an animation record when a row is recycled.";
+        String translated = "被过滤的评论不能挤掉已播放的动画记录。";
+        Message first = new Message(original);
+        Response response = server.expect(original, translated, false);
+        ui(() -> {
+            AiTranslationSettings.setDisplayRecordLimit(100);
+            AiTranslationSettings.setAnimatedTranslationEnabled(false);
+        });
+        bindPendingIncoming(first);
+        await("first message is consumed", () -> incomingBody(original).equals(translated));
+        ui(() -> {
+            for (int index = 1; index < 100; index++) {
+                Message next = new Message(original);
+                setIncomingText(next);
+                LiveTranslation.bindIncoming(activity.comment, next, original);
+                equal(translated, incomingBody(original), "fill the history exactly to its limit");
+            }
+            Message excluded = new Message("欢迎来到直播间，大家好！");
+            setIncomingText(excluded);
+            LiveTranslation.bindIncoming(activity.comment, excluded, excluded.content);
+            assertIncomingPresentation(excluded.content, null, 2);
+            AiTranslationSettings.setAnimatedTranslationEnabled(true);
+            setIncomingText(first);
+            LiveTranslation.bindIncoming(activity.comment, first, original);
+            equal(translated, incomingBody(original), "excluded rebind leaves the oldest consumed record intact");
+        });
+        equal(1, response.requests.get(), "history checks reuse one cached translation");
     }
 
     private void incomingAcceptedHiddenAnimation() throws Exception {

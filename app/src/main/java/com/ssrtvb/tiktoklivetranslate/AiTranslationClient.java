@@ -200,51 +200,34 @@ final class AiTranslationClient {
 
         String restore(String translated) throws IOException {
             StringBuilder result = new StringBuilder();
-            Set<String> seen = new HashSet<>();
-            Map<String, Integer> copiedLiterals = new LinkedHashMap<>();
-            for (int at = 0; at < translated.length();) {
-                String token = matchingToken(translated, at);
-                if (token != null) {
-                    if (!seen.add(token) || !validBoundary(translated, at, token, false)) throw invalidProtectedText();
-                    result.append(originals.get(token));
-                    at += token.length();
-                    continue;
-                }
-                int end = candidateEnd(translated, at, false);
-                if (end > at) {
-                    String literal = translated.substring(at, end);
-                    int count = increment(copiedLiterals, literal);
-                    if (count > literals.getOrDefault(literal, 0)) throw invalidProtectedText();
-                    result.append(literal);
-                    at = end;
-                    continue;
-                }
-                int point = translated.codePointAt(at);
-                result.appendCodePoint(point);
-                at += Character.charCount(point);
-            }
-            if (seen.size() != originals.size() || !copiedLiterals.equals(literals)) throw invalidProtectedText();
+            if (!appendRestored(translated, false, result)) throw invalidProtectedText();
             return result.toString();
         }
 
         /** A provisional prefix never reveals an anonymous marker, half a username or half an emoji code. */
         String preview(String translated) {
             StringBuilder result = new StringBuilder();
+            appendRestored(translated, true, result);
+            return cleanProgress(result.toString()).trim();
+        }
+
+        /** Append only the safe prefix. A final response must also account for every token and literal. */
+        private boolean appendRestored(String translated, boolean partial, StringBuilder result) {
             Set<String> seen = new HashSet<>();
             Map<String, Integer> copiedLiterals = new LinkedHashMap<>();
             for (int at = 0; at < translated.length();) {
                 String token = matchingToken(translated, at);
                 if (token != null) {
-                    if (!seen.add(token) || !validBoundary(translated, at, token, true)) break;
+                    if (!seen.add(token) || !validBoundary(translated, at, token, partial)) return false;
                     result.append(originals.get(token));
                     at += token.length();
                     continue;
                 }
-                int end = candidateEnd(translated, at, true);
+                int end = candidateEnd(translated, at, partial);
                 if (end > at) {
                     String literal = translated.substring(at, end);
-                    if (!literal.endsWith("⟧")
-                            || increment(copiedLiterals, literal) > literals.getOrDefault(literal, 0)) break;
+                    if (partial && !literal.endsWith("⟧")) return false;
+                    if (increment(copiedLiterals, literal) > literals.getOrDefault(literal, 0)) return false;
                     result.append(literal);
                     at = end;
                     continue;
@@ -253,7 +236,7 @@ final class AiTranslationClient {
                 result.appendCodePoint(point);
                 at += Character.charCount(point);
             }
-            return cleanProgress(result.toString()).trim();
+            return seen.size() == originals.size() && copiedLiterals.equals(literals);
         }
 
         private boolean validBoundary(String text, int start, String token, boolean partial) {
@@ -295,13 +278,12 @@ final class AiTranslationClient {
             // as soon as the first word disambiguates it from placeholder syntax.
             while (opening && begin < length && Character.isWhitespace(text.charAt(begin))) begin++;
             if (begin == length) return opening ? length : -1;
-            char first = text.charAt(begin);
-            boolean knownType = first == 'M' || first == 'E' || first == 'm' || first == 'e';
             if (!opening) {
                 // A missing opening bracket is suspicious only when the whole shape,
                 // including its closing bracket, matches a generated token. While a
                 // stream is still at the end of a plausible prefix, hold that suffix
                 // privately so a split malformed marker cannot flash as ordinary text.
+                char first = text.charAt(begin);
                 if (begin + 1 == length) return partial && first >= 'A' && first <= 'Z' ? length : -1;
                 char next = text.charAt(begin + 1);
                 if (!asciiLetter(first) || next < '0' || next > '9') return -1;
@@ -324,20 +306,17 @@ final class AiTranslationClient {
             boolean closed = end < length && text.charAt(end) == '⟧';
             String content = text.substring(begin, end);
             int colon = content.indexOf(':');
+            // Any label can become a rejected marker when followed by an eight-digit hex nonce.
+            // Keep the unfinished word private until a boundary or a non-hex suffix rules it out.
+            boolean pending = partial && end == length;
             boolean candidate;
             if (colon >= 0) {
                 String label = content.substring(0, colon);
                 String nonce = content.substring(colon + 1);
                 candidate = label.matches("(?:[A-Za-z][0-9]+|[MmEe][_0-9]*)")
-                        || nonce.matches("[a-fA-F0-9]{8}");
-                if (partial && opening && end == length && label.matches("[0-9]*")
-                        && nonce.matches("[a-fA-F0-9]{0,8}")) candidate = true;
+                        || (pending || nonce.length() == 8) && nonce.matches("[a-fA-F0-9]{0,8}");
             } else {
-                candidate = opening && content.matches("(?:[MmEe][_0-9]*|[A-Za-z][0-9]+[^\\s]*)");
-                // Hold a one-character unknown type until the next chunk disambiguates it.
-                if (partial && opening && end == length && (knownType
-                        || content.matches("[0-9]*")
-                        || content.length() == 1 && asciiLetter(first))) candidate = true;
+                candidate = pending || content.matches("(?:[MmEe][_0-9]*|[A-Za-z][0-9]+[^\\s]*)");
             }
             if (!candidate) return -1;
             return closed ? end + 1 : end;
