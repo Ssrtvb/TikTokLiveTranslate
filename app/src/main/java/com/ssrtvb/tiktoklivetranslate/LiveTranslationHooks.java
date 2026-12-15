@@ -32,6 +32,8 @@ final class LiveTranslationHooks {
     private static final String ROOM = "com.ss.android.ugc.aweme.live.LivePlayActivity";
     private static final String ROOM_FRAGMENT = "com.bytedance.android.livesdk.chatroom.ui.LivePlayFragment";
     private static final String COMPOSER = "com.bytedance.android.livesdk.chatroom.ui.LiveEmojiInputDialogFragment";
+    private static final String INTRO = "com.bytedance.android.livesdk.model.message.LiveIntroMessage";
+    private static final String PIN_HOLDER = "X.13tU";
     private static final String[] MESSAGES = {
             "com.bytedance.android.livesdk.model.message.ChatMessage",
             "com.bytedance.android.livesdk.chatroom.model.ChatMessage"
@@ -41,6 +43,7 @@ final class LiveTranslationHooks {
     private static final ThreadLocal<Boolean> DISCOVERING = new ThreadLocal<>();
     private static final Set<ClassLoader> LOADERS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Map<TextView, Bound> VISIBLE = new WeakHashMap<>();
+    private static final Map<Object, ChatBinding> CHAT_BINDINGS = new WeakHashMap<>();
     private static WeakReference<Activity> active = new WeakReference<>(null);
     private static boolean installed;
     private static boolean roomResumed;
@@ -60,7 +63,9 @@ final class LiveTranslationHooks {
                 if (Boolean.TRUE.equals(DISCOVERING.get())
                         || !(call.getResult() instanceof Class) || call.args.length == 0) return;
                 String name = (String) call.args[0];
-                if (!ROOM.equals(name) && !ROOM_FRAGMENT.equals(name) && !COMPOSER.equals(name) && !MESSAGES[0].equals(name) && !MESSAGES[1].equals(name)) return;
+                if (!ROOM.equals(name) && !ROOM_FRAGMENT.equals(name) && !COMPOSER.equals(name)
+                        && !MESSAGES[0].equals(name) && !MESSAGES[1].equals(name)
+                        && !INTRO.equals(name) && !PIN_HOLDER.equals(name)) return;
                 ClassLoader liveLoader = ((Class<?>) call.getResult()).getClassLoader();
                 if (liveLoader != null) MAIN.post(() -> discover(liveLoader));
             }
@@ -100,6 +105,7 @@ final class LiveTranslationHooks {
                     roomResumed = false;
                     active.clear();
                     VISIBLE.clear();
+                    CHAT_BINDINGS.clear();
                 }
             }
             @Override public void onActivityCreated(Activity activity, Bundle state) { }
@@ -121,9 +127,16 @@ final class LiveTranslationHooks {
     }
 
     private static synchronized void discover(ClassLoader loader) {
-        if (loader == null || LOADERS.contains(loader)) return;
+        if (loader == null) return;
         DISCOVERING.set(Boolean.TRUE);
-        try { discoverAnchors(loader); }
+        try {
+            // Pin UI can arrive after the ordinary chat adapter was cached as ready.
+            for (String name : MESSAGES) {
+                Class<?> chat = Hooks.findClass(name, loader);
+                if (chat != null) installPinnedComments(loader, chat);
+            }
+            if (!LOADERS.contains(loader)) discoverAnchors(loader);
+        }
         finally { DISCOVERING.remove(); }
     }
 
@@ -151,7 +164,7 @@ final class LiveTranslationHooks {
                     Class<?>[] parameters = method.getParameterTypes();
                     if (parameters.length != 3 || !List.class.isAssignableFrom(parameters[2])
                             || !holdsMessage(parameters[1], message)) continue;
-                    if (hookBinder(method, message, content, contentField)) count++;
+                    if (hookBinder(method, message)) count++;
                 }
             }
 
@@ -165,7 +178,7 @@ final class LiveTranslationHooks {
                     Class<?> owner = Hooks.findClass(parts[0], loader);
                     if (owner == null || !hasView(owner)) continue;
                     for (Method method : Reflect.methods(owner)) {
-                        if (method.getName().equals(parts[1]) && hookBinder(method, message, content, contentField)) count++;
+                        if (method.getName().equals(parts[1]) && hookBinder(method, message)) count++;
                     }
                 }
             }
@@ -206,29 +219,14 @@ final class LiveTranslationHooks {
         return false;
     }
 
-    private static boolean hookBinder(Method method, Class<?> message, Method content, Field contentField) {
+    private static boolean hookBinder(Method method, Class<?> message) {
         if (Modifier.isStatic(method.getModifiers()) || Modifier.isAbstract(method.getModifiers())
                 || method.getReturnType() != void.class) return false;
         if (!INSTALLED.add(method)) return true;
         if (!Hooks.tryHook(method, new Hooks.Hook() {
             @Override protected void after(Hooks.Call call) {
                 if (call.hasThrowable() || Looper.myLooper() != Looper.getMainLooper()) return;
-                Object model = model(call.args, call.thisObject, message);
-                if (model == null) return;
-                try {
-                    String original = (String) (contentField != null ? contentField.get(model) : content.invoke(model));
-                    if (!LiveTranslationPolicy.translatable(original)) return;
-                    TextView text = text(call.thisObject, original);
-                    if (text == null || !liveContext(text)) return;
-                    VISIBLE.put(text, new Bound(model, original));
-                    // A pager can bind its next room before onVisible selects that room.
-                    // Keep that binding so roomVisible can translate the existing row later.
-                    if (inLiveRoom(text) && belongsToCurrentRoom(model)) {
-                        LiveTranslation.bindIncoming(text, model, original, ROOM_HISTORY.roomId());
-                    }
-                } catch (ReflectiveOperationException ignored) {
-                    // Ignore an incompatible binding; other adapters and settings remain available.
-                }
+                bindChatRow(call.thisObject, call.args, message);
             }
         })) {
             INSTALLED.remove(method);
@@ -236,6 +234,98 @@ final class LiveTranslationHooks {
         }
         RuntimeLog.log("LIVE translation: bound " + method.getDeclaringClass().getName() + "#" + method.getName());
         return true;
+    }
+
+    static String content(Object model) {
+        Object value = Reflect.get(model, "content");
+        if (!(value instanceof String)) value = Reflect.call(model, "getContent");
+        return value instanceof String ? (String) value : null;
+    }
+
+    /** Called after every native chat bind, including rows that do not qualify for translation. */
+    static void bindChatRow(Object owner, Object[] args, Class<?> chatType) {
+        if (owner == null || Looper.myLooper() != Looper.getMainLooper()) return;
+        Object model = chatModel(args, owner, chatType);
+        String original = content(model);
+        TextView text = LiveTranslationPolicy.translatable(original) ? text(owner, original) : null;
+        ChatBinding previous = CHAT_BINDINGS.get(owner);
+        if (previous != null && previous.view.get() != text) unbindChatRow(owner);
+        Bound bound = bindRow(text, model, original, null);
+        if (bound == null) unbindChatRow(owner);
+        else CHAT_BINDINGS.put(owner, new ChatBinding(text, bound));
+    }
+
+    private static void unbindChatRow(Object owner) {
+        ChatBinding previous = CHAT_BINDINGS.remove(owner);
+        if (previous == null) return;
+        TextView text = previous.view.get();
+        // A recycled holder may still remember a View now owned by a different holder.
+        if (text != null && VISIBLE.get(text) == previous.bound) {
+            VISIBLE.remove(text);
+            LiveTranslation.unbindIncoming(text);
+        }
+    }
+
+    private static Bound bindRow(TextView text, Object model, String original, LivePinnedComment pin) {
+        if (text == null || !liveContext(text)) return null;
+        // A pager can prebind the next room before roomVisible confirms its ID.
+        Bound bound = new Bound(model, original, pin);
+        VISIBLE.put(text, bound);
+        if (inLiveRoom(text) && belongsToCurrentRoom(model)) {
+            LiveTranslation.bindIncoming(text, model, original, ROOM_HISTORY.roomId(), pin);
+        } else {
+            LiveTranslation.unbindIncoming(text);
+        }
+        return bound;
+    }
+
+    /** 47.7.3: only the standard pinned-chat holder, not gift, star or commerce cards. */
+    private static void installPinnedComments(ClassLoader loader, Class<?> chat) {
+        try {
+            Class<?> holder = Class.forName(PIN_HOLDER, false, loader);
+            Class<?> pinType = Class.forName("X.13qB", false, loader);
+            Method bind = pinnedBinder(holder, pinType);
+            Method hide = Reflect.method(holder, "onHide");
+            if (bind.getReturnType() != void.class || hide == null || Reflect.method(holder, "V5") == null) return;
+            if (INSTALLED.add(bind) && !Hooks.tryHook(bind, new Hooks.Hook() {
+                @Override protected void after(Hooks.Call call) {
+                    if (call.hasThrowable() || Looper.myLooper() != Looper.getMainLooper()) return;
+                    LivePinnedComment pin = LivePinnedComment.from(call.thisObject, call.args[0], chat);
+                    Object model = pin == null ? null : pin.message();
+                    String original = content(model);
+                    if (pin == null || !LiveTranslationPolicy.translatable(original)) {
+                        unbindPin(call.thisObject);
+                        return;
+                    }
+                    bindRow(pin.view(), model, original, pin);
+                }
+            })) INSTALLED.remove(bind);
+            if (INSTALLED.add(hide) && !Hooks.tryHook(hide, new Hooks.Hook() {
+                @Override protected void after(Hooks.Call call) {
+                    if (holder.isInstance(call.thisObject) && Looper.myLooper() == Looper.getMainLooper()) {
+                        unbindPin(call.thisObject);
+                    }
+                }
+            })) INSTALLED.remove(hide);
+        } catch (ReflectiveOperationException | LinkageError | SecurityException ignored) {
+            // A different pinned layout must not disable normal chat.
+        }
+    }
+
+    // Isolate the exact binary-name lookup from Lint's Java-type inference for obfuscated classes.
+    private static Method pinnedBinder(Class<?> holder, Class<?> pinType) throws NoSuchMethodException {
+        return holder.getDeclaredMethod("d6", pinType, List.class);
+    }
+
+    private static void unbindPin(Object holder) {
+        // onHide may already have replaced or cleared V5(). Clean the saved binding.
+        for (Map.Entry<TextView, Bound> entry : new ArrayList<>(VISIBLE.entrySet())) {
+            Bound bound = entry.getValue();
+            if (bound.pin != null && bound.pin.belongsTo(holder)) {
+                VISIBLE.remove(entry.getKey());
+                LiveTranslation.unbindIncoming(entry.getKey());
+            }
+        }
     }
 
     private static boolean installComposer(ClassLoader loader) {
@@ -337,14 +427,28 @@ final class LiveTranslationHooks {
             TextView text = entry.getKey();
             Bound bound = entry.getValue();
             Object model = bound.model.get();
+            if (bound.pin != null && !bound.pin.current()) {
+                VISIBLE.remove(text);
+                LiveTranslation.unbindIncoming(text);
+                continue;
+            }
             if (text != null && model != null && belongsToCurrentRoom(model)
                     && text.isAttachedToWindow() && inLiveRoom(text)) {
-                LiveTranslation.bindIncoming(text, model, bound.original, ROOM_HISTORY.roomId());
+                LiveTranslation.bindIncoming(text, model, bound.original, ROOM_HISTORY.roomId(), bound.pin);
             }
         }
     }
 
-    private static Object model(Object[] args, Object owner, Class<?> type) {
+    static Object chatModel(Object[] args, Object owner, Class<?> type) {
+        // Both ChatMessage and LiveIntroMessage use this same binder. Its current argument
+        // takes precedence over a message left in a recycled holder.
+        if (args.length == 3 && args[1] != null && Reflect.field(args[1].getClass(), "LJIL") != null) {
+            Object item = Reflect.get(args[1], "LJIL");
+            // Resolve a late-loaded introduction from the object itself rather than a
+            // possibly-null Class captured when the shared chat binder was installed.
+            return type.isInstance(item)
+                    || item != null && INTRO.equals(item.getClass().getName()) ? item : null;
+        }
         for (Object value : args) if (type.isInstance(value)) return value;
         // Generic holder binders often receive a small wrapper with a typed ChatMessage field.
         for (Object value : args) {
@@ -526,9 +630,23 @@ final class LiveTranslationHooks {
         return null;
     }
 
+    private static final class ChatBinding {
+        final WeakReference<TextView> view;
+        final Bound bound;
+        ChatBinding(TextView view, Bound bound) {
+            this.view = new WeakReference<>(view);
+            this.bound = bound;
+        }
+    }
+
     private static final class Bound {
         final WeakReference<Object> model;
         final String original;
-        Bound(Object model, String original) { this.model = new WeakReference<>(model); this.original = original; }
+        final LivePinnedComment pin;
+        Bound(Object model, String original, LivePinnedComment pin) {
+            this.model = new WeakReference<>(model);
+            this.original = original;
+            this.pin = pin;
+        }
     }
 }

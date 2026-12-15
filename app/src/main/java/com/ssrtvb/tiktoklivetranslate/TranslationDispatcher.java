@@ -32,7 +32,6 @@ final class TranslationDispatcher implements AutoCloseable {
     static final int OUTGOING_LIMIT = 8;
     private static final int SUBSCRIBER_LIMIT = 128;
     private static final int CACHE_LIMIT = 512;
-    private static final long CACHE_TTL_MS = 10 * 60_000L;
 
     interface Callback {
         void completed(String value, Throwable error);
@@ -57,7 +56,8 @@ final class TranslationDispatcher implements AutoCloseable {
     private final Map<String, Job> pending = new LinkedHashMap<>();
     private final ArrayDeque<Job> outgoing = new ArrayDeque<>();
     private final ArrayDeque<Job> incoming = new ArrayDeque<>();
-    private final LinkedHashMap<String, Cached> cache = new LinkedHashMap<>(16, .75f, true);
+    // Successful translations remain until clear() or least recently used eviction.
+    private final LinkedHashMap<String, String> cache = new LinkedHashMap<>(16, .75f, true);
     private int concurrency;
     private int running;
     private long generation;
@@ -140,11 +140,10 @@ final class TranslationDispatcher implements AutoCloseable {
             } else {
                 if (!alive(subscription)) return subscription;
                 pruneQueues();
-                expireCache();
-                Cached cached = cache.get(key);
+                String cached = cache.get(key);
                 Job existing = pending.get(key);
                 if (cached != null) {
-                    hit = cached.value;
+                    hit = cached;
                 } else if (existing != null) {
                     existing.subscribers.removeIf(item -> !alive(item));
                     if (existing.subscribers.size() >= SUBSCRIBER_LIMIT) {
@@ -311,8 +310,7 @@ final class TranslationDispatcher implements AutoCloseable {
             subscribers = job.terminal ? new ArrayList<>() : new ArrayList<>(job.subscribers);
             job.subscribers.clear();
             if (!closed && !job.terminal && job.generation == generation && error == null) {
-                expireCache();
-                cache.put(job.key, new Cached(value, clock.getAsLong()));
+                cache.put(job.key, value);
                 while (cache.size() > CACHE_LIMIT) cache.remove(cache.keySet().iterator().next());
             }
             job.terminal = true;
@@ -432,11 +430,6 @@ final class TranslationDispatcher implements AutoCloseable {
         dispatch();
     }
 
-    private void expireCache() {
-        long now = clock.getAsLong();
-        cache.values().removeIf(value -> now - value.at >= CACHE_TTL_MS);
-    }
-
     private void scheduleWake() {
         long now = clock.getAsLong();
         if (incoming.isEmpty() || now >= incomingPausedUntil) {
@@ -520,11 +513,5 @@ final class TranslationDispatcher implements AutoCloseable {
             this.generation = generation;
             this.deadline = deadline;
         }
-    }
-
-    private static final class Cached {
-        final String value;
-        final long at;
-        Cached(String value, long at) { this.value = value; this.at = at; }
     }
 }
