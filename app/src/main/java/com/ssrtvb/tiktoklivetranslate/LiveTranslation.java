@@ -1,8 +1,13 @@
 package com.ssrtvb.tiktoklivetranslate;
 
 import android.app.Application;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.Region;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -21,6 +26,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.EditText;
@@ -187,48 +193,69 @@ final class LiveTranslation {
         for (Incoming row : batch) row.drawFrame(now);
     }
 
-    /** Called only by the exact LIVE chat row binder, after native spans/nickname are rendered. */
+    /** Called after the host has rendered the original chat or pinned comment. */
     static void bindIncoming(TextView text, Object message, String original) {
-        bindIncoming(text, message, original, LiveCommentIdentity.isOwn(message), 0);
+        bindIncoming(text, message, original, 0, null);
     }
 
     static void bindIncoming(TextView text, Object message, String original, long currentRoomId) {
-        bindIncoming(text, message, original, LiveCommentIdentity.isOwn(message), currentRoomId);
+        bindIncoming(text, message, original, currentRoomId, null);
+    }
+
+    static void bindIncoming(TextView text, Object message, String original, long currentRoomId, LivePinnedComment pin) {
+        bindIncoming(text, message, original, LiveCommentIdentity.isOwn(message), currentRoomId, pin);
     }
 
     static void bindIncoming(TextView text, Object message, String original, boolean ownComment) {
-        bindIncoming(text, message, original, ownComment, 0);
+        bindIncoming(text, message, original, ownComment, 0, null);
     }
 
-    private static void bindIncoming(TextView text, Object message, String original, boolean ownComment, long currentRoomId) {
+    static void unbindIncoming(TextView text) {
+        WeakReference<Incoming> reference = ROWS.remove(text);
+        Incoming row = reference == null ? null : reference.get();
+        if (row != null) row.remove();
+    }
+
+    private static void bindIncoming(TextView text, Object message, String original, boolean ownComment,
+            long currentRoomId, LivePinnedComment pin) {
         if (Looper.myLooper() != Looper.getMainLooper() || text == null) return;
-        WeakReference<Incoming> saved = ROWS.get(text);
-        Incoming previous = saved == null ? null : saved.get();
-        if (ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()) {
-            if (previous != null) previous.remove();
-            ROWS.remove(text);
+        if (ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()
+                || pin != null && (!pin.current() || pin.view() != text || pin.message() != message)) {
+            unbindIncoming(text);
             return;
         }
+        WeakReference<Incoming> saved = ROWS.get(text);
+        Incoming previous = saved == null ? null : saved.get();
         if (previous != null) {
             if (previous.message.get() == message && previous.ownComment == ownComment && previous.original.equals(original)
-                    && previous.current() && (previous.displayed == null
-                    || text.getText().toString().contentEquals(previous.displayed))) {
-                // A local ID promotion preserves the entry. A recycled model with a new ID does not.
+                    && (previous.pin == null) == (pin == null)
+                    && previous.current() && (previous.displayed == null || previous.showingTranslation(text))) {
+                // The registry resolves implicit and explicit room IDs before promoting a local
+                // message. Detaching first would consume an animation that is still in progress.
                 TranslationDisplayRegistry.Entry resolved = DISPLAYS.entry(message, currentRoomId,
                         previous.displayConfiguration, original);
-                if (previous.displayEntry.sharesWith(resolved)) return;
+                if (previous.displayEntry.sharesWith(resolved)) {
+                    // A partial native refresh can reset touch handling without replacing
+                    // the decorated text. Preserve the fold state and the new native delegate.
+                    InlineMovement action = previous.inlineMovement;
+                    if (action != null && text.getMovementMethod() != action) {
+                        action.cancelGesture();
+                        previous.installMovement(text, action.target, action.activate);
+                    }
+                    return;
+                }
             }
             previous.remove();
             ROWS.remove(text);
         }
         AiTranslationSettings.Profile profile = AiTranslationSettings.active();
         if (!AiTranslationSettings.receiveEnabled() || profile == null || !profile.ready()) return;
-        CharSequence rendered = text.getText();
+        CharSequence rendered = pin == null ? text.getText() : pin.origin();
         if (rendered == null || !rendered.toString().contains(original)) return;
         LiveEmojiSpans emoji = LiveEmojiSpans.capture(rendered, text.getResources());
         if (!LiveTranslationPolicy.translatable(original)
                 || LiveTranslationLanguagePolicy.isExcluded(original, AiTranslationSettings.excludedReceiveLanguages())) return;
-        Incoming row = new Incoming(text, message, original, rendered, profile, epoch, ownComment, emoji, currentRoomId);
+        Incoming row = new Incoming(text, message, original, rendered, profile, epoch, ownComment, emoji, currentRoomId, pin);
         ROWS.put(text, new WeakReference<>(row));
         row.observe();
     }
@@ -291,6 +318,7 @@ final class LiveTranslation {
             ViewTreeObserver.OnPreDrawListener {
         final WeakReference<TextView> view;
         final WeakReference<Object> message;
+        final LivePinnedComment pin;
         final String original;
         final CharSequence rendered;
         final LiveEmojiSpans emoji;
@@ -324,8 +352,7 @@ final class LiveTranslation {
         boolean waiting;
         volatile boolean removed;
         boolean retryable;
-        RetryMovement retryMovement;
-        MovementMethod originalMovement;
+        InlineMovement inlineMovement;
         boolean originalClickable;
         boolean originalLongClickable;
         boolean originalFocusable;
@@ -333,9 +360,10 @@ final class LiveTranslation {
 
         Incoming(TextView view, Object message, String original, CharSequence rendered,
                 AiTranslationSettings.Profile profile, long generation, boolean ownComment, LiveEmojiSpans emoji,
-                long currentRoomId) {
+                long currentRoomId, LivePinnedComment pin) {
             this.view = new WeakReference<>(view);
             this.message = new WeakReference<>(message);
+            this.pin = pin;
             this.original = original;
             // Copy spans: TikTok may reuse a mutable builder for another row later.
             this.rendered = rendered instanceof Spanned ? new android.text.SpannedString(rendered) : rendered.toString();
@@ -376,10 +404,24 @@ final class LiveTranslation {
 
         boolean current() {
             TextView text = view.get();
-            return !removed && generation == epoch && displayEntry.valid() && message.get() != null && text != null
-                    && (!ownComment || AiTranslationSettings.translateOwnCommentsEnabled())
-                    && (text.getText().toString().contentEquals(rendered)
-                    || displayed != null && text.getText().toString().contentEquals(displayed));
+            if (removed || generation != epoch || !displayEntry.valid() || message.get() == null || text == null
+                    || ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()) return false;
+            if (pin != null) {
+                if (!pin.current()) return false;
+                CharSequence origin = pin.origin();
+                return displayed != null ? origin == displayed : android.text.TextUtils.equals(origin, rendered);
+            }
+            String value = text.getText().toString();
+            return value.contentEquals(rendered) || displayed != null && value.contentEquals(displayed);
+        }
+
+        boolean showingTranslation(TextView text) {
+            return pin != null ? pin.origin() == displayed : text.getText().toString().contentEquals(displayed);
+        }
+
+        void render(TextView text, CharSequence value) {
+            if (pin != null) pin.render(text, value);
+            else text.setText(value, TextView.BufferType.SPANNABLE);
         }
 
         @Override public boolean onPreDraw() {
@@ -542,7 +584,7 @@ final class LiveTranslation {
             displayEntry.finish();
             shownValue = translatedValue;
             translatedColor = TranslationAppearance.resolveColor(AiTranslationSettings.translationColor());
-            show(translatedValue, translatedColor);
+            show(translatedValue, translatedColor, true);
         }
 
         void refreshAppearance() {
@@ -571,12 +613,16 @@ final class LiveTranslation {
         }
 
         void show(String value, int color) {
+            show(value, color, false);
+        }
+
+        void show(String value, int color, boolean complete) {
             TextView text = view.get();
             if (text == null) return;
             if (displayed != null && displayedColor == color
-                    && displayed.toString().equals(rendered + "\n" + value)) return;
+                    && displayed.toString().equals(rendered + "\n" + value + (complete ? TranslationCopyIcon.SUFFIX : ""))) return;
             restoreMovement(text);
-            if (displayed == null) {
+            if (displayed == null && pin == null) {
                 originalMaxLines = text.getMaxLines();
                 if (originalMaxLines > 0 && originalMaxLines < Integer.MAX_VALUE - 3) {
                     appliedMaxLines = originalMaxLines + 3;
@@ -589,9 +635,35 @@ final class LiveTranslation {
             SpannableStringBuilder result = new SpannableStringBuilder(rendered).append('\n').append(emoji.render(value));
             result.setSpan(new RelativeSizeSpan(.9f), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             result.setSpan(new ForegroundColorSpan(color), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            TranslationCopyIcon icon = null;
+            if (complete) {
+                icon = new TranslationCopyIcon(color, label(text.getContext(), "复制译文", "Copy translation"));
+                result.append(TranslationCopyIcon.SUFFIX);
+                result.setSpan(icon, result.length() - 1, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
             displayed = result;
             displayedColor = color;
-            text.setText(result, TextView.BufferType.SPANNABLE);
+            render(text, result);
+            if (icon != null) installMovement(text, icon, () -> copyTranslation(value));
+        }
+
+        void copyTranslation(String value) {
+            TextView text = view.get();
+            if (waiting || revealing || retryable || !displayAttached || !current()
+                    || !value.equals(translatedValue) || !value.equals(displayEntry.acceptedText())
+                    || !configured(profile, target, false) || !LiveTranslation.visible(text, false)) return;
+            Context context = text.getContext();
+            try {
+                ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
+                if (clipboard == null) return;
+                clipboard.setPrimaryClip(ClipData.newPlainText(label(context, "译文", "Translation"), value));
+            } catch (RuntimeException unavailable) {
+                toast(context, label(context, "复制失败", "Couldn’t copy translation"));
+                return;
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                toast(context, label(context, "已复制译文", "Translation copied"));
+            }
         }
 
         void showFailure(String value, long ticket) {
@@ -618,16 +690,23 @@ final class LiveTranslation {
             int retryEnd = rendered.length() + 1 + heading.length();
             result.setSpan(action, retryEnd - retry.length(), retryEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             displayed = result;
-            text.setText(result, TextView.BufferType.SPANNABLE);
-            originalMovement = text.getMovementMethod();
+            render(text, result);
+            installMovement(text, action, () -> action.onClick(text));
+        }
+
+        void installMovement(TextView text, Object target, Runnable action) {
             originalClickable = text.isClickable();
             originalLongClickable = text.isLongClickable();
             originalFocusable = text.isFocusable();
             originalFocusableInTouchMode = text.isFocusableInTouchMode();
-            retryMovement = new RetryMovement(originalMovement, action);
-            text.setMovementMethod(retryMovement);
+            inlineMovement = new InlineMovement(text.getMovementMethod(), target, action);
+            text.setMovementMethod(inlineMovement);
             // MovementMethod makes a TextView keyboard-focusable. A comment remains a comment;
-            // only the appended retry text gets a new touch action.
+            // only the appended action gets a new touch target.
+            restoreFlags(text);
+        }
+
+        void restoreFlags(TextView text) {
             text.setClickable(originalClickable);
             text.setLongClickable(originalLongClickable);
             text.setFocusableInTouchMode(originalFocusableInTouchMode);
@@ -636,16 +715,12 @@ final class LiveTranslation {
 
         void restoreMovement(TextView text) {
             retryable = false;
-            if (retryMovement == null) return;
-            if (text.getMovementMethod() == retryMovement) {
-                text.setMovementMethod(originalMovement);
-                text.setClickable(originalClickable);
-                text.setLongClickable(originalLongClickable);
-                text.setFocusableInTouchMode(originalFocusableInTouchMode);
-                text.setFocusable(originalFocusable);
+            if (inlineMovement == null) return;
+            if (text.getMovementMethod() == inlineMovement) {
+                text.setMovementMethod(inlineMovement.delegate);
+                restoreFlags(text);
             }
-            retryMovement = null;
-            originalMovement = null;
+            inlineMovement = null;
         }
 
         void clearDisplay() {
@@ -654,7 +729,10 @@ final class LiveTranslation {
             if (text != null && displayed != null) {
                 int restored = LiveTranslationPolicy.restoreMaxLines(text.getMaxLines(), appliedMaxLines, originalMaxLines);
                 if (restored != text.getMaxLines()) text.setMaxLines(restored);
-                if (text.getText().toString().contentEquals(displayed)) text.setText(rendered);
+                if (showingTranslation(text)) {
+                    if (pin != null) pin.render(text, rendered);
+                    else text.setText(rendered);
+                }
             }
             displayed = null;
             translatedValue = null;
@@ -666,6 +744,7 @@ final class LiveTranslation {
 
         void suspend() {
             visible = false;
+            if (inlineMovement != null) inlineMovement.cancelGesture();
             requestRevision++;
             if (pending != null) pending.cancel();
             pending = null;
@@ -711,36 +790,102 @@ final class LiveTranslation {
         }
     }
 
-    /** Delegates native link/key behavior and consumes touches only on our retry label. */
-    private static final class RetryMovement implements MovementMethod {
+    /** Native links and keys keep their delegate. Only a gesture starting on our action belongs to us. */
+    private static final class InlineMovement implements MovementMethod {
         final MovementMethod delegate;
-        final ClickableSpan retry;
-        boolean pressed;
-        RetryMovement(MovementMethod delegate, ClickableSpan retry) { this.delegate = delegate; this.retry = retry; }
+        final Object target;
+        final Runnable activate;
+        private Spanned pressedText;
+        private boolean cancelled;
+        private float downX, downY;
+        private long downTime;
+        private int slop;
+
+        InlineMovement(MovementMethod delegate, Object target, Runnable activate) {
+            this.delegate = delegate;
+            this.target = target;
+            this.activate = activate;
+        }
+
+        void cancelGesture() { pressedText = null; }
+
         @Override public boolean onTouchEvent(TextView widget, android.text.Spannable text, MotionEvent event) {
-            boolean hit = hits(widget, text, event);
             int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) pressed = hit;
-            if (pressed) {
-                if (action == MotionEvent.ACTION_UP) {
-                    pressed = false;
-                    if (hit) retry.onClick(widget);
-                } else if (action == MotionEvent.ACTION_CANCEL) pressed = false;
+            if (action == MotionEvent.ACTION_DOWN) {
+                pressedText = event.getPointerCount() == 1 && hits(widget, text, event.getX(), event.getY()) ? text : null;
+                if (pressedText != null) {
+                    cancelled = false;
+                    downX = event.getX();
+                    downY = event.getY();
+                    downTime = event.getDownTime();
+                    slop = ViewConfiguration.get(widget.getContext()).getScaledTouchSlop();
+                    return true;
+                }
+            }
+            if (pressedText == null) return delegate != null && delegate.onTouchEvent(widget, text, event);
+            if (action == MotionEvent.ACTION_CANCEL) {
+                cancelGesture();
                 return true;
             }
-            return delegate != null && delegate.onTouchEvent(widget, text, event);
+            if (!cancelled) {
+                // A new buffer may retain both the same characters and the same icon span.
+                cancelled = text != pressedText || event.getPointerCount() != 1 || action == MotionEvent.ACTION_POINTER_DOWN
+                        || action == MotionEvent.ACTION_POINTER_UP || event.getDownTime() != downTime
+                        || event.getEventTime() - downTime >= ViewConfiguration.getLongPressTimeout()
+                        || leftTapArea(widget, text, event);
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                cancelGesture();
+                // TextView calls View.onTouchEvent first. Cancel its posted click so tapping
+                // this action cannot also open the native reply UI on a clickable row.
+                if (widget.isClickable()) {
+                    widget.cancelPendingInputEvents();
+                    widget.setPressed(false);
+                }
+                if (!cancelled && widget.getMovementMethod() == this && widget.getText() == text) activate.run();
+            }
+            return true;
         }
-        private boolean hits(TextView view, Spanned text, MotionEvent event) {
+
+        private boolean leftTapArea(TextView widget, Spanned text, MotionEvent event) {
+            // Even a sub-slop trip off the icon can be hidden in a batched MOVE.
+            // Retry only needs to hit its label at the two endpoints.
+            boolean copy = target instanceof TranslationCopyIcon;
+            for (int i = 0; i < event.getHistorySize(); i++) {
+                float x = event.getHistoricalX(i), y = event.getHistoricalY(i);
+                if (outsideSlop(x, y) || (copy && !hits(widget, text, x, y))) return true;
+            }
+            float x = event.getX(), y = event.getY();
+            return outsideSlop(x, y) || ((copy || event.getActionMasked() == MotionEvent.ACTION_UP)
+                    && !hits(widget, text, x, y));
+        }
+
+        private boolean outsideSlop(float x, float y) {
+            float dx = x - downX, dy = y - downY;
+            return dx * dx + dy * dy > slop * slop;
+        }
+
+        private boolean hits(TextView view, Spanned text, float touchX, float touchY) {
             Layout layout = view.getLayout();
-            if (layout == null) return false;
-            float x = event.getX() - view.getTotalPaddingLeft() + view.getScrollX();
-            float y = event.getY() - view.getTotalPaddingTop() + view.getScrollY();
+            int start = text.getSpanStart(target), end = text.getSpanEnd(target);
+            if (layout == null || start < 0 || end <= start || end > layout.getText().length()) return false;
+            float x = touchX - view.getTotalPaddingLeft() + view.getScrollX();
+            float y = touchY - view.getTotalPaddingTop() + view.getScrollY();
             if (y < 0 || y >= layout.getHeight()) return false;
             int line = layout.getLineForVertical((int) y);
-            if (x < layout.getLineLeft(line) || x > layout.getLineRight(line)) return false;
-            int offset = layout.getOffsetForHorizontal(line, x);
-            int start = text.getSpanStart(retry), end = text.getSpanEnd(retry);
-            return start >= 0 && offset >= start && offset < end;
+            if (start >= layout.getLineEnd(line) || end <= layout.getLineStart(line)
+                    || x < layout.getLineLeft(line) || x >= layout.getLineRight(line)) return false;
+            if (layout.getEllipsisCount(line) > 0) {
+                int hidden = layout.getLineStart(line) + layout.getEllipsisStart(line);
+                if (start < hidden + layout.getEllipsisCount(line) && end > hidden) return false;
+            }
+            // A cursor offset rounds the trailing half of an icon to the next character.
+            // Use the laid-out selection instead, including RTL runs and wrapped labels.
+            Path bounds = new Path();
+            layout.getSelectionPath(start, end, bounds);
+            Region region = new Region();
+            region.setPath(bounds, new Region(0, layout.getLineTop(line), layout.getWidth(), layout.getLineBottom(line)));
+            return region.contains((int) x, (int) y);
         }
         @Override public void initialize(TextView widget, android.text.Spannable text) { if (delegate != null) delegate.initialize(widget, text); }
         @Override public boolean onKeyDown(TextView widget, android.text.Spannable text, int keyCode, KeyEvent event) { return delegate != null && delegate.onKeyDown(widget, text, keyCode, event); }
