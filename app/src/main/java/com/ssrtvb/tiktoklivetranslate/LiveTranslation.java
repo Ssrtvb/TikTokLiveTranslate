@@ -4,29 +4,22 @@ import android.app.Application;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
-import android.graphics.Path;
 import android.graphics.Rect;
-import android.graphics.Region;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputFilter;
-import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextWatcher;
-import android.text.method.MovementMethod;
 import android.text.style.CharacterStyle;
 import android.text.style.ClickableSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
-import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.EditText;
@@ -237,11 +230,7 @@ final class LiveTranslation {
                 if (previous.displayEntry.sharesWith(resolved)) {
                     // A partial native refresh can reset touch handling without replacing
                     // the decorated text. Preserve the fold state and the new native delegate.
-                    InlineMovement action = previous.inlineMovement;
-                    if (action != null && text.getMovementMethod() != action) {
-                        action.cancelGesture();
-                        previous.installMovement(text, action.target, action.activate);
-                    }
+                    if (previous.translationAction != null) previous.translationAction.ensureInstalled();
                     return;
                 }
             }
@@ -352,11 +341,7 @@ final class LiveTranslation {
         boolean waiting;
         volatile boolean removed;
         boolean retryable;
-        InlineMovement inlineMovement;
-        boolean originalClickable;
-        boolean originalLongClickable;
-        boolean originalFocusable;
-        boolean originalFocusableInTouchMode;
+        TranslationAction translationAction;
 
         Incoming(TextView view, Object message, String original, CharSequence rendered,
                 AiTranslationSettings.Profile profile, long generation, boolean ownComment, LiveEmojiSpans emoji,
@@ -419,9 +404,19 @@ final class LiveTranslation {
             return pin != null ? pin.origin() == displayed : text.getText().toString().contentEquals(displayed);
         }
 
-        void render(TextView text, CharSequence value) {
-            if (pin != null) pin.render(text, value);
-            else text.setText(value, TextView.BufferType.SPANNABLE);
+        boolean render(TextView text, CharSequence value) {
+            CharSequence previous = displayed;
+            displayed = value;
+            if (pin == null) {
+                text.setText(value, TextView.BufferType.SPANNABLE);
+                return true;
+            }
+            if (pin.render(value)) return true;
+            // A failed setter can leave either the old display or the attempted one
+            // in the native origin. Cleanup must recognize whichever we still own.
+            if (!showingTranslation(text)) displayed = previous;
+            remove();
+            return false;
         }
 
         @Override public boolean onPreDraw() {
@@ -621,7 +616,7 @@ final class LiveTranslation {
             if (text == null) return;
             if (displayed != null && displayedColor == color
                     && displayed.toString().equals(rendered + "\n" + value + (complete ? TranslationCopyIcon.SUFFIX : ""))) return;
-            restoreMovement(text);
+            restoreAction();
             if (displayed == null && pin == null) {
                 originalMaxLines = text.getMaxLines();
                 if (originalMaxLines > 0 && originalMaxLines < Integer.MAX_VALUE - 3) {
@@ -641,10 +636,9 @@ final class LiveTranslation {
                 result.append(TranslationCopyIcon.SUFFIX);
                 result.setSpan(icon, result.length() - 1, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
-            displayed = result;
             displayedColor = color;
-            render(text, result);
-            if (icon != null) installMovement(text, icon, () -> copyTranslation(value));
+            if (!render(text, result)) return;
+            if (icon != null) installAction(text, icon, () -> copyTranslation(value));
         }
 
         void copyTranslation(String value) {
@@ -676,6 +670,7 @@ final class LiveTranslation {
             String retry = label(text.getContext(), "重试", "Retry");
             String heading = value + " · " + retry;
             show(preview == null ? heading : heading + "\n" + preview, 0xffffd180);
+            if (removed || displayed == null) return;
             retryable = true;
             SpannableStringBuilder result = new SpannableStringBuilder(displayed);
             ClickableSpan action = new ClickableSpan() {
@@ -689,48 +684,30 @@ final class LiveTranslation {
             };
             int retryEnd = rendered.length() + 1 + heading.length();
             result.setSpan(action, retryEnd - retry.length(), retryEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            displayed = result;
-            render(text, result);
-            installMovement(text, action, () -> action.onClick(text));
+            if (!render(text, result)) return;
+            installAction(text, action, () -> action.onClick(text));
         }
 
-        void installMovement(TextView text, Object target, Runnable action) {
-            originalClickable = text.isClickable();
-            originalLongClickable = text.isLongClickable();
-            originalFocusable = text.isFocusable();
-            originalFocusableInTouchMode = text.isFocusableInTouchMode();
-            inlineMovement = new InlineMovement(text.getMovementMethod(), target, action);
-            text.setMovementMethod(inlineMovement);
-            // MovementMethod makes a TextView keyboard-focusable. A comment remains a comment;
-            // only the appended action gets a new touch target.
-            restoreFlags(text);
+        void installAction(TextView text, Object target, Runnable action) {
+            if (translationAction != null) translationAction.restore();
+            translationAction = TranslationAction.attach(text, target, action);
         }
 
-        void restoreFlags(TextView text) {
-            text.setClickable(originalClickable);
-            text.setLongClickable(originalLongClickable);
-            text.setFocusableInTouchMode(originalFocusableInTouchMode);
-            text.setFocusable(originalFocusable);
-        }
-
-        void restoreMovement(TextView text) {
+        void restoreAction() {
             retryable = false;
-            if (inlineMovement == null) return;
-            if (text.getMovementMethod() == inlineMovement) {
-                text.setMovementMethod(inlineMovement.delegate);
-                restoreFlags(text);
-            }
-            inlineMovement = null;
+            if (translationAction == null) return;
+            translationAction.restore();
+            translationAction = null;
         }
 
         void clearDisplay() {
             TextView text = view.get();
-            if (text != null) restoreMovement(text);
+            restoreAction();
             if (text != null && displayed != null) {
                 int restored = LiveTranslationPolicy.restoreMaxLines(text.getMaxLines(), appliedMaxLines, originalMaxLines);
                 if (restored != text.getMaxLines()) text.setMaxLines(restored);
                 if (showingTranslation(text)) {
-                    if (pin != null) pin.render(text, rendered);
+                    if (pin != null) pin.render(rendered);
                     else text.setText(rendered);
                 }
             }
@@ -744,7 +721,7 @@ final class LiveTranslation {
 
         void suspend() {
             visible = false;
-            if (inlineMovement != null) inlineMovement.cancelGesture();
+            if (translationAction != null) translationAction.cancelGesture();
             requestRevision++;
             if (pending != null) pending.cancel();
             pending = null;
@@ -788,113 +765,6 @@ final class LiveTranslation {
             unwatch();
             suspend();
         }
-    }
-
-    /** Native links and keys keep their delegate. Only a gesture starting on our action belongs to us. */
-    private static final class InlineMovement implements MovementMethod {
-        final MovementMethod delegate;
-        final Object target;
-        final Runnable activate;
-        private Spanned pressedText;
-        private boolean cancelled;
-        private float downX, downY;
-        private long downTime;
-        private int slop;
-
-        InlineMovement(MovementMethod delegate, Object target, Runnable activate) {
-            this.delegate = delegate;
-            this.target = target;
-            this.activate = activate;
-        }
-
-        void cancelGesture() { pressedText = null; }
-
-        @Override public boolean onTouchEvent(TextView widget, android.text.Spannable text, MotionEvent event) {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
-                pressedText = event.getPointerCount() == 1 && hits(widget, text, event.getX(), event.getY()) ? text : null;
-                if (pressedText != null) {
-                    cancelled = false;
-                    downX = event.getX();
-                    downY = event.getY();
-                    downTime = event.getDownTime();
-                    slop = ViewConfiguration.get(widget.getContext()).getScaledTouchSlop();
-                    return true;
-                }
-            }
-            if (pressedText == null) return delegate != null && delegate.onTouchEvent(widget, text, event);
-            if (action == MotionEvent.ACTION_CANCEL) {
-                cancelGesture();
-                return true;
-            }
-            if (!cancelled) {
-                // A new buffer may retain both the same characters and the same icon span.
-                cancelled = text != pressedText || event.getPointerCount() != 1 || action == MotionEvent.ACTION_POINTER_DOWN
-                        || action == MotionEvent.ACTION_POINTER_UP || event.getDownTime() != downTime
-                        || event.getEventTime() - downTime >= ViewConfiguration.getLongPressTimeout()
-                        || leftTapArea(widget, text, event);
-            }
-            if (action == MotionEvent.ACTION_UP) {
-                cancelGesture();
-                // TextView calls View.onTouchEvent first. Cancel its posted click so tapping
-                // this action cannot also open the native reply UI on a clickable row.
-                if (widget.isClickable()) {
-                    widget.cancelPendingInputEvents();
-                    widget.setPressed(false);
-                }
-                if (!cancelled && widget.getMovementMethod() == this && widget.getText() == text) activate.run();
-            }
-            return true;
-        }
-
-        private boolean leftTapArea(TextView widget, Spanned text, MotionEvent event) {
-            // Even a sub-slop trip off the icon can be hidden in a batched MOVE.
-            // Retry only needs to hit its label at the two endpoints.
-            boolean copy = target instanceof TranslationCopyIcon;
-            for (int i = 0; i < event.getHistorySize(); i++) {
-                float x = event.getHistoricalX(i), y = event.getHistoricalY(i);
-                if (outsideSlop(x, y) || (copy && !hits(widget, text, x, y))) return true;
-            }
-            float x = event.getX(), y = event.getY();
-            return outsideSlop(x, y) || ((copy || event.getActionMasked() == MotionEvent.ACTION_UP)
-                    && !hits(widget, text, x, y));
-        }
-
-        private boolean outsideSlop(float x, float y) {
-            float dx = x - downX, dy = y - downY;
-            return dx * dx + dy * dy > slop * slop;
-        }
-
-        private boolean hits(TextView view, Spanned text, float touchX, float touchY) {
-            Layout layout = view.getLayout();
-            int start = text.getSpanStart(target), end = text.getSpanEnd(target);
-            if (layout == null || start < 0 || end <= start || end > layout.getText().length()) return false;
-            float x = touchX - view.getTotalPaddingLeft() + view.getScrollX();
-            float y = touchY - view.getTotalPaddingTop() + view.getScrollY();
-            if (y < 0 || y >= layout.getHeight()) return false;
-            int line = layout.getLineForVertical((int) y);
-            if (start >= layout.getLineEnd(line) || end <= layout.getLineStart(line)
-                    || x < layout.getLineLeft(line) || x >= layout.getLineRight(line)) return false;
-            if (layout.getEllipsisCount(line) > 0) {
-                int hidden = layout.getLineStart(line) + layout.getEllipsisStart(line);
-                if (start < hidden + layout.getEllipsisCount(line) && end > hidden) return false;
-            }
-            // A cursor offset rounds the trailing half of an icon to the next character.
-            // Use the laid-out selection instead, including RTL runs and wrapped labels.
-            Path bounds = new Path();
-            layout.getSelectionPath(start, end, bounds);
-            Region region = new Region();
-            region.setPath(bounds, new Region(0, layout.getLineTop(line), layout.getWidth(), layout.getLineBottom(line)));
-            return region.contains((int) x, (int) y);
-        }
-        @Override public void initialize(TextView widget, android.text.Spannable text) { if (delegate != null) delegate.initialize(widget, text); }
-        @Override public boolean onKeyDown(TextView widget, android.text.Spannable text, int keyCode, KeyEvent event) { return delegate != null && delegate.onKeyDown(widget, text, keyCode, event); }
-        @Override public boolean onKeyUp(TextView widget, android.text.Spannable text, int keyCode, KeyEvent event) { return delegate != null && delegate.onKeyUp(widget, text, keyCode, event); }
-        @Override public boolean onKeyOther(TextView widget, android.text.Spannable text, KeyEvent event) { return delegate != null && delegate.onKeyOther(widget, text, event); }
-        @Override public void onTakeFocus(TextView widget, android.text.Spannable text, int direction) { if (delegate != null) delegate.onTakeFocus(widget, text, direction); }
-        @Override public boolean onTrackballEvent(TextView widget, android.text.Spannable text, MotionEvent event) { return delegate != null && delegate.onTrackballEvent(widget, text, event); }
-        @Override public boolean onGenericMotionEvent(TextView widget, android.text.Spannable text, MotionEvent event) { return delegate != null && delegate.onGenericMotionEvent(widget, text, event); }
-        @Override public boolean canSelectArbitrarily() { return delegate != null && delegate.canSelectArbitrarily(); }
     }
 
     private static final class Composer implements ViewTreeObserver.OnPreDrawListener,

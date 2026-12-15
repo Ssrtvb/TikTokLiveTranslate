@@ -5,6 +5,7 @@ import android.widget.EditText;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /** One native pinned chat binding. The holder can be reused without first being hidden. */
@@ -12,6 +13,7 @@ final class LivePinnedComment {
     private final WeakReference<Object> holder, pin, message;
     private final WeakReference<TextView> body;
     private final Method setOrigin, setAutoExpand;
+    private final Field initializeFold;
 
     static LivePinnedComment from(Object holder, Object pin, Class<?> chatType) {
         if (holder == null || pin == null || Reflect.get(holder, "LLJJJ") != pin) return null;
@@ -29,15 +31,19 @@ final class LivePinnedComment {
         }
     }
 
-    private LivePinnedComment(Object holder, Object pin, Object message, TextView body) throws NoSuchMethodException {
+    private LivePinnedComment(Object holder, Object pin, Object message, TextView body) throws ReflectiveOperationException {
         this.holder = new WeakReference<>(holder);
         this.pin = new WeakReference<>(pin);
         this.message = new WeakReference<>(message);
         this.body = new WeakReference<>(body);
         setOrigin = body.getClass().getMethod("setOriginText", CharSequence.class);
         setAutoExpand = body.getClass().getMethod("setAutoExpand", boolean.class);
+        initializeFold = body.getClass().getField("LLLL");
+        if (initializeFold.getType() != boolean.class) throw new NoSuchFieldException("LLLL is not a boolean");
         setOrigin.setAccessible(true);
         setAutoExpand.setAccessible(true);
+        initializeFold.setAccessible(true);
+        initializeFold.getBoolean(body);
     }
 
     TextView view() { return body.get(); }
@@ -60,16 +66,27 @@ final class LivePinnedComment {
 
     // The card rebuilds its visible (sometimes truncated) text from the full origin and
     // native suffix on measurement. Never put the suffix into the stored origin itself.
-    void render(TextView view, CharSequence value) {
+    boolean render(CharSequence value) {
+        TextView view = body.get();
+        if (view == null) return false;
         Object suffix = Reflect.call(view, "getSuffix");
         Object expand = Reflect.call(view, "getAutoExpand");
-        if (!(suffix instanceof CharSequence) || !(expand instanceof Boolean)) return;
+        if (!(suffix instanceof CharSequence) || !(expand instanceof Boolean)) return false;
         try {
-            setOrigin.invoke(view, value);
-            setAutoExpand.invoke(view, expand);
+            boolean initialize = initializeFold.getBoolean(view);
+            try {
+                setOrigin.invoke(view, value);
+            } finally {
+                // 47.7.3 resets this flag when its origin changes. Keep a user's manual
+                // fold choice when native measurement rebuilds the translated card.
+                initializeFold.setBoolean(view, initialize);
+                setAutoExpand.invoke(view, expand);
+            }
             view.setText(new SpannableStringBuilder(value).append((CharSequence) suffix), TextView.BufferType.SPANNABLE);
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return Reflect.call(view, "getOriginText") == value;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             // A native layout change must not crash the room.
+            return false;
         }
     }
 }

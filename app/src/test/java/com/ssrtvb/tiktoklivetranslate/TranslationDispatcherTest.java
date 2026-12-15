@@ -27,7 +27,7 @@ import static org.junit.Assert.*;
 public class TranslationDispatcherTest {
     private static final TranslationDispatcher.Callback IGNORE = (value, error) -> { };
 
-    @Test public void sharedWorkAndCacheReuseOneResultUntilExpiry() throws Exception {
+    @Test public void sharedWorkAndCacheReuseOneResultAfterMoreThanADay() throws Exception {
         ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
         AtomicLong now = new AtomicLong(1_000);
         try (TranslationDispatcher queue = new TranslationDispatcher(1, workers, now::get)) {
@@ -57,12 +57,17 @@ public class TranslationDispatcherTest {
             assertEquals("a cache hit performs no work", 1, calls.get());
             assertTrue(cached.progress.isEmpty());
 
-            now.addAndGet(600_000);
-            ProgressRecorder expired = new ProgressRecorder();
+            now.addAndGet(TimeUnit.DAYS.toMillis(1) + 1);
+            ProgressRecorder retained = new ProgressRecorder();
             queue.submit("metadata", false, () -> true, 5_000,
-                    (remaining, progress) -> { calls.incrementAndGet(); return "fresh"; }, expired);
-            assertEquals("fresh", expired.result.get(2, TimeUnit.SECONDS));
-            assertEquals("expiry requires fresh work", 2, calls.get());
+                    (remaining, progress) -> { calls.incrementAndGet(); return "wrong"; }, retained);
+            assertEquals("first", retained.result.get(2, TimeUnit.SECONDS));
+            assertEquals("elapsed time alone must not repeat a successful request", 1, calls.get());
+            assertTrue(retained.progress.isEmpty());
+
+            assertEquals("result 2", request(queue, "other metadata", calls));
+            assertEquals("first", request(queue, "metadata", calls));
+            assertEquals("new cache entries must not expire earlier results", 2, calls.get());
         } finally { workers.shutdownNow(); }
     }
 
@@ -610,18 +615,27 @@ public class TranslationDispatcherTest {
         }
     }
 
-    @Test public void expiredAndEvictedResultsCauseNewRequests() throws Exception {
+    @Test public void cacheRetains512ResultsAndEvictsTheLeastRecentlyUsed() throws Exception {
         ScheduledExecutorService executor = Executors.newScheduledThreadPool(2);
-        AtomicLong now = new AtomicLong(100);
-        try (TranslationDispatcher queue = new TranslationDispatcher(2, executor, now::get)) {
+        try (TranslationDispatcher queue = new TranslationDispatcher(2, executor, () -> 100L)) {
             AtomicInteger calls = new AtomicInteger();
-            assertEquals("result 1", request(queue, "first", calls));
-            now.addAndGet(599_999);
-            assertEquals("result 1", request(queue, "first", calls));
-            now.incrementAndGet();
-            assertEquals("result 2", request(queue, "first", calls));
-            for (int index = 0; index < 512; index++) request(queue, "other " + index, calls);
-            assertEquals("result 515", request(queue, "first", calls));
+            for (int index = 0; index < 512; index++) {
+                assertEquals("result " + (index + 1), request(queue, "entry " + index, calls));
+            }
+            assertEquals(512, calls.get());
+            assertEquals("result 1", request(queue, "entry 0", calls));
+            assertEquals("a cache hit protects the oldest inserted entry", 512, calls.get());
+
+            assertEquals("result 513", request(queue, "overflow", calls));
+            assertEquals("result 1", request(queue, "entry 0", calls));
+            for (int index = 2; index < 512; index++) {
+                assertEquals("result " + (index + 1), request(queue, "entry " + index, calls));
+            }
+            assertEquals("result 513", request(queue, "overflow", calls));
+            assertEquals("the other 512 results remain cached after one eviction", 513, calls.get());
+
+            assertEquals("result 514", request(queue, "entry 1", calls));
+            assertEquals("the least recently used result requires a new request", 514, calls.get());
         } finally { executor.shutdownNow(); }
     }
 
