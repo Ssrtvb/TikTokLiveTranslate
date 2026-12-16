@@ -27,7 +27,7 @@ import static org.junit.Assert.*;
 public class TranslationDispatcherTest {
     private static final TranslationDispatcher.Callback IGNORE = (value, error) -> { };
 
-    @Test public void sharedWorkAndCacheReuseOneResultAfterMoreThanADay() throws Exception {
+    @Test public void sharedWorkEndsWithoutRetainingSuccessfulResults() throws Exception {
         ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
         AtomicLong now = new AtomicLong(1_000);
         try (TranslationDispatcher queue = new TranslationDispatcher(1, workers, now::get)) {
@@ -50,28 +50,27 @@ public class TranslationDispatcherTest {
             assertEquals("first", shared.result.get(2, TimeUnit.SECONDS));
             assertEquals("concurrent subscribers share one execution", 1, calls.get());
 
-            ProgressRecorder cached = new ProgressRecorder();
+            ProgressRecorder fresh = new ProgressRecorder();
             queue.submit("metadata", false, () -> true, 5_000,
-                    (remaining, progress) -> { calls.incrementAndGet(); return "wrong"; }, cached);
-            assertEquals("first", cached.result.get(2, TimeUnit.SECONDS));
-            assertEquals("a cache hit performs no work", 1, calls.get());
-            assertTrue(cached.progress.isEmpty());
+                    (remaining, progress) -> { calls.incrementAndGet(); return "second"; }, fresh);
+            assertEquals("second", fresh.result.get(2, TimeUnit.SECONDS));
+            assertEquals("the scheduler does not retain completed results", 2, calls.get());
+            assertTrue(fresh.progress.isEmpty());
 
             now.addAndGet(TimeUnit.DAYS.toMillis(1) + 1);
-            ProgressRecorder retained = new ProgressRecorder();
+            ProgressRecorder later = new ProgressRecorder();
             queue.submit("metadata", false, () -> true, 5_000,
-                    (remaining, progress) -> { calls.incrementAndGet(); return "wrong"; }, retained);
-            assertEquals("first", retained.result.get(2, TimeUnit.SECONDS));
-            assertEquals("elapsed time alone must not repeat a successful request", 1, calls.get());
-            assertTrue(retained.progress.isEmpty());
+                    (remaining, progress) -> { calls.incrementAndGet(); return "third"; }, later);
+            assertEquals("third", later.result.get(2, TimeUnit.SECONDS));
+            assertEquals(3, calls.get());
+            assertTrue(later.progress.isEmpty());
 
-            assertEquals("result 2", request(queue, "other metadata", calls));
-            assertEquals("first", request(queue, "metadata", calls));
-            assertEquals("new cache entries must not expire earlier results", 2, calls.get());
+            assertEquals("result 4", request(queue, "other metadata", calls));
+            assertEquals("result 5", request(queue, "metadata", calls));
         } finally { workers.shutdownNow(); }
     }
 
-    @Test public void progressIsSharedReplayedToNewSubscribersAndNeverIncludedInCacheHits() throws Exception {
+    @Test public void progressIsSharedReplayedAndNeverLeaksIntoLaterExecutions() throws Exception {
         try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
             Semaphore finish = new Semaphore(0);
             AtomicReference<Consumer<String>> emit = new AtomicReference<>();
@@ -108,12 +107,12 @@ public class TranslationDispatcherTest {
             assertTrue(second.progress.isEmpty());
             assertFalse(first.result.isDone());
 
-            ProgressRecorder cached = new ProgressRecorder();
+            ProgressRecorder fresh = new ProgressRecorder();
             queue.submit("progress shared", false, () -> true, 5_000,
-                    (remaining, progress) -> { calls.incrementAndGet(); return "wrong"; }, cached);
-            assertEquals("Bonjour", cached.result.get(2, TimeUnit.SECONDS));
-            assertTrue(cached.progress.isEmpty());
-            assertEquals(1, calls.get());
+                    (remaining, progress) -> { calls.incrementAndGet(); return "fresh"; }, fresh);
+            assertEquals("fresh", fresh.result.get(2, TimeUnit.SECONDS));
+            assertTrue(fresh.progress.isEmpty());
+            assertEquals(2, calls.get());
         }
     }
 
@@ -147,7 +146,7 @@ public class TranslationDispatcherTest {
         }
     }
 
-    @Test public void progressPastDeadlineAndAfterTimeoutCannotBecomeAFinalOrCachedResult() throws Exception {
+    @Test public void progressPastDeadlineAndAfterTimeoutCannotBecomeAFinalResult() throws Exception {
         ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
         AtomicLong now = new AtomicLong(1_000);
         try (TranslationDispatcher queue = new TranslationDispatcher(1, workers, now::get)) {
@@ -250,7 +249,7 @@ public class TranslationDispatcherTest {
             CompletableFuture<Void> producer = CompletableFuture.runAsync(() -> emit.get().accept("partial"));
             assertTrue(enteredProgress.await(2, TimeUnit.SECONDS));
             finish.release();
-            // Work completion caches the final result before waiting for its subscriber callback.
+            // Work completion releases its slot before waiting for its subscriber callback.
             // Another independent request must still be able to run while that callback is blocked.
             assertEquals("result 1", request(queue, "independent", new AtomicInteger()));
             assertFalse(result.isDone());
@@ -347,9 +346,9 @@ public class TranslationDispatcherTest {
             hold.release();
             assertEquals("fresh", fresh.get(2, TimeUnit.SECONDS));
             assertEquals(1, callbacks.get());
-            AtomicInteger unexpectedCalls = new AtomicInteger();
-            assertEquals("fresh", request(queue, "late", unexpectedCalls));
-            assertEquals(0, unexpectedCalls.get());
+            AtomicInteger laterCalls = new AtomicInteger();
+            assertEquals("result 1", request(queue, "late", laterCalls));
+            assertEquals(1, laterCalls.get());
         }
     }
 
@@ -427,7 +426,7 @@ public class TranslationDispatcherTest {
         }
     }
 
-    @Test public void completionPastDeadlineCannotWinAgainstADelayedTimerOrEnterCache() throws Exception {
+    @Test public void completionPastDeadlineCannotWinAgainstADelayedTimer() throws Exception {
         ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
         AtomicLong now = new AtomicLong(1_000);
         try (TranslationDispatcher queue = new TranslationDispatcher(1, workers, now::get)) {
@@ -586,7 +585,7 @@ public class TranslationDispatcherTest {
         } finally { executor.shutdownNow(); }
     }
 
-    @Test public void sharedRequestSurvivesOneSubscriberCancellingAndCachesSuccess() throws Exception {
+    @Test public void sharedRequestSurvivesOneSubscriberCancelling() throws Exception {
         try (TranslationDispatcher queue = new TranslationDispatcher(2)) {
             CountDownLatch started = new CountDownLatch(1);
             Semaphore hold = new Semaphore(0);
@@ -608,34 +607,23 @@ public class TranslationDispatcherTest {
             hold.release();
             assertEquals("你好", second.get(2, TimeUnit.SECONDS));
             assertEquals(0, cancelledCallback.get());
-            assertEquals("你好", request(queue, "profile/zh/hello", calls));
-            assertEquals(1, calls.get());
-            assertEquals("result 2", request(queue, "other-profile/zh/hello", calls));
-            assertEquals("result 3", request(queue, "profile/en/hello", calls));
+            assertEquals("result 2", request(queue, "profile/zh/hello", calls));
+            assertEquals(2, calls.get());
+            assertEquals("result 3", request(queue, "other-profile/zh/hello", calls));
+            assertEquals("result 4", request(queue, "profile/en/hello", calls));
         }
     }
 
-    @Test public void cacheRetains512ResultsAndEvictsTheLeastRecentlyUsed() throws Exception {
+    @Test public void repeatedCompletedKeysAlwaysExecuteFreshWork() throws Exception {
         ScheduledExecutorService executor = Executors.newScheduledThreadPool(2);
         try (TranslationDispatcher queue = new TranslationDispatcher(2, executor, () -> 100L)) {
             AtomicInteger calls = new AtomicInteger();
-            for (int index = 0; index < 512; index++) {
-                assertEquals("result " + (index + 1), request(queue, "entry " + index, calls));
+            for (int index = 0; index < 3; index++) {
+                assertEquals("result " + (index + 1), request(queue, "same key", calls));
             }
-            assertEquals(512, calls.get());
-            assertEquals("result 1", request(queue, "entry 0", calls));
-            assertEquals("a cache hit protects the oldest inserted entry", 512, calls.get());
-
-            assertEquals("result 513", request(queue, "overflow", calls));
-            assertEquals("result 1", request(queue, "entry 0", calls));
-            for (int index = 2; index < 512; index++) {
-                assertEquals("result " + (index + 1), request(queue, "entry " + index, calls));
-            }
-            assertEquals("result 513", request(queue, "overflow", calls));
-            assertEquals("the other 512 results remain cached after one eviction", 513, calls.get());
-
-            assertEquals("result 514", request(queue, "entry 1", calls));
-            assertEquals("the least recently used result requires a new request", 514, calls.get());
+            assertEquals(3, calls.get());
+            queue.clear();
+            assertEquals("result 4", request(queue, "same key", calls));
         } finally { executor.shutdownNow(); }
     }
 
@@ -667,6 +655,50 @@ public class TranslationDispatcherTest {
         }
     }
 
+    @Test public void explicitPromotionRunsQueuedIncomingDuringCooldownWithoutAnotherSubscriber() throws Exception {
+        PausedExecutor executor = new PausedExecutor();
+        try (TranslationDispatcher queue = new TranslationDispatcher(1, executor, () -> 100L)) {
+            queue.pauseIncoming(5_000);
+            AtomicInteger olderCalls = new AtomicInteger();
+            queue.submit("older", false, () -> true, () -> {
+                olderCalls.incrementAndGet();
+                return "older";
+            }, IGNORE);
+            CompletableFuture<String> promoted = new CompletableFuture<>();
+            queue.submit("promoted", false, () -> true, () -> "promoted",
+                    (value, error) -> promoted.complete(value));
+            assertTrue(executor.tasks.isEmpty());
+            assertTrue(queue.promote("promoted"));
+            assertTrue(queue.promote("promoted"));
+            take(executor.tasks).run();
+            assertEquals("promoted", promoted.get(2, TimeUnit.SECONDS));
+            assertEquals(0, olderCalls.get());
+            assertTrue(queue.promote("already completed"));
+            queue.clear();
+        } finally { executor.shutdownNow(); }
+    }
+
+    @Test public void failedPromotionPreservesIncomingWorkWhenOutgoingQueueIsFull() throws Exception {
+        PausedExecutor executor = new PausedExecutor();
+        try (TranslationDispatcher queue = new TranslationDispatcher(1, executor, () -> 100L)) {
+            queue.submit("reserved", false, () -> true, () -> "reserved", IGNORE);
+            CompletableFuture<String> incoming = new CompletableFuture<>();
+            queue.submit("incoming", false, () -> true, () -> "incoming",
+                    (value, error) -> incoming.complete(value));
+            List<TranslationDispatcher.Cancelable> queued = new ArrayList<>();
+            for (int index = 0; index < TranslationDispatcher.OUTGOING_LIMIT; index++) {
+                queued.add(queue.submit("outgoing " + index, true, () -> true, () -> "unused", IGNORE));
+            }
+            assertFalse(queue.promote("incoming"));
+            assertFalse(incoming.isDone());
+            for (TranslationDispatcher.Cancelable subscription : queued) subscription.cancel();
+            take(executor.tasks).run();
+            take(executor.tasks).run();
+            assertEquals("incoming", incoming.get(2, TimeUnit.SECONDS));
+            assertTrue(executor.tasks.isEmpty());
+        } finally { executor.shutdownNow(); }
+    }
+
     @Test public void cancellingAllSubscribersFreesAWaitingQueueSlot() throws Exception {
         try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
             CountDownLatch started = new CountDownLatch(1);
@@ -693,7 +725,7 @@ public class TranslationDispatcherTest {
         }
     }
 
-    @Test public void clearKeepsHttpSlotsAndPreventsOldCallbacksOrCacheWrites() throws Exception {
+    @Test public void clearKeepsHttpSlotsAndPreventsOldCallbacks() throws Exception {
         try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
             Semaphore hold = new Semaphore(0);
             CountDownLatch oldStarted = new CountDownLatch(1);
@@ -715,7 +747,7 @@ public class TranslationDispatcherTest {
             hold.release();
             assertEquals("new", fresh.get(2, TimeUnit.SECONDS));
             assertEquals(0, oldCallbacks.get());
-            assertEquals("new", request(queue, "same key", new AtomicInteger()));
+            assertEquals("result 1", request(queue, "same key", new AtomicInteger()));
         }
     }
 
@@ -810,7 +842,7 @@ public class TranslationDispatcherTest {
         }
     }
 
-    @Test public void failuresAreNotRetriedOrCachedAndCannotBreakOtherCallbacks() throws Exception {
+    @Test public void failuresAreNotRetriedAndCannotBreakOtherCallbacks() throws Exception {
         try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
             AtomicInteger calls = new AtomicInteger();
             CompletableFuture<Throwable> failure = new CompletableFuture<>();
@@ -853,7 +885,7 @@ public class TranslationDispatcherTest {
             }, IGNORE);
             hold.release();
             assertEquals("fresh", replacement.get(2, TimeUnit.SECONDS));
-            assertEquals("fresh", request(queue, "shared", new AtomicInteger()));
+            assertEquals("result 1", request(queue, "shared", new AtomicInteger()));
             assertEquals(0, staleCallbacks.get());
             assertEquals(0, staleWork.get());
             assertEquals(3, queue.concurrency());

@@ -45,7 +45,9 @@ final class LiveTranslation {
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final TranslationDispatcher REQUESTS = new TranslationDispatcher();
-    private static final TranslationDisplayRegistry DISPLAYS = new TranslationDisplayRegistry(10_000);
+    private static final TranslationHistory HISTORY = new TranslationHistory(10_000);
+    private static final TranslationRequests WORK = new TranslationRequests(REQUESTS, MAIN::post);
+    private static final LiveTranslationRoomHistory ROOM_HISTORY = new LiveTranslationRoomHistory();
     private static final Map<TextView, WeakReference<Incoming>> ROWS = new WeakHashMap<>();
     private static final Map<EditText, WeakReference<Composer>> COMPOSERS = new WeakHashMap<>();
     private static final LinkedHashSet<Incoming> FRAMES = new LinkedHashSet<>();
@@ -55,7 +57,9 @@ final class LiveTranslation {
     private static String configuration = "";
     private static boolean initialized;
     private static boolean ownCommentsEnabled;
-    private static long epoch;
+    private static volatile long epoch;
+    private static boolean clearHistoryOnExit;
+    private static boolean trimmingHistory;
 
     private LiveTranslation() { }
 
@@ -69,8 +73,9 @@ final class LiveTranslation {
         if (initialized) return;
         initialized = true;
         REQUESTS.setConcurrency(AiTranslationSettings.concurrency());
-        DISPLAYS.setLimit(AiTranslationSettings.displayRecordLimit());
+        HISTORY.setLimit(AiTranslationSettings.displayRecordLimit());
         ownCommentsEnabled = AiTranslationSettings.translateOwnCommentsEnabled();
+        clearHistoryOnExit = AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit();
         configuration = configuration();
         AiTranslationSettings.listen(() -> {
             if (Looper.myLooper() == Looper.getMainLooper()) settingsChanged();
@@ -95,15 +100,19 @@ final class LiveTranslation {
         if (changed) {
             configuration = next;
             epoch++;
-            REQUESTS.clear();
+            WORK.clear();
             for (Incoming row : rows()) row.remove();
             ROWS.clear();
-            DISPLAYS.clear();
+            HISTORY.clear();
             for (Composer composer : composers()) composer.cancel();
         }
         // Invalidate old configuration work before changing the limit can start queued requests.
         REQUESTS.setConcurrency(AiTranslationSettings.concurrency());
-        DISPLAYS.setLimit(AiTranslationSettings.displayRecordLimit());
+        HISTORY.setLimit(AiTranslationSettings.displayRecordLimit());
+        boolean clearOnExit = AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit();
+        if (clearOnExit && !clearHistoryOnExit) HISTORY.retainRoom(ROOM_HISTORY.lastRoomId());
+        clearHistoryOnExit = clearOnExit;
+        trimHistory();
         // Refreshing rows can enqueue requests, so it must see the new limit as well.
         if (changed || ownChanged) LiveTranslationHooks.refreshVisible();
         // A presentation edit reuses the accepted translation, without a new request.
@@ -132,18 +141,62 @@ final class LiveTranslation {
     static TranslationDispatcher.Cancelable translateTest(AiTranslationSettings.Profile profile,
             String text, String target, Callback callback) {
         AtomicBoolean active = new AtomicBoolean(true);
-        TranslationDispatcher.Cancelable pending = request(profile, text, target, true, active::get, callback);
-        return () -> { active.set(false); pending.cancel(); };
+        java.util.concurrent.atomic.AtomicReference<TranslationDispatcher.Cancelable> pending =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Runnable start = () -> {
+            if (!active.get()) return;
+            TranslationDispatcher.Cancelable submitted = request(profile,
+                    contentKey(0, profile, target, text), target, true, active::get, callback, true);
+            pending.set(submitted);
+            if (!active.get()) submitted.cancel();
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) start.run(); else MAIN.post(start);
+        return () -> {
+            active.set(false);
+            Runnable cancel = () -> {
+                TranslationDispatcher.Cancelable submitted = pending.getAndSet(null);
+                if (submitted != null) submitted.cancel();
+            };
+            if (Looper.myLooper() == Looper.getMainLooper()) cancel.run(); else MAIN.post(cancel);
+        };
+    }
+
+    private static String requestConfiguration(AiTranslationSettings.Profile profile, String target) {
+        return (profile == null ? "unconfigured" : profile.fingerprint()) + '\0'
+                + AiTranslationSettings.requestOptions().fingerprint() + '\0' + target;
+    }
+
+    private static TranslationHistory.ContentKey contentKey(long room, AiTranslationSettings.Profile profile,
+            String target, String original) {
+        return new TranslationHistory.ContentKey(room, requestConfiguration(profile, target), original);
     }
 
     private static TranslationDispatcher.Cancelable request(AiTranslationSettings.Profile profile,
-            String text, String target, boolean outgoing, java.util.function.BooleanSupplier valid,
-            Callback callback) {
+            TranslationHistory.ContentKey key, String target, boolean outgoing,
+            java.util.function.BooleanSupplier valid, Callback callback, boolean isolated) {
         AiTranslationSettings.RequestOptions options = AiTranslationSettings.requestOptions();
-        String key = (profile == null ? "unconfigured" : profile.fingerprint()) + '\0'
-                + options.fingerprint() + '\0' + target + '\0' + text;
-        return REQUESTS.submit(key, outgoing, valid, options.timeoutMillis(), (remainingMillis, progress) -> {
-            try { return AiTranslationClient.translate(profile, text, target, options, remainingMillis, progress::accept); }
+        long runtime = epoch;
+        long history = HISTORY.generation();
+        java.util.function.BooleanSupplier current = () -> runtime == epoch && valid.getAsBoolean();
+        TranslationDispatcher.Callback delivered = new TranslationDispatcher.Callback() {
+            @Override public void completed(String value, Throwable error) {
+                if (runtime != epoch || history != HISTORY.generation() || !valid.getAsBoolean()) return;
+                callback.completed(value, error);
+                trimHistory();
+            }
+            @Override public void progressed(String value) {
+                if (runtime == epoch && history == HISTORY.generation() && valid.getAsBoolean()) callback.progressed(value);
+            }
+        };
+        if (!isolated && key.room > 0 && current.getAsBoolean()) {
+            String cached = HISTORY.find(key);
+            if (cached != null) {
+                delivered.completed(cached, null);
+                return () -> { };
+            }
+        }
+        TranslationDispatcher.ProgressWork work = (remainingMillis, progress) -> {
+            try { return AiTranslationClient.translate(profile, key.original, target, options, remainingMillis, progress::accept); }
             catch (AiTranslationClient.TranslationException failure) {
                 AiTranslationSettings.Profile active = AiTranslationSettings.active();
                 // Apply throttling even if the row was recycled and its callback was cancelled.
@@ -154,9 +207,19 @@ final class LiveTranslation {
                 }
                 throw failure;
             }
-        }, new TranslationDispatcher.Callback() {
-            @Override public void completed(String value, Throwable error) { callback.completed(value, error); }
-            @Override public void progressed(String value) { callback.progressed(value); }
+        };
+        return isolated || key.room <= 0
+                ? WORK.requestIsolated(outgoing, current, options.timeoutMillis(), work, delivered)
+                : WORK.request(key, outgoing, current, options.timeoutMillis(), work, delivered);
+    }
+
+    private static void trimHistory() {
+        if (!HISTORY.needsTrim() || trimmingHistory) return;
+        trimmingHistory = true;
+        MAIN.post(() -> {
+            trimmingHistory = false;
+            HISTORY.trimBatch();
+            trimHistory();
         });
     }
 
@@ -222,10 +285,11 @@ final class LiveTranslation {
         if (previous != null) {
             if (previous.message.get() == message && previous.ownComment == ownComment && previous.original.equals(original)
                     && (previous.pin == null) == (pin == null)
-                    && previous.current() && (previous.displayed == null || previous.showingTranslation(text))) {
+                    && previous.current() && previous.displayEntry != null
+                    && (previous.displayed == null || previous.showingTranslation(text))) {
                 // The registry resolves implicit and explicit room IDs before promoting a local
                 // message. Detaching first would consume an animation that is still in progress.
-                TranslationDisplayRegistry.Entry resolved = DISPLAYS.entry(message, currentRoomId,
+                TranslationHistory.Entry resolved = HISTORY.entry(message, currentRoomId,
                         previous.displayConfiguration, original);
                 if (previous.displayEntry.sharesWith(resolved)) {
                     // A partial native refresh can reset touch handling without replacing
@@ -263,26 +327,47 @@ final class LiveTranslation {
         composer.attach();
     }
 
-    static void leaveRoom() {
-        if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::leaveRoom); return; }
+    static long currentRoomId() { return ROOM_HISTORY.roomId(); }
+
+    /** Confirmed host identity, independent of temporary Activity/Fragment ownership. */
+    static void selectRoom(long next) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(() -> selectRoom(next)); return; }
+        if (next <= 0) { stopRuntime(); return; }
+        if (currentRoomId() == next) return;
         stopRuntime();
-        clearDisplayHistory();
+        if (ROOM_HISTORY.selectRoom(next, AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit())) HISTORY.clear();
     }
 
-    /** Release Views and pending work without forgetting which messages have already animated. */
+    static void leaveRoom() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::leaveRoom); return; }
+        clearDisplayHistory();
+        ROOM_HISTORY.finishRoom();
+    }
+
+    static void finishRoom() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::finishRoom); return; }
+        stopRuntime();
+        ROOM_HISTORY.finishRoom();
+        if (AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit()) HISTORY.clear();
+    }
+
+    /** Release Views and unfinished work without discarding successful history. */
     static void stopRuntime() {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::stopRuntime); return; }
         epoch++;
-        REQUESTS.clear();
+        WORK.clear();
+        ROOM_HISTORY.clearActiveRoom();
         for (Incoming row : rows()) row.remove();
         ROWS.clear();
         for (Composer composer : composers()) composer.remove();
         COMPOSERS.clear();
+        trimHistory();
     }
 
     static void clearDisplayHistory() {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::clearDisplayHistory); return; }
-        DISPLAYS.clear();
+        stopRuntime();
+        HISTORY.clear();
     }
 
     private static java.util.List<Incoming> rows() {
@@ -317,7 +402,7 @@ final class LiveTranslation {
         final boolean ownComment;
         final String displayConfiguration;
         final long displayRoom;
-        TranslationDisplayRegistry.Entry displayEntry;
+        TranslationHistory.Entry displayEntry;
         boolean displayAttached;
         CharSequence displayed;
         String translatedValue;
@@ -357,9 +442,9 @@ final class LiveTranslation {
             this.target = AiTranslationSettings.receiveLanguage();
             this.generation = generation;
             this.ownComment = ownComment;
-            this.displayConfiguration = configuration;
+            this.displayConfiguration = requestConfiguration(profile, target);
             this.displayRoom = currentRoomId;
-            this.displayEntry = DISPLAYS.entry(message, currentRoomId, displayConfiguration, original);
+            this.displayEntry = HISTORY.entry(message, currentRoomId, displayConfiguration, original);
             this.animated = AiTranslationSettings.animatedTranslationEnabled();
             this.afterComplete = AiTranslationSettings.revealAfterComplete();
         }
@@ -389,7 +474,7 @@ final class LiveTranslation {
 
         boolean current() {
             TextView text = view.get();
-            if (removed || generation != epoch || !displayEntry.valid() || message.get() == null || text == null
+            if (removed || generation != epoch || displayAttached && !displayEntry.valid() || message.get() == null || text == null
                     || ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()) return false;
             if (pin != null) {
                 if (!pin.current()) return false;
@@ -429,11 +514,10 @@ final class LiveTranslation {
                 // An invisible row can outlive its evicted history record. Rejoin the
                 // registry before attaching so another View cannot animate a separate
                 // record for this same message; also observe IDs assigned while hidden.
-                displayEntry = DISPLAYS.entry(model, displayRoom, displayConfiguration, original);
+                displayEntry = HISTORY.entry(model, displayRoom, displayConfiguration, original);
                 displayEntry.attach(this);
                 displayAttached = true;
                 String accepted = displayEntry.acceptedText();
-                if (accepted == null && attempted && translatedValue != null) accepted = translatedValue;
                 if (accepted != null) {
                     attempted = true;
                     waiting = false;
@@ -446,8 +530,9 @@ final class LiveTranslation {
                 waiting = true;
                 previewValue = shownValue = "";
                 show(label(text.getContext(), "翻译中…", "Translating…"), 0xffd0d0d0);
+                if (removed || !displayAttached || displayEntry == null) return true;
                 final long ticket = ++requestRevision;
-                TranslationDispatcher.Cancelable submitted = request(profile, original, target, false,
+                TranslationDispatcher.Cancelable submitted = request(profile, displayEntry.contentKey(), target, false,
                         () -> visible && !removed && requestRevision == ticket && configured(profile, target, false)
                                 && (!ownComment || AiTranslationSettings.translateOwnCommentsEnabled()),
                         new Callback() {
@@ -456,7 +541,7 @@ final class LiveTranslation {
                                 if (Looper.myLooper() == Looper.getMainLooper()) complete(ticket, value, error);
                                 else MAIN.post(() -> complete(ticket, value, error));
                             }
-                        });
+                        }, false);
                 if (waiting && requestRevision == ticket && !removed) pending = submitted;
                 else submitted.cancel();
             } else if (!visible) {
@@ -544,10 +629,11 @@ final class LiveTranslation {
         }
 
         void showTranslation(String value) {
-            translatedValue = value;
             long now = SystemClock.uptimeMillis();
             displayEntry.accept(value, now, animated, AiTranslationSettings.revealByCharacter(),
                     AiTranslationSettings.revealDurationMillis(), shownValue);
+            translatedValue = displayEntry.acceptedText();
+            if (translatedValue == null) return;
             if (!displayEntry.animating()) {
                 showAccepted();
             } else {
@@ -555,10 +641,11 @@ final class LiveTranslation {
                 showPreview(displayEntry.display(now));
                 frame(this);
             }
+            if (removed || !displayAttached || displayEntry == null) return;
             // A retry can finish after another View of this message has already shown a
             // failure. All still-visible siblings reuse the same accepted text and clock.
             for (Incoming sibling : siblings()) {
-                sibling.translatedValue = value;
+                sibling.translatedValue = translatedValue;
                 sibling.waiting = false;
                 sibling.revealing = true; // drawFrame also publishes an already-consumed final value.
                 frame(sibling);
@@ -567,6 +654,7 @@ final class LiveTranslation {
 
         private java.util.List<Incoming> siblings() {
             java.util.List<Incoming> siblings = new ArrayList<>();
+            if (displayEntry == null) return siblings;
             for (Incoming row : rows()) {
                 if (row != this && row.displayAttached && row.current()
                         && displayEntry.sharesWith(row.displayEntry)) siblings.add(row);
@@ -727,23 +815,15 @@ final class LiveTranslation {
             pending = null;
             synchronized (this) { queuedProgress = null; }
             synchronized (FRAMES) { FRAMES.remove(this); }
-            if (displayAttached) {
-                displayEntry.detach(this);
-                displayAttached = false;
-            }
-            if (revealing && translatedValue != null) {
-                // Detaching the last owner consumes an accepted animation in the registry,
-                // but a hidden native row must never receive the remaining translated text.
-                // Re-entry either rejoins an active sibling or obtains the successful cache
-                // result, whose consumed record causes it to be shown in full.
-                attempted = false;
-                clearDisplay();
-            }
-            if (waiting || retryable) {
-                waiting = false;
-                attempted = false;
-                clearDisplay();
-            }
+            if (displayEntry != null) displayEntry.detach(this);
+            displayEntry = null;
+            displayAttached = false;
+            // History owns accepted text after detach. A hidden row must rejoin it before
+            // showing anything again, including after its old record has been evicted.
+            attempted = false;
+            waiting = false;
+            clearDisplay();
+            trimHistory();
         }
 
         void remove() {
@@ -952,17 +1032,20 @@ final class LiveTranslation {
             if (!LiveTranslationPolicy.translatable(body)) return;
             final long ticket = ++revision;
             final long room = epoch;
+            final long history = HISTORY.generation();
             final String target = AiTranslationSettings.sendLanguage();
+            final TranslationHistory.ContentKey key = contentKey(currentRoomId(), profile, target, body);
             draft.begin(original);
             undo.setVisibility(View.GONE);
             busy = true;
             visible = true;
             refresh();
-            pending = request(profile, body, target, true,
+            TranslationDispatcher.Cancelable submitted = request(profile, key, target, true,
                     () -> visible && revision == ticket && !removed && configured(profile, target, true),
-                    (value, error) -> MAIN.post(() -> {
+                    (value, error) -> {
                         EditText current = input.get();
-                        if (removed || current == null || ticket != revision || room != epoch) return;
+                        if (removed || current == null || ticket != revision || room != epoch
+                                || history != HISTORY.generation()) return;
                         busy = false;
                         pending = null;
                         refresh();
@@ -974,15 +1057,26 @@ final class LiveTranslation {
                         String translated = prefix + value;
                         if (!draft.accept(original, current.getText().toString(), translated)) return;
                         if (original.equals(translated)) {
+                            HISTORY.acceptDraft(key, value);
                             draft.invalidate();
                             return;
                         }
-                        if (replace(current, translated, emoji)) undo.setVisibility(View.VISIBLE);
+                        boolean inserted = replace(current, translated, emoji);
+                        // Native watchers run synchronously during replacement and can leave
+                        // the room or change settings. Such a completion cannot revive history.
+                        if (removed || ticket != revision || room != epoch || history != HISTORY.generation()
+                                || !configured(profile, target, true) || !LiveTranslation.visible(current, true)) return;
+                        if (inserted) {
+                            HISTORY.acceptDraft(key, value);
+                            undo.setVisibility(View.VISIBLE);
+                        }
                         else {
                             draft.invalidate();
                             toast(current.getContext(), label(current.getContext(), "无法插入译文，原文已保留", "Could not insert the translation; your draft is unchanged"));
                         }
-                    }));
+                    }, false);
+            if (busy && revision == ticket && !removed) pending = submitted;
+            else submitted.cancel();
         }
 
         boolean replace(EditText edit, String value) {
@@ -1098,7 +1192,9 @@ final class LiveTranslation {
         }
 
         @Override public void afterTextChanged(Editable text) {
-            if (changing) return;
+            // The IME or host can publish the same characters again. Only a real text
+            // change relinquishes this draft's pending result or accepted restoration.
+            if (changing || draft.matches(text.toString())) return;
             draft.invalidate();
             undo.setVisibility(View.GONE);
             if (busy) cancel();

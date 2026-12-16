@@ -22,10 +22,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
@@ -612,7 +614,7 @@ public class AiTranslationClientTest {
         }
     }
 
-    @Test public void protectedMarkerValidationFailureNeverEntersDispatcherSuccessCache() throws Exception {
+    @Test public void protectedMarkerValidationFailureNeverEntersSuccessfulHistory() throws Exception {
         startServer();
         for (String protocol : new String[]{"openai", "openai_responses", "claude", "gemini"}) {
             AtomicInteger requests = new AtomicInteger();
@@ -624,34 +626,64 @@ public class AiTranslationClientTest {
                 sendText(exchange, "application/json", providerResponse(protocol, translated));
             });
             try (TranslationDispatcher queue = new TranslationDispatcher(1)) {
-                String key = protocol + ":fr:Hello @alice";
                 AiTranslationSettings.Profile profile = localProfileFor(protocol);
-                QueuedTranslation failed = queuedTranslation(queue, key, profile);
+                AiTranslationSettings.RequestOptions options = new AiTranslationSettings.RequestOptions(null, 5);
+                TranslationHistory.ContentKey key = new TranslationHistory.ContentKey(17,
+                        profile.fingerprint() + options.fingerprint() + ":fr", "Hello @alice");
+                TranslationHistory history = new TranslationHistory(100);
+                BlockingQueue<Runnable> ui = new LinkedBlockingQueue<>();
+                TranslationRequests coordinator = new TranslationRequests(queue, ui::add);
+                QueuedTranslation failed = historicalTranslation(coordinator, history, ui, key, profile, options);
                 assertNull(protocol, failed.value);
                 assertTrue(protocol, failed.error instanceof AiTranslationClient.TranslationException);
                 assertEquals(protocol, 1, requests.get());
+                assertEquals(protocol + ": validation failure must not become a successful record", 0, history.size());
+                assertNull(protocol, history.find(key));
 
-                QueuedTranslation successful = queuedTranslation(queue, key, profile);
+                QueuedTranslation successful = historicalTranslation(coordinator, history, ui, key, profile, options);
                 assertNull(protocol, successful.error);
                 assertEquals(protocol, "Bonjour @alice", successful.value);
                 assertEquals(protocol + ": invalid result must cause a fresh HTTP request", 2, requests.get());
+                assertEquals(protocol, 1, history.size());
+                assertEquals(protocol, "Bonjour @alice", history.find(key));
 
-                QueuedTranslation cached = queuedTranslation(queue, key, profile);
+                QueuedTranslation cached = historicalTranslation(coordinator, history, ui, key, profile, options);
                 assertNull(protocol, cached.error);
                 assertEquals(protocol, "Bonjour @alice", cached.value);
                 assertEquals(protocol + ": validated success should be reusable", 2, requests.get());
+                assertEquals(protocol + ": reuse refreshes the existing draft record", 1, history.size());
+                coordinator.clear();
             }
         }
     }
 
-    private static QueuedTranslation queuedTranslation(TranslationDispatcher queue, String key,
-                                                      AiTranslationSettings.Profile profile) throws Exception {
+    private static QueuedTranslation historicalTranslation(TranslationRequests coordinator, TranslationHistory history,
+            BlockingQueue<Runnable> ui, TranslationHistory.ContentKey key, AiTranslationSettings.Profile profile,
+            AiTranslationSettings.RequestOptions options) throws Exception {
+        String cached = history.find(key);
+        if (cached != null) {
+            history.acceptDraft(key, cached);
+            return new QueuedTranslation(cached, null);
+        }
         CompletableFuture<QueuedTranslation> completion = new CompletableFuture<>();
-        queue.submit(key, false, () -> true, 5_000,
-                (remaining, progress) -> AiTranslationClient.translate(profile, "Hello @alice", "fr",
-                        new AiTranslationSettings.RequestOptions(null, 5), remaining, progress::accept),
-                (value, error) -> completion.complete(new QueuedTranslation(value, error)));
-        return completion.get(2, TimeUnit.SECONDS);
+        Thread uiThread = Thread.currentThread();
+        coordinator.request(key, true, () -> true, options.timeoutMillis(),
+                (remaining, progress) -> AiTranslationClient.translate(profile, key.original, "fr",
+                        options, remaining, progress::accept),
+                (value, error) -> {
+                    assertSame("Success history is only committed by the UI consumer", uiThread, Thread.currentThread());
+                    if (error == null) history.acceptDraft(key, value);
+                    completion.complete(new QueuedTranslation(value, error));
+                });
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (!completion.isDone()) {
+            long remaining = deadline - System.nanoTime();
+            assertTrue("Timed out waiting for provider completion", remaining > 0);
+            Runnable posted = ui.poll(remaining, TimeUnit.NANOSECONDS);
+            assertNotNull("Expected completion on UI executor", posted);
+            posted.run();
+        }
+        return completion.get();
     }
 
     private static final class QueuedTranslation {

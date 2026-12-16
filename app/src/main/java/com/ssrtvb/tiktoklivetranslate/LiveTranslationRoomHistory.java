@@ -6,8 +6,10 @@ final class LiveTranslationRoomHistory {
     private long lastConfirmedRoomId;
 
     long roomId() { return activeRoomId; }
+    long lastRoomId() { return lastConfirmedRoomId; }
 
     void clearActiveRoom() { activeRoomId = 0; }
+    void finishRoom() { activeRoomId = lastConfirmedRoomId = 0; }
 
     /** Unknown IDs and a rebuilt View of the same room cannot count as leaving a room. */
     boolean selectRoom(long next, boolean clearOnExit) {

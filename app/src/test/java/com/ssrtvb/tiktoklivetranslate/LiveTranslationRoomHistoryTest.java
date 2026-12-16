@@ -5,11 +5,28 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class LiveTranslationRoomHistoryTest {
+    @Test public void temporaryOwnershipLossKeepsLastRoomUntilFormalFinish() {
+        LiveTranslationRoomHistory rooms = new LiveTranslationRoomHistory();
+        assertEquals(0, rooms.lastRoomId());
+        assertFalse(rooms.selectRoom(11, true));
+        rooms.clearActiveRoom();
+        assertEquals(0, rooms.roomId());
+        assertEquals(11, rooms.lastRoomId());
+        assertFalse(rooms.selectRoom(11, true));
+        assertEquals(11, rooms.lastRoomId());
+        rooms.finishRoom();
+        assertEquals(0, rooms.roomId());
+        assertEquals(0, rooms.lastRoomId());
+        assertFalse("a finished room is not an outstanding room switch", rooms.selectRoom(12, true));
+        assertEquals(12, rooms.roomId());
+        assertEquals(12, rooms.lastRoomId());
+    }
+
     @Test public void temporaryOwnershipLossAndSameRoomReconstructionKeepConsumedHistory() {
         LiveTranslationRoomHistory rooms = new LiveTranslationRoomHistory();
-        TranslationDisplayRegistry registry = new TranslationDisplayRegistry(10);
+        TranslationHistory registry = new TranslationHistory(10);
         assertFalse(rooms.selectRoom(11, true));
-        TranslationDisplayRegistry.Entry original = consume(registry, rooms.roomId());
+        TranslationHistory.Entry original = consume(registry, rooms.roomId());
 
         // A room without a confirmed ID must not inherit the previous room's binding gate.
         assertFalse(rooms.selectRoom(0, true));
@@ -17,7 +34,7 @@ public class LiveTranslationRoomHistoryTest {
         assertFalse(rooms.selectRoom(-1, true));
         assertEquals(0, rooms.roomId());
         assertFalse(rooms.selectRoom(11, true));
-        TranslationDisplayRegistry.Entry rebound = entry(registry, rooms.roomId());
+        TranslationHistory.Entry rebound = entry(registry, rooms.roomId());
         assertTrue(original.sharesWith(rebound));
         assertTrue(rebound.consumed());
         rebound.accept("translated", 2000, true, true, 1000, "");
@@ -37,9 +54,9 @@ public class LiveTranslationRoomHistoryTest {
 
     @Test public void confirmedRoomSwitchClearsOnlyInRoomExitMode() {
         LiveTranslationRoomHistory rooms = new LiveTranslationRoomHistory();
-        TranslationDisplayRegistry registry = new TranslationDisplayRegistry(10);
+        TranslationHistory registry = new TranslationHistory(10);
         rooms.selectRoom(11, true);
-        TranslationDisplayRegistry.Entry original = consume(registry, 11);
+        TranslationHistory.Entry original = consume(registry, 11);
         if (rooms.selectRoom(12, true)) registry.clear();
         assertFalse(original.valid());
         assertEquals(12, rooms.roomId());
@@ -47,7 +64,7 @@ public class LiveTranslationRoomHistoryTest {
         assertFalse(entry(registry, 11).consumed());
 
         rooms = new LiveTranslationRoomHistory();
-        registry = new TranslationDisplayRegistry(10);
+        registry = new TranslationHistory(10);
         rooms.selectRoom(11, false);
         original = consume(registry, 11);
         assertFalse(rooms.selectRoom(12, false));
@@ -75,9 +92,9 @@ public class LiveTranslationRoomHistoryTest {
         assertFalse(LiveTranslationRoomHistory.clearOnActivityDestruction(true, false, false));
     }
 
-    private static TranslationDisplayRegistry.Entry consume(TranslationDisplayRegistry registry, long room) {
+    private static TranslationHistory.Entry consume(TranslationHistory registry, long room) {
         Object owner = new Object();
-        TranslationDisplayRegistry.Entry value = entry(registry, room);
+        TranslationHistory.Entry value = entry(registry, room);
         value.attach(owner);
         value.accept("translated", 0, true, true, 1000, "");
         value.detach(owner);
@@ -85,7 +102,7 @@ public class LiveTranslationRoomHistoryTest {
         return value;
     }
 
-    private static TranslationDisplayRegistry.Entry entry(TranslationDisplayRegistry registry, long room) {
+    private static TranslationHistory.Entry entry(TranslationHistory registry, long room) {
         return registry.entry(new Message(room), room, "configuration", "original");
     }
 

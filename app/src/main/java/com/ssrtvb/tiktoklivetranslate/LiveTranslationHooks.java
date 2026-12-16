@@ -47,7 +47,6 @@ final class LiveTranslationHooks {
     private static WeakReference<Activity> active = new WeakReference<>(null);
     private static boolean installed;
     private static boolean roomResumed;
-    private static final LiveTranslationRoomHistory ROOM_HISTORY = new LiveTranslationRoomHistory();
     private static WeakReference<Object> roomFragment = new WeakReference<>(null);
 
     private LiveTranslationHooks() { }
@@ -98,10 +97,7 @@ final class LiveTranslationHooks {
             @Override public void onActivityDestroyed(Activity activity) {
                 if (active.get() == activity) {
                     releaseRoomOwner();
-                    if (LiveTranslationRoomHistory.clearOnActivityDestruction(activity.isFinishing(),
-                            activity.isChangingConfigurations(), AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit())) {
-                        LiveTranslation.clearDisplayHistory();
-                    }
+                    if (activity.isFinishing() && !activity.isChangingConfigurations()) LiveTranslation.finishRoom();
                     roomResumed = false;
                     active.clear();
                     VISIBLE.clear();
@@ -198,7 +194,7 @@ final class LiveTranslationHooks {
     }
 
     private static boolean belongsToCurrentRoom(Object message) {
-        long roomId = ROOM_HISTORY.roomId();
+        long roomId = LiveTranslation.currentRoomId();
         if (roomId <= 0) return false;
         Object common = Reflect.get(message, "baseMessage");
         Object value = Reflect.get(common, "roomId");
@@ -272,7 +268,7 @@ final class LiveTranslationHooks {
         Bound bound = new Bound(model, original, pin);
         VISIBLE.put(text, bound);
         if (inLiveRoom(text) && belongsToCurrentRoom(model)) {
-            LiveTranslation.bindIncoming(text, model, original, ROOM_HISTORY.roomId(), pin);
+            LiveTranslation.bindIncoming(text, model, original, LiveTranslation.currentRoomId(), pin);
         } else {
             LiveTranslation.unbindIncoming(text);
         }
@@ -386,7 +382,6 @@ final class LiveTranslationHooks {
 
     private static void releaseRoomOwner() {
         // Prebound rows may belong to the next room. Wait for a confirmed ID before binding.
-        ROOM_HISTORY.clearActiveRoom();
         roomFragment.clear();
         LiveTranslation.stopRuntime();
     }
@@ -396,15 +391,12 @@ final class LiveTranslationHooks {
         if (!(owner instanceof Activity) || owner != active.get() || !roomResumed) return;
         Object value = Reflect.call(fragment, "getRoomId");
         if (!(value instanceof Number) || ((Number) value).longValue() <= 0) {
-            if (ROOM_HISTORY.roomId() > 0) releaseRoomOwner();
+            if (LiveTranslation.currentRoomId() > 0) releaseRoomOwner();
             return;
         }
         long next = ((Number) value).longValue();
-        if (ROOM_HISTORY.roomId() != next) {
-            LiveTranslation.stopRuntime();
-            if (ROOM_HISTORY.selectRoom(next, AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit())) {
-                LiveTranslation.clearDisplayHistory();
-            }
+        if (LiveTranslation.currentRoomId() != next) {
+            LiveTranslation.selectRoom(next);
             pruneVisible(true);
         }
         roomFragment = new WeakReference<>(fragment);
@@ -434,7 +426,7 @@ final class LiveTranslationHooks {
             }
             if (text != null && model != null && belongsToCurrentRoom(model)
                     && text.isAttachedToWindow() && inLiveRoom(text)) {
-                LiveTranslation.bindIncoming(text, model, bound.original, ROOM_HISTORY.roomId(), bound.pin);
+                LiveTranslation.bindIncoming(text, model, bound.original, LiveTranslation.currentRoomId(), bound.pin);
             }
         }
     }

@@ -66,6 +66,7 @@ public final class ModSettingsActivity extends Activity {
     private static volatile boolean saving;
     private static final int R_ID_INSETS = 0x7f0b0001;
     private static final int R_ID_CONTENT = 0x7f0b0002;
+    private static final int R_ID_ON_CLOSE = 0x7f0b0003;
     private static final int REQUEST_EXPORT_SETTINGS = 0x4c01;
     private static final int REQUEST_IMPORT_SETTINGS = 0x4c02;
     private static final String STATE_DOCUMENT_REQUEST = EXTRA + ".DOCUMENT_REQUEST";
@@ -421,6 +422,9 @@ public final class ModSettingsActivity extends Activity {
         Runnable done = () -> {
             stack.removeView(page);
             restore(previous);
+            Object closed = page.getTag(R_ID_ON_CLOSE);
+            page.setTag(R_ID_ON_CLOSE, null);
+            if (pages.peek() == previous && closed instanceof Runnable) ((Runnable) closed).run();
         };
         if (motion()) {
             // Starts from wherever a predictive back gesture has already taken the pages.
@@ -573,8 +577,14 @@ public final class ModSettingsActivity extends Activity {
         View capped(View body) { return ModSettingsActivity.this.capped(body); }
 
         void openPage(String title, View content) {
+            openPage(title, content, null);
+        }
+
+        void openPage(String title, View content, Runnable onClose) {
+            hideKeyboard(root);
             Page page = new Page(title, false);
             page.content.addView(content);
+            page.root.setTag(R_ID_ON_CLOSE, onClose);
             push(page.root, true);
         }
 

@@ -404,7 +404,7 @@ final class LiveTranslationIncomingChecks {
         final Field active = hookField("active"), resumed = hookField("roomResumed"), installed = hookField("installed");
         final Object previousActive = active.get(null);
         final boolean previousResumed = resumed.getBoolean(null), previousInstalled = installed.getBoolean(null);
-        final LiveTranslationRoomHistory history = (LiveTranslationRoomHistory) hookField("ROOM_HISTORY").get(null);
+        final LiveTranslationRoomHistory history = roomHistory();
         final Field activeRoom = historyField("activeRoomId"), lastRoom = historyField("lastConfirmedRoomId");
         final long previousRoom = activeRoom.getLong(history), previousLastRoom = lastRoom.getLong(history);
 
@@ -460,6 +460,12 @@ final class LiveTranslationIncomingChecks {
         Field field = LiveTranslationRoomHistory.class.getDeclaredField(name);
         field.setAccessible(true);
         return field;
+    }
+
+    private static LiveTranslationRoomHistory roomHistory() throws Exception {
+        Field field = LiveTranslation.class.getDeclaredField("ROOM_HISTORY");
+        field.setAccessible(true);
+        return (LiveTranslationRoomHistory) field.get(null);
     }
 
     void incomingPinnedCommentSharesTranslationAcrossFolds() throws Exception {

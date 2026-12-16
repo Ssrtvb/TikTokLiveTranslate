@@ -8,6 +8,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -48,6 +49,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private final Toggle receive;
     private final Toggle translateOwnComments;
     private final TextView animatedTranslation;
+    private final TextView translationHistory;
     private final Toggle send;
     private final TextView receiveLanguage;
     private final TextView excludedReceiveLanguages;
@@ -82,25 +84,33 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         chinese = "zh".equals(locale.getLanguage());
         setOrientation(VERTICAL);
         setPadding(0, dp(8), 0, dp(20));
-        LinearLayout behavior = ui.card(this);
-        receive = ui.toggle(behavior, t("自动翻译收到的评论", "Translate incoming comments"),
+        ui.header(this, t("收到的评论", "Incoming comments"));
+        LinearLayout incoming = ui.card(this);
+        receive = ui.toggle(incoming, t("自动翻译收到的评论", "Translate incoming comments"),
                 t("在直播原评论下方显示译文。需要翻译的文字会发送到所选服务。", "Show translations below the original comments. Text to translate is sent to the selected service."),
                 AiTranslationSettings::receiveEnabled, value -> save(() -> AiTranslationSettings.setReceiveEnabled(value)));
-        translateOwnComments = ui.toggle(behavior, t("翻译自己发送的评论", "Translate my own comments"),
+        translateOwnComments = ui.toggle(incoming, t("翻译自己的评论", "Translate my own comments"),
                 t("仅影响直播间收到的自己评论，不影响输入框的手动翻译。", "Only affects your own comments received in the live room, not manual composer translation."),
                 AiTranslationSettings::translateOwnCommentsEnabled,
                 value -> save(() -> AiTranslationSettings.setTranslateOwnCommentsEnabled(value)));
-        animatedTranslation = navigation(behavior, t("逐段显示译文", "Reveal translations gradually"), this::editAnimationSettings);
-        receiveLanguage = navigation(behavior, t("接收目标语言", "Incoming language"), () -> chooseLanguage(false));
-        excludedReceiveLanguages = navigation(behavior, t("不翻译语言", "Languages to skip"), this::chooseExcludedLanguages);
-        send = ui.toggle(behavior, t("发送评论翻译按钮", "Translate outgoing comments"),
+        receiveLanguage = navigation(incoming, t("接收目标语言", "Incoming language"), () -> chooseLanguage(false));
+        excludedReceiveLanguages = navigation(incoming, t("不翻译语言", "Languages to skip"), this::chooseExcludedLanguages);
+        ui.header(this, t("输入框翻译", "Composer translation"));
+        LinearLayout composer = ui.card(this);
+        send = ui.toggle(composer, t("输入框翻译按钮", "Composer translation button"),
                 t("翻译后回填输入框，可编辑、恢复原文并手动发送。", "Fill the composer with the translation, then edit, restore the original or send it yourself."),
                 AiTranslationSettings::sendEnabled, value -> save(() -> AiTranslationSettings.setSendEnabled(value)));
-        sendLanguage = navigation(behavior, t("发送目标语言", "Outgoing language"), () -> chooseLanguage(true));
-        concurrency = navigation(behavior, t("翻译并发数", "Translation concurrency"), this::chooseConcurrency);
-        promptTemplate = navigation(behavior, t("翻译提示词", "Translation prompt"), this::editPrompt);
-        timeout = navigation(behavior, t("翻译超时时间", "Translation timeout"), this::chooseTimeout);
-        translationColor = navigation(behavior, t("译文颜色", "Translation color"), this::editTranslationColor);
+        sendLanguage = navigation(composer, t("发送目标语言", "Outgoing language"), () -> chooseLanguage(true));
+        ui.header(this, t("显示与记录", "Display and history"));
+        LinearLayout display = ui.card(this);
+        animatedTranslation = navigation(display, t("逐段显示译文", "Reveal translations gradually"), this::editAnimationSettings);
+        translationColor = navigation(display, t("译文颜色", "Translation color"), this::editTranslationColor);
+        translationHistory = navigation(display, t("翻译记录设置", "Translation history settings"), this::editHistorySettings);
+        ui.header(this, t("通用设置", "General settings"));
+        LinearLayout general = ui.card(this);
+        promptTemplate = navigation(general, t("翻译提示词", "Translation prompt"), this::editPrompt);
+        concurrency = navigation(general, t("翻译并发数", "Translation concurrency"), this::chooseConcurrency);
+        timeout = navigation(general, t("翻译超时", "Translation timeout"), this::chooseTimeout);
         ui.header(this, t("模型配置", "Model configurations"));
         profiles = ui.card(this);
         LinearLayout more = ui.card(this);
@@ -126,6 +136,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         translateOwnComments.setChecked(AiTranslationSettings.translateOwnCommentsEnabled(), false);
         animatedTranslation.setText(AiTranslationSettings.animatedTranslationEnabled()
                 ? revealTimingLabel() : t("已关闭", "Off"));
+        translationHistory.setText(historyLimitLabel());
         send.setChecked(AiTranslationSettings.sendEnabled(), false);
         receiveLanguage.setText(languageLabel(AiTranslationSettings.receiveLanguage()));
         excludedReceiveLanguages.setText(excludedLanguagesLabel());
@@ -156,6 +167,10 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
     private String revealDurationLabel(int millis) { return millis + t(" 毫秒", " ms"); }
 
+    private String historyLimitLabel() {
+        return String.format(Locale.ROOT, t("%d 条", "%d records"), AiTranslationSettings.displayRecordLimit());
+    }
+
     private String displayRetentionLabel() {
         return AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit()
                 ? t("退出直播间时清空", "Clear when leaving the live room")
@@ -170,8 +185,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private void editAnimationSettings() {
         LinearLayout page = column();
         page.setPadding(0, dp(8), 0, dp(20));
-        note(page, t("只影响收到评论的显示，不改变 API 的流式传输设置。非流式服务始终等完整返回；新评论可播放一次，已展示过的同一评论直接显示完整译文。",
-                "Only changes incoming comment presentation, not API streaming. Non-streaming services always wait for the complete result. New comments can animate once; previously shown comments display the full translation immediately."));
+        note(page, t("控制收到评论的译文显示效果。", "Control how incoming translations appear."));
         LinearLayout master = ui.card(page);
         LinearLayout options = column();
         ui.toggle(master, t("启用逐段显示", "Enable gradual reveal"),
@@ -186,15 +200,11 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         TextView timing = navigation(fields, t("显示时机", "When to reveal"), () -> { });
         TextView duration = navigation(fields, t("播放时长", "Playback duration"), () -> { });
         TextView style = navigation(fields, t("显示方式", "Reveal style"), () -> { });
-        TextView recordLimit = navigation(fields, t("动画展示记录数量", "Animation record limit"), () -> { });
-        TextView retention = navigation(fields, t("动画记录清理方式", "When to clear animation records"), () -> { });
         Runnable update = () -> {
             options.setVisibility(AiTranslationSettings.animatedTranslationEnabled() ? VISIBLE : GONE);
             timing.setText(revealTimingLabel());
             duration.setText(revealDurationLabel(AiTranslationSettings.revealDurationMillis()));
             style.setText(revealStyleLabel());
-            recordLimit.setText(String.format(Locale.ROOT, "%d", AiTranslationSettings.displayRecordLimit()));
-            retention.setText(displayRetentionLabel());
         };
         ((View) timing.getParent()).setOnClickListener(Safe.click("settings", view ->
                 choose(t("显示时机", "When to reveal"), new String[]{"live", "complete"},
@@ -209,26 +219,40 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                         AiTranslationSettings.revealByCharacter() ? "character" : "chunks", value -> {
                             if (save(() -> AiTranslationSettings.setRevealByCharacter("character".equals(value)))) update.run();
                         })));
-        ((View) recordLimit.getParent()).setOnClickListener(Safe.click("settings", view -> chooseDisplayRecordLimit(update)));
+        note(options, t("边接收边显示需服务支持，并在模型配置中开启流式传输。", "To display text as it arrives, enable streaming in a configuration whose service supports it."));
+        helpLink(page, t("了解显示与流式传输", "About display and streaming"), LiveTranslationHelp.Topic.DISPLAY);
+        update.run();
+        ui.openPage(t("逐段显示译文", "Reveal translations gradually"), page);
+    }
+
+    private void editHistorySettings() {
+        LinearLayout page = column();
+        page.setPadding(0, dp(8), 0, dp(20));
+        note(page, t("保留成功译文，便于滚回评论时直接显示。", "Keep successful translations to display them again when you scroll back."));
+        LinearLayout fields = ui.card(page);
+        TextView recordLimit = navigation(fields, t("保留数量", "Record limit"), () -> { });
+        TextView retention = navigation(fields, t("清理方式", "When to clear"), () -> { });
+        Runnable update = () -> {
+            recordLimit.setText(historyLimitLabel());
+            retention.setText(displayRetentionLabel());
+        };
+        ((View) recordLimit.getParent()).setOnClickListener(Safe.click("settings", view -> chooseHistoryRecordLimit(update)));
         ((View) retention.getParent()).setOnClickListener(Safe.click("settings", view ->
-                choose(t("动画记录清理方式", "When to clear animation records"),
+                choose(t("清理方式", "When to clear"),
                         new String[]{AiTranslationSettings.DISPLAY_RETENTION_CLEAR_ON_EXIT, AiTranslationSettings.DISPLAY_RETENTION_PROCESS},
                         new String[]{t("退出直播间时清空（默认）", "Clear when leaving the live room (default)"),
                                 t("保留到 TikTok 进程结束", "Keep until the TikTok process ends")},
                         AiTranslationSettings.displayRetentionMode(), value -> {
                             if (save(() -> AiTranslationSettings.setDisplayRetentionMode(value))) update.run();
                         })));
-        note(options, t("播放时长和显示方式用于完整成功后的本地动画，新动画开始时生效。实时接收阶段按服务进度更新；输入框仍在翻译完整成功后回填。",
-                "Duration and style apply when a local animation starts after a successful result. Live previews follow the service's progress. The composer still fills only after a complete successful translation."));
-        note(options, t("动画展示记录默认保留 10000 条，可设置 100–50000 条。达到容量后优先移除离屏历史；仍在显示的评论会受保护，记录可能暂时超限。被移除的评论再次出现时可能重播动画。",
-                "Keep 10000 animation records by default; choose 100–50000. At capacity, off-screen history is removed first. Visible comments stay protected, so the limit may be exceeded temporarily. Removed comments may animate again when they reappear."));
-        note(options, t("默认退出或切换直播间时清空记录；也可跨直播间保留到 TikTok 进程结束。记录仅存于内存，结束进程后始终清空。",
-                "By default, records clear when you leave or switch live rooms. You can keep them across rooms until the TikTok process ends. Records stay in memory and always clear when that process ends."));
+        note(page, t("记录仅存内存，进程结束即清空。长文本较多时可能提前清理。",
+                "Records stay in memory and clear when TikTok's process ends. Long texts may cause earlier cleanup."));
+        helpLink(page, t("了解记录保留规则", "About history retention"), LiveTranslationHelp.Topic.HISTORY);
         update.run();
-        ui.openPage(t("逐段显示译文", "Reveal translations gradually"), page);
+        ui.openPage(t("翻译记录设置", "Translation history settings"), page);
     }
 
-    private void chooseDisplayRecordLimit(Runnable update) {
+    private void chooseHistoryRecordLimit(Runnable update) {
         String[] values = {"1000", "5000", "10000", "20000", "50000", "custom"};
         String[] labels = {"1000", "5000", "10000" + t("（默认）", " (default)"), "20000", "50000", t("自定义", "Custom")};
         String current = Integer.toString(AiTranslationSettings.displayRecordLimit());
@@ -236,13 +260,13 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 AiTranslationSettings.MIN_DISPLAY_RECORD_LIMIT, AiTranslationSettings.MAX_DISPLAY_RECORD_LIMIT,
                 t("请输入 100–50000 之间的整数", "Enter a whole number from 100 to 50000"),
                 AiTranslationSettings::setDisplayRecordLimit, update);
-        choose(t("动画展示记录数量", "Animation record limit"), values, labels,
+        choose(t("保留数量", "Record limit"), values, labels,
                 index(values, current) < 0 ? "custom" : current, value -> {
                     if (!"custom".equals(value)) {
                         saveLimit.apply(value);
                         return;
                     }
-                    input(t("自定义动画展示记录数量（100–50000）", "Custom animation record limit (100–50000)"),
+                    input(t("自定义保留数量（100–50000）", "Custom record limit (100–50000)"),
                             Integer.toString(AiTranslationSettings.displayRecordLimit()), InputType.TYPE_CLASS_NUMBER, saveLimit);
                 });
     }
@@ -329,8 +353,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private void chooseExcludedLanguages() {
         LinearLayout content = column();
         heading(content, t("不翻译语言", "Languages to skip"));
-        note(content, t("仅跳过收到的评论，不影响手动翻译输入框。可多选，取消全部勾选并清空自定义代码后保存，即可允许所有语言翻译。简体和繁体独立选择；“你好”等共用字在任一中文被选中时跳过。混合语言、简繁混用或无法确定的评论仍会翻译。",
-                "Skip incoming comments only; manual composer translation stays available. Select several languages, or uncheck all, clear custom codes and save to allow every language. Simplified and Traditional Chinese are separate; shared characters such as 你好 are skipped when either is selected. Mixed languages, mixed Chinese scripts and uncertain comments are still translated."));
+        note(content, t("跳过所选语言的收到评论，保存后生效。", "Skip incoming comments in the selected languages. Save to apply."));
         Set<String> selected = new LinkedHashSet<>(AiTranslationSettings.excludedReceiveLanguages());
         LinearLayout list = column();
         List<String> presets = Arrays.asList(LANGUAGE_CODES);
@@ -343,10 +366,19 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         List<String> custom = new ArrayList<>();
         for (String code : selected) if (!presets.contains(code)) custom.add(code);
         EditText customLanguages = field(list, t("自定义语言", "Custom languages"), String.join(", ", custom), false, false);
-        customLanguages.setHint(t("语言代码，如 th, it", "Language codes, e.g. th, it"));
+        customLanguages.setHint(t("如 th, it；用逗号或空格分隔", "e.g. th, it; separate with commas or spaces"));
         customLanguages.setContentDescription(t("自定义语言，输入语言代码，用逗号或空格分隔", "Custom languages. Enter language codes separated by commas or spaces"));
         customLanguages.setFilters(new InputFilter[]{new InputFilter.LengthFilter(512)});
         content.addView(ui.capped(list));
+        note(content, t("取消全部勾选并清空自定义代码后保存，即不跳过任何语言。",
+                "Uncheck all languages, clear custom codes and save to skip none."));
+        navigation(content, t("了解语言识别", "About language detection"), () -> {
+            ui.closeSheet();
+            if (content.getParent() instanceof ViewGroup) ((ViewGroup) content.getParent()).removeView(content);
+            LiveTranslationHelp.open(activity, palette, chinese, LiveTranslationHelp.Topic.LANGUAGES, () -> {
+                if (!activity.isFinishing() && !activity.isDestroyed()) ui.openSheet(content);
+            });
+        });
         button(content, t("保存", "Save"), () -> {
             Set<String> languages = new LinkedHashSet<>();
             for (String code : presets) if (selected.contains(code)) languages.add(code);
@@ -383,7 +415,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         labels[2] += t("（默认）", " (default)");
         labels[labels.length - 1] = t("自定义", "Custom");
         String current = Integer.toString(AiTranslationSettings.timeoutSeconds());
-        choose(t("翻译超时时间", "Translation timeout"), values, labels,
+        choose(t("翻译超时", "Translation timeout"), values, labels,
                 index(values, current) < 0 ? "custom" : current, value -> {
                     if (!"custom".equals(value)) {
                         save(() -> AiTranslationSettings.setTimeoutSeconds(Integer.parseInt(value)));
@@ -406,31 +438,30 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private void editPrompt() {
         LinearLayout page = column();
         page.setPadding(0, dp(8), 0, dp(20));
-        note(page, t("接收、发送和测试翻译共用此提示词。{targetLanguage} 会替换为本次目标语言；即使省略，仍会按设置的目标语言翻译。用户名保护和仅输出译文的规则始终保留。",
-                "Incoming, outgoing and test translations share this prompt. {targetLanguage} is replaced with the target language; the selected target still applies if you omit it. Username protection and translation-only output rules always remain active."));
+        note(page, t("评论、输入框和测试翻译共用此提示词。", "Comments, composer and test translations share this prompt."));
         LinearLayout fields = ui.card(page);
         EditText prompt = field(fields, t("提示词内容", "Prompt text"), AiTranslationSettings.promptTemplate(), false, true);
         prompt.setMinLines(8);
         prompt.setMaxLines(18);
         prompt.setGravity(Gravity.TOP | Gravity.START);
         prompt.setFilters(new InputFilter[]{new InputFilter.LengthFilter(AiTranslationSettings.MAX_PROMPT_LENGTH)});
+        note(page, t("留空使用默认提示词；支持 {targetLanguage}。", "Leave blank for the default prompt. Supports {targetLanguage}."));
         navigation(fields, t("恢复默认提示词", "Restore default prompt"), () -> {
             prompt.setText(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE);
             prompt.setError(null);
         });
-        note(page, t("修改和恢复默认后，点击保存生效。留空将使用默认提示词。返回会放弃本次修改。",
-                "Save to apply edits or restore the default. A blank prompt uses the default. Going back discards unsaved edits."));
+        note(page, t("修改或恢复默认后需保存；返回放弃未保存的修改。", "Save edits or a restored default. Going back discards unsaved changes."));
         button(page, t("保存", "Save"), () -> {
             if (save(() -> AiTranslationSettings.setPromptTemplate(prompt.getText().toString()))) ui.closePage();
         });
+        helpLink(page, t("提示词用法", "Using prompts"), LiveTranslationHelp.Topic.PROMPT);
         ui.openPage(t("翻译提示词", "Translation prompt"), page);
     }
 
     private void editTranslationColor() {
         LinearLayout page = column();
         page.setPadding(0, dp(8), 0, dp(20));
-        note(page, t("仅修改收到评论下方的译文颜色，不改变昵称、原评论和输入框文字。",
-                "Change translations below incoming comments. Nicknames, original comments and composer text keep their own colors."));
+        note(page, t("仅调整评论译文颜色，保存后应用。", "Change incoming translation colors. Save to apply."));
         TextView preview = note(page, t("译文预览：欢迎来到直播间！ @viewer", "Translation preview: Welcome to the live room! @viewer"));
         preview.setTextSize(16);
         preview.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -449,8 +480,6 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         hex.setFilters(new InputFilter[]{new InputFilter.LengthFilter(32)});
         ColorPicker picker = new ColorPicker(color -> hex.setText(String.format(Locale.ROOT, "#%06X", color & 0xFFFFFF)));
         fields.addView(picker, new LayoutParams(-1, -2));
-        note(page, t("拖动颜色滑块、选择预设或输入 #RRGGBB 可即时预览。留空使用默认浅蓝色；保存后生效，返回放弃修改。",
-                "Drag the color sliders, choose a preset or enter #RRGGBB to preview. Leave blank for the default light blue. Save to apply; going back discards edits."));
         LinearLayout choices = ui.card(page);
         choices.setPadding(dp(6), dp(6), dp(6), dp(6));
         choices.setShowDividers(SHOW_DIVIDER_NONE);
@@ -495,6 +524,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         };
         hex.addTextChangedListener(watcher(refreshPreview));
         refreshPreview.run();
+        note(page, t("预览不会自动保存，返回放弃修改。", "Previewing does not save changes. Going back discards them."));
         button(page, t("保存", "Save"), () -> {
             String normalized;
             try { normalized = TranslationAppearance.normalizeColor(hex.getText().toString()); }
@@ -675,7 +705,10 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         EditText url = field(fields, t("API 地址", "API URL"), draft.url, false, false);
         url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         EditText key = field(fields, "API Key", "", true, false);
-        if (previous != null && !previous.apiKey.isEmpty()) key.setHint(t("留空保留已保存的密钥", "Leave blank to keep the saved key"));
+        if (previous != null && !previous.apiKey.isEmpty()) {
+            key.setHint(t("留空沿用已保存密钥", "Leave blank to keep the saved key"));
+            note(fields, t("修改接口协议或 API 地址时，需重新填写密钥。", "Re-enter the key after changing the protocol or API URL."));
+        }
         TextView model = navigation(fields, t("模型", "Model"), () -> { });
         model.setText(draft.model.isEmpty() ? t("选择", "Select") : draft.model);
         EditText ua = field(fields, "User-Agent", draft.ua, false, false);
@@ -768,6 +801,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             if (!isOpenAi(draft.protocol) && draft.apiKey().isEmpty()) { key.setError(t("请输入 API Key", "Enter an API key")); return; }
             if (save(() -> AiTranslationSettings.save(draft.profile()))) ui.closePage();
         });
+        helpLink(page, t("接口与模型帮助", "Services and models help"), LiveTranslationHelp.Topic.SERVICE);
         ui.openPage(previous == null ? t("添加模型配置", "Add configuration") : t("编辑模型配置", "Edit configuration"), page);
     }
 
@@ -846,6 +880,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private void test(AiTranslationSettings.Profile profile) {
         LinearLayout content = column();
         heading(content, t("测试翻译", "Test translation"));
+        note(content, t("每次实际请求所选服务，可能产生费用。", "Each test sends a request to the selected service and may incur charges."));
         TextView result = note(content, t("正在请求翻译…", "Requesting a translation…"));
         result.setTextIsSelectable(true);
         ui.openSheet(content);
@@ -864,9 +899,9 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private void editMorePage() {
         LinearLayout page = column();
         page.setPadding(0, dp(8), 0, dp(20));
-        note(page, t("版本、备份和项目链接。备份包含 API Key，请妥善保管。",
-                "Version, backups and project links. Backups contain API keys; keep them private."));
-
+        LinearLayout help = ui.card(page);
+        navigation(help, t("使用帮助", "Usage help"), () -> LiveTranslationHelp.openIndex(activity, palette, chinese));
+        ui.header(page, t("关于", "About"));
         LinearLayout about = ui.card(page);
         ui.navigation(about, t("版本", "Version"),
                 "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")", null);
@@ -886,8 +921,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private void confirmExport() {
         LinearLayout content = column();
         heading(content, t("导出设置", "Export settings"));
-        note(content, t("导出的 JSON 文件包含全部设置和明文 API Key。任何获得文件的人都可能使用你的密钥并产生费用。请妥善保管，不要分享或公开上传。确认后继续导出。",
-                "The exported JSON file contains all settings and API keys in plain text. Anyone with this file may use your keys and incur charges. Keep it private; do not share it or upload it publicly. Continue only if you want to export it."));
+        note(content, t("导出文件包含全部设置和明文 API Key。获得文件的人可使用密钥并产生费用，请勿公开或分享。",
+                "The export contains all settings and API keys in plain text. Anyone with the file can use the keys and incur charges. Do not publish or share it."));
         button(content, t("导出", "Export"), () -> {
             ui.closeSheet();
             activity.exportTranslationSettings();
@@ -899,8 +934,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private void confirmImport() {
         LinearLayout content = column();
         heading(content, t("导入设置", "Import settings"));
-        note(content, t("导入会替换全部直播翻译设置，并恢复文件中的 API Key。请只导入可信备份。",
-                "Importing replaces all LIVE translation settings and restores the API keys in the file. Only import backups you trust."));
+        note(content, t("将覆盖全部直播翻译设置，并导入文件中的 API Key。请仅选择可信备份。",
+                "This replaces all LIVE translation settings and imports the API keys in the file. Choose a trusted backup."));
         button(content, t("选择 JSON 文件", "Choose JSON file"), () -> {
             ui.closeSheet();
             activity.importTranslationSettings();
@@ -912,8 +947,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private void confirmReset() {
         LinearLayout content = column();
         heading(content, t("重置所有设置？", "Reset all settings?"));
-        note(content, t("将删除全部模型配置和 API Key，并恢复直播翻译、语言、提示词、动画与颜色等全部设置的默认值。此操作无法撤销。",
-                "This deletes every model configuration and API key and restores all defaults, including translation, languages, prompt, animation and color. This cannot be undone."));
+        note(content, t("将删除全部模型配置和 API Key，并恢复所有默认设置。此操作无法撤销。",
+                "This deletes every model configuration and API key and restores all defaults. It cannot be undone."));
         button(content, t("重置全部设置", "Reset all settings"), () -> {
             if (activity.isSettingsTransferBusy()) {
                 toast(t("正在导入或导出，请稍候", "Import or export is in progress. Please wait."));
@@ -997,6 +1032,12 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         return view;
     }
 
+    private void helpLink(LinearLayout parent, String label, LiveTranslationHelp.Topic topic) {
+        LinearLayout links = ui.card(parent);
+        ((LayoutParams) links.getLayoutParams()).topMargin = dp(12);
+        navigation(links, label, () -> LiveTranslationHelp.open(activity, palette, chinese, topic));
+    }
+
     private void button(LinearLayout parent, String text, Runnable action) {
         TextView button = new TextView(activity);
         button.setText(text);
@@ -1047,8 +1088,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             AiTranslationClient.TranslationException failure = (AiTranslationClient.TranslationException) error;
             int status = failure.status;
             if (failure.hint == AiTranslationClient.ServiceHint.USE_RESPONSES) {
-                return t("该服务已停用 Chat Completions（HTTP 400）。请编辑配置，将「接口协议」改为 OpenAI Responses，并重新填写 API Key。仅修改「思考参数格式」不会切换接口。",
-                        "This service has disabled Chat Completions (HTTP 400). Edit the configuration, set Protocol to OpenAI Responses and re-enter the API key. Changing only the thinking parameter format does not switch the endpoint.");
+                return t("服务不支持 Chat Completions（HTTP 400）。请改用 OpenAI Responses，并检查地址、重新填写 API Key。",
+                        "The service does not support Chat Completions (HTTP 400). Use OpenAI Responses, check the URL and re-enter the API key.");
             }
             if (status == 401 || status == 403) return t("鉴权失败，请检查 API Key", "Authentication failed. Check the API key");
             if (status == 429) return t("服务限流或额度不足，请稍后重试", "Rate limit or quota reached. Try again later");
@@ -1056,7 +1097,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         }
         if (error instanceof java.net.SocketTimeoutException) return models
                 ? t("请求超时，请重试", "Request timed out. Try again")
-                : t("翻译请求超时，可在设置中延长超时时间，或降低思考强度、选择更快的模型", "Translation timed out. Increase the timeout in settings, lower thinking effort or choose a faster model");
+                : t("翻译超时，可延长超时或换用更快的模型。", "Translation timed out. Increase the timeout or choose a faster model.");
         return models ? t("无法获取模型，请检查地址、密钥和网络，也可自定义模型 ID", "Could not fetch models. Check the URL, key and connection, or enter a custom ID")
                 : t("无法翻译，请检查模型配置和网络", "Could not translate. Check the configuration and connection");
     }

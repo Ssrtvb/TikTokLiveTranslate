@@ -31,7 +31,6 @@ final class TranslationDispatcher implements AutoCloseable {
     static final int INCOMING_LIMIT = 32;
     static final int OUTGOING_LIMIT = 8;
     private static final int SUBSCRIBER_LIMIT = 128;
-    private static final int CACHE_LIMIT = 512;
 
     interface Callback {
         void completed(String value, Throwable error);
@@ -56,8 +55,6 @@ final class TranslationDispatcher implements AutoCloseable {
     private final Map<String, Job> pending = new LinkedHashMap<>();
     private final ArrayDeque<Job> outgoing = new ArrayDeque<>();
     private final ArrayDeque<Job> incoming = new ArrayDeque<>();
-    // Successful translations remain until clear() or least recently used eviction.
-    private final LinkedHashMap<String, String> cache = new LinkedHashMap<>(16, .75f, true);
     private int concurrency;
     private int running;
     private long generation;
@@ -96,8 +93,8 @@ final class TranslationDispatcher implements AutoCloseable {
     }
 
     /**
-     * key includes the model configuration, target language and exact original text. Work for an
-     * existing key is shared; cancelling one subscriber does not cancel the others. A false valid
+     * key identifies one in-flight execution; successful results are owned by the caller. Work
+     * for an existing key is shared; cancelling one subscriber does not cancel the others. A false valid
      * predicate drops that subscriber silently. Predicates must be quick and safe on any thread.
      */
     Cancelable submit(String key, boolean isOutgoing, BooleanSupplier valid,
@@ -113,7 +110,7 @@ final class TranslationDispatcher implements AutoCloseable {
         return submit(key, isOutgoing, valid, timeoutMillis, (remaining, progress) -> work.call(remaining), callback);
     }
 
-    /** Progress contains the latest full snapshot, never a successful result or cache entry. */
+    /** Progress contains the latest full snapshot, never a successful result. */
     Cancelable submit(String key, boolean isOutgoing, BooleanSupplier valid, long timeoutMillis,
                       ProgressWork work, Callback callback) {
         if (timeoutMillis <= 0 || timeoutMillis > Integer.MAX_VALUE) {
@@ -128,7 +125,6 @@ final class TranslationDispatcher implements AutoCloseable {
             throw new IllegalArgumentException("Translation requires a key, validity, work and callback");
         }
         Subscription subscription;
-        String hit = null;
         Throwable rejected = null;
         Job replay = null;
         String snapshot = null;
@@ -140,11 +136,8 @@ final class TranslationDispatcher implements AutoCloseable {
             } else {
                 if (!alive(subscription)) return subscription;
                 pruneQueues();
-                String cached = cache.get(key);
                 Job existing = pending.get(key);
-                if (cached != null) {
-                    hit = cached;
-                } else if (existing != null) {
+                if (existing != null) {
                     existing.subscribers.removeIf(item -> !alive(item));
                     if (existing.subscribers.size() >= SUBSCRIBER_LIMIT) {
                         rejected = new RejectedExecutionException("Too many subscribers for this translation");
@@ -159,11 +152,7 @@ final class TranslationDispatcher implements AutoCloseable {
                             replay = existing;
                             snapshot = existing.progress;
                             sequence = existing.progressSequence;
-                            if (isOutgoing && !existing.outgoing) {
-                                if (!existing.started) incoming.remove(existing);
-                                existing.outgoing = true;
-                                if (!existing.started) outgoing.addLast(existing);
-                            }
+                            if (isOutgoing) promoteLocked(existing);
                         } catch (RejectedExecutionException failure) {
                             rejected = failure;
                         }
@@ -189,10 +178,31 @@ final class TranslationDispatcher implements AutoCloseable {
                 }
             }
         }
-        if (hit != null || rejected != null) deliver(subscription, hit, rejected);
+        if (rejected != null) deliver(subscription, null, rejected);
         else if (snapshot != null) deliverProgress(subscription, replay, snapshot, sequence);
         dispatch();
         return subscription;
+    }
+
+    /** Upgrades an existing execution without adding a second scheduler subscription. */
+    boolean promote(String key) {
+        boolean promoted;
+        synchronized (this) {
+            pruneQueues();
+            Job job = pending.get(key);
+            promoted = job == null || promoteLocked(job);
+        }
+        dispatch();
+        return promoted;
+    }
+
+    private boolean promoteLocked(Job job) {
+        if (job.outgoing) return true;
+        if (!job.started && outgoing.size() >= OUTGOING_LIMIT) return false;
+        if (!job.started) incoming.remove(job);
+        job.outgoing = true;
+        if (!job.started) outgoing.addLast(job);
+        return true;
     }
 
     /** Pauses automatic incoming requests only. Explicit outgoing translations remain available. */
@@ -207,7 +217,7 @@ final class TranslationDispatcher implements AutoCloseable {
         dispatch();
     }
 
-    /** Invalidates queued work, subscribers and cached results from the previous room/config. */
+    /** Invalidates queued work and subscribers while retaining running HTTP slots until completion. */
     synchronized void clear() {
         clearLocked();
     }
@@ -223,7 +233,6 @@ final class TranslationDispatcher implements AutoCloseable {
         pending.clear();
         outgoing.clear();
         incoming.clear();
-        cache.clear();
         incomingPausedUntil = Long.MIN_VALUE;
         cancelWake();
     }
@@ -309,10 +318,6 @@ final class TranslationDispatcher implements AutoCloseable {
             }
             subscribers = job.terminal ? new ArrayList<>() : new ArrayList<>(job.subscribers);
             job.subscribers.clear();
-            if (!closed && !job.terminal && job.generation == generation && error == null) {
-                cache.put(job.key, value);
-                while (cache.size() > CACHE_LIMIT) cache.remove(cache.keySet().iterator().next());
-            }
             job.terminal = true;
         }
         // Callers may apply a Retry-After pause here before more automatic work starts.

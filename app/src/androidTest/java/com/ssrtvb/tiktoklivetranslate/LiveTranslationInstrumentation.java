@@ -133,6 +133,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         try {
             setup();
             LiveTranslationIncomingChecks incomingChecks = new LiveTranslationIncomingChecks(this);
+            LiveTranslationHistoryChecks historyChecks = new LiveTranslationHistoryChecks(this);
+            LiveTranslationComposerChecks composerChecks = new LiveTranslationComposerChecks(this);
             scenario("incomingCustomEmojiPreservesOriginalAndTranslatedImage", this::incomingCustomEmojiPreservesOriginalAndTranslatedImage);
             scenario("composerCustomEmojiPreservesEditableAndImage", this::composerCustomEmojiPreservesEditableAndImage);
             scenario("incomingStreamCustomEmojiNeverShowsPartialCode", this::incomingStreamCustomEmojiNeverShowsPartialCode);
@@ -155,7 +157,10 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingDisplayHistorySurvivesAppearanceButNotConfiguration", this::incomingDisplayConfiguration);
                 scenario("incomingDisplayHistorySurvivesPauseAndClearsOnExit", () -> incomingDisplayHistoryLifecycle(true));
                 scenario("incomingDisplayHistorySurvivesExitInProcessMode", () -> incomingDisplayHistoryLifecycle(false));
-                scenario("incomingDisplayHistoryLimitEvictsWithoutClearingSuccessCache", this::incomingDisplayHistoryLimit);
+                scenario("incomingHistoryLimitEvictsRecordsWithSharedResults", this::incomingDisplayHistoryLimit);
+                scenario("incomingProcessHistoryKeepsEachRoomTranslation", historyChecks::incomingProcessHistoryKeepsEachRoomTranslation);
+                scenario("incomingHistoryModeChangeWhilePausedKeepsCurrentRoom", historyChecks::incomingHistoryModeChangeWhilePausedKeepsCurrentRoom);
+                scenario("incomingUnknownRoomDoesNotRetainDetachedSuccess", historyChecks::incomingUnknownRoomDoesNotRetainDetachedSuccess);
                 scenario("incomingSharedMessageRetryUpdatesEveryView", () -> incomingSharedMessageRetry(false));
                 scenario("incomingSharedMessageRetryIdenticalResultClearsEveryFailure", () -> incomingSharedMessageRetry(true));
                 scenario("incomingStreamShowsCoalescedPreviewBeforeCompletion", this::incomingStreamPreview);
@@ -197,6 +202,12 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingRecycledTextRejectsPendingResult", this::incomingRecycledTextRejectsPendingResult);
                 scenario("incomingCleanupPreservesNativeMaxLinesChange", this::incomingPreservesNativeMaxLinesChange);
                 scenario("composerTranslationAndUndo", this::composerTranslationAndUndo);
+                scenario("composerUndoSurvivesIdenticalEditableRefresh", composerChecks::composerUndoSurvivesIdenticalEditableRefresh);
+                scenario("composerUndoSurvivesIdenticalTextRebind", composerChecks::composerUndoSurvivesIdenticalTextRebind);
+                scenario("composerPendingSurvivesIdenticalImeCommit", composerChecks::composerPendingSurvivesIdenticalImeCommit);
+                scenario("composerHistoryReusesBodyWithCurrentReplyPrefix", historyChecks::composerHistoryReusesBodyWithCurrentReplyPrefix);
+                scenario("composerNativeWatcherCancelsHistoryCommit", historyChecks::composerNativeWatcherCancelsHistoryCommit);
+                scenario("settingsTestTranslationBypassesBusinessHistory", () -> historyChecks.settingsTestTranslationBypassesBusinessHistory(profile));
                 scenario("replyQuoteSurvivesUnchangedTranslation", this::replyQuoteSurvivesUnchangedTranslation);
                 scenario("changedReplyTranslationAndUndoPreserveNativeState", this::changedReplyTranslationAndUndoPreserveNativeState);
                 scenario("translatedDraftHiddenSuffixIsImmediatelyDeletable", this::translatedDraftHiddenSuffixIsImmediatelyDeletable);
@@ -225,6 +236,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                                 .put("message", LiveTranslationSettingsChecks.PROVIDER_ERROR_MESSAGE)).toString());
                 scenario("settingsLightNavigationConfigurationAndKeyboard", () -> LiveTranslationSettingsChecks.run(this, false, profile));
                 scenario("settingsDarkNavigationConfigurationAndKeyboard", () -> LiveTranslationSettingsChecks.run(this, true, profile));
+                scenario("settingsEnglishHelpWithLargeTextPreservesDrafts", () -> LiveTranslationHelpChecks.run(this));
                 scenario("settingsMoreLightBackupImportAndReset", () -> LiveTranslationMoreChecks.run(this, false));
                 scenario("settingsMoreDarkBackupImportAndReset", () -> LiveTranslationMoreChecks.run(this, true));
             }
@@ -323,6 +335,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             AiTranslationSettings.setRevealAfterComplete(false);
             AiTranslationSettings.setRevealDurationMillis(600);
             AiTranslationSettings.setDisplayRecordLimit(10_000);
+            AiTranslationSettings.setDisplayRetentionMode(AiTranslationSettings.DISPLAY_RETENTION_CLEAR_ON_EXIT);
+            LiveTranslation.selectRoom(1L);
             AiTranslationSettings.setRevealByCharacter(false);
             AiTranslationSettings.setTranslateOwnCommentsEnabled(false);
             selectStreamingTransport(false);
@@ -659,7 +673,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         });
         await("same numeric message ID in another room has independent animation history", () -> incomingPartial(original, translated));
         await("the other room message completes", () -> incomingBody(original).equals(translated));
-        equal(1, response.requests.get(), "different messages and room identities share successful text without sharing consumption");
+        equal(2, response.requests.get(), "same-room messages share text, while another room uses an isolated successful result");
     }
 
     private TextView addIncomingView(Message model) {
@@ -899,16 +913,21 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 ui(() -> {
                     LiveTranslation.stopRuntime();
                     if (clearHistory) LiveTranslation.clearDisplayHistory();
+                    LiveTranslation.selectRoom(first.baseMessage.roomId);
                 });
                 frames.set(0);
                 Message rebound = first.reconstructed();
-                bindPendingIncoming(rebound);
+                ui(() -> {
+                    setIncomingText(rebound);
+                    LiveTranslation.bindIncoming(activity.comment, rebound, original);
+                });
                 await("rebound row receives its new response", () -> incomingBody(original).equals(translated));
                 if (finishing && clearOnExit) check(frames.get() > 1, "confirmed exit allows animation to replay");
                 else equal(1, frames.get(), "retained history displays only the full translation");
                 equal(first.content, rebound.content, "native model survives rebinding");
             }
-            equal(3, response.requests.get(), "runtime teardown releases text independently of animation history");
+            equal(clearOnExit ? 2 : 1, response.requests.get(),
+                    "pause keeps successful text and only confirmed exit in room mode requests again");
         } finally {
             ui(() -> {
                 activity.comment.removeTextChangedListener(watcher);
@@ -918,8 +937,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     }
 
     private void incomingDisplayHistoryLimit() throws Exception {
-        String original = "Bounded message display history is separate from successful translation caching.";
-        String translated = "动画展示记录容量与成功译文缓存独立，降低记录数量仅允许被淘汰的旧消息重新播放，不重复请求服务。";
+        String original = "Bounded history owns the accepted text and each message animation state.";
+        String translated = "历史记录统一保留完整译文和动画状态，同文仍被其他记录保留时，被淘汰的消息可以共享译文重新播放。";
         Message first = new Message(original);
         Response response = server.expect(original, translated, false);
         List<Message> retained = new ArrayList<>();
@@ -947,7 +966,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         });
         await("oldest evicted message can animate cached text again", () -> incomingPartial(original, translated));
         await("evicted message finishes its renewed local animation", () -> incomingBody(original).equals(translated));
-        equal(1, response.requests.get(), "history eviction never clears the successful HTTP cache");
+        equal(1, response.requests.get(), "other retained messages still own this shared successful result");
         incomingEvictedHiddenViewRejoinsSharedAnimation();
     }
 
@@ -1510,8 +1529,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         ui(() -> {
             AiTranslationSettings.setRevealDurationMillis(1200);
             AiTranslationSettings.setRevealByCharacter(true);
-            // The HTTP operation completed successfully while the row was hidden. Its complete
-            // text can be cached, but no View accepted it and the message is still unconsumed.
+            // Hiding cancelled the last subscriber, so even a successful late HTTP completion
+            // cannot enter history. Returning must request again and can still animate success.
             // Rebind atomically with visibility so an old row cannot resume between UI turns.
             activity.comment.setVisibility(View.VISIBLE);
             setIncomingText(rebound);
@@ -1519,7 +1538,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         });
         await("the previously hidden unfinished message still gets its first accepted animation", () -> incomingPartial(original, accepted));
         await("returned unfinished message completes normally", () -> incomingBody(original).equals(accepted));
-        equal(1, stream.requests.get(), "complete successful HTTP text is reused without consuming hidden animation history");
+        equal(2, stream.requests.get(), "returning requests again because the cancelled hidden completion was not retained");
     }
 
     private void incomingRecycledReveal() throws Exception {

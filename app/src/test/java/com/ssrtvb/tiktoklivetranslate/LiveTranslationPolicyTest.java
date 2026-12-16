@@ -34,8 +34,22 @@ public class LiveTranslationPolicyTest {
         draft.begin("原文");
         draft.invalidate(); // The user edits the draft.
         draft.invalidate(); // Returning to the original text must not revive the pending result.
+        assertFalse(draft.matches("原文"));
         assertFalse(draft.accept("原文", "原文", "Original"));
         assertNull(draft.undo("原文"));
+    }
+
+    @Test public void identicalNativeRefreshMatchesPendingAndAcceptedDraft() {
+        LiveTranslationPolicy.Draft draft = new LiveTranslationPolicy.Draft();
+        assertFalse(draft.matches("原文"));
+        draft.begin("原文");
+        assertTrue(draft.matches(new String("原文")));
+        assertFalse(draft.matches("新输入"));
+        assertTrue(draft.accept("原文", "原文", "Translation"));
+        assertTrue(draft.matches(new String("Translation")));
+        assertFalse(draft.matches("Translation edited"));
+        assertEquals("原文", draft.undo("Translation"));
+        assertFalse(draft.matches("Translation"));
     }
 
     @Test public void changedDraftAndFailedTranslationNeverOverwriteOrOfferUndo() {

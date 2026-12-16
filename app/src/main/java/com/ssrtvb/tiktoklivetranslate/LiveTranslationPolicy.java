@@ -24,6 +24,9 @@ final class LiveTranslationPolicy {
             translated = result;
             return true;
         }
+        boolean matches(String current) {
+            return original != null && (translated == null ? original : translated).equals(current);
+        }
         void invalidate() { original = null; translated = null; }
         void cancelPending() { if (translated == null) original = null; }
         String undo(String current) {

@@ -344,6 +344,7 @@ final class LiveTranslationSettingsChecks {
             directSettingsRoot();
             revealTogglePersistence();
             animationControls();
+            historyControls();
             screenshot("page");
             excludedLanguageSelection();
             promptTimeoutAndColorSettings();
@@ -368,12 +369,26 @@ final class LiveTranslationSettingsChecks {
                     "translation settings are the root page");
             onlyText(page(), TITLE);
             onlyText(page(), "自动翻译收到的评论");
-            onlyText(page(), "翻译自己发送的评论");
+            onlyText(page(), "翻译自己的评论");
             onlyText(page(), "逐段显示译文");
             check(first(clickable(onlyText(page(), "逐段显示译文")), Toggle.class) == null,
                     "gradual reveal is a navigation entry on the root page");
             equal(0, textViews(page(), "动画设置", false).size(), "root has no separate animation-settings entry");
-            onlyText(page(), "发送评论翻译按钮");
+            onlyText(page(), "翻译记录设置");
+            check(first(clickable(onlyText(page(), "翻译记录设置")), Toggle.class) == null,
+                    "translation history is independent of the animation switch");
+            onlyText(page(), "输入框翻译按钮");
+            View previousCard = null;
+            for (String[] group : new String[][]{
+                    {"收到的评论", "自动翻译收到的评论"},
+                    {"输入框翻译", "输入框翻译按钮"},
+                    {"显示与记录", "逐段显示译文"},
+                    {"通用设置", "翻译提示词"}}) {
+                onlyText(page(), group[0]);
+                View card = (View) clickable(onlyText(page(), group[1])).getParent();
+                check(card != previousCard, "each settings purpose has its own card: " + group[0]);
+                previousCard = card;
+            }
             equal(0, textViews(page(), "复制评论", false).size(), "root has no unrelated comment settings");
             check(first(page(), Spinner.class) == null, "translation settings contain no framework spinners");
             click(page(), "翻译并发数");
@@ -390,9 +405,9 @@ final class LiveTranslationSettingsChecks {
         boolean originalOwn = uiValue(AiTranslationSettings::translateOwnCommentsEnabled);
         try {
             ui(() -> {
-                Toggle own = first(clickable(onlyText(page(), "翻译自己发送的评论")), Toggle.class);
+                Toggle own = first(clickable(onlyText(page(), "翻译自己的评论")), Toggle.class);
                 check(own != null && own.checked() == originalOwn, "own-comment switch reflects its stored value");
-                click(page(), "翻译自己发送的评论");
+                click(page(), "翻译自己的评论");
                 equal(!originalOwn, AiTranslationSettings.translateOwnCommentsEnabled(), "own-comment switch persists immediately");
                 click(page(), "逐段显示译文");
             });
@@ -405,7 +420,18 @@ final class LiveTranslationSettingsChecks {
             ui(() -> {
                 onlyText(page(), "播放时长");
                 onlyText(page(), "显示方式");
-                check(visibleText(page()).contains("新评论可播放一次，已展示过的同一评论直接显示完整译文"), "animation page distinguishes new comments from previously shown messages");
+                equal(0, textViews(page(), "保留数量", false).size(), "animation page keeps history controls separate");
+                equal(0, textViews(page(), "清理方式", false).size(), "animation page keeps retention controls separate");
+                check(!visibleText(page()).contains("新评论可播放一次，已展示过的同一评论直接显示完整译文"),
+                        "animation settings keep detailed playback rules in help");
+                View animationPage = page();
+                String preferences = AiTranslationSettings.exportPublic();
+                click(page(), "了解显示与流式传输");
+                onlyText(page(), "显示与流式传输");
+                equal(3, ((ArrayDeque<?>) field("pages").get(activity)).size(), "display help opens above its existing settings page");
+                activity.onBackPressed();
+                check(page() == animationPage, "display help returns to the same animation settings page");
+                equal(preferences, AiTranslationSettings.exportPublic(), "opening display help never changes preferences");
                 click(page(), "显示时机");
                 onlyText(nativeSheet(), "边接收边显示");
                 click(nativeSheet(), "完整返回后播放");
@@ -441,45 +467,6 @@ final class LiveTranslationSettingsChecks {
                 click(nativeSheet(), "保存");
                 equal(100, AiTranslationSettings.revealDurationMillis(), "minimum duration is accepted");
                 onlyText(clickable(onlyText(page(), "播放时长")), "100 毫秒");
-                click(page(), "动画展示记录数量");
-                for (String label : new String[]{"1000", "5000", "10000（默认）", "20000", "50000", "自定义"}) {
-                    onlyText(nativeSheet(), label);
-                }
-                click(nativeSheet(), "20000");
-                equal(20000, AiTranslationSettings.displayRecordLimit(), "animation record preset saves");
-                onlyText(clickable(onlyText(page(), "动画展示记录数量")), "20000");
-                click(page(), "动画展示记录数量");
-                check(clickable(onlyText(nativeSheet(), "20000")).isSelected(), "animation record preset reopens selected");
-                click(nativeSheet(), "自定义");
-                EditText limit = first(nativeSheet(), EditText.class);
-                check(limit != null, "custom animation record limit has a number field");
-                equal("20000", limit.getText().toString(), "custom record limit starts with the current value");
-                for (String invalid : new String[]{"99", "50001", "999999999999999999"}) {
-                    limit.setText(invalid);
-                    click(nativeSheet(), "保存");
-                    check(limit.getError() != null, "invalid record limit stays in its editor: " + invalid);
-                    equal(20000, AiTranslationSettings.displayRecordLimit(), "invalid record limit cannot overwrite its saved value");
-                }
-                limit.setText("12345");
-                click(nativeSheet(), "保存");
-                equal(12345, AiTranslationSettings.displayRecordLimit(), "custom record limit saves");
-                click(page(), "动画展示记录数量");
-                check(clickable(onlyText(nativeSheet(), "自定义")).isSelected(), "custom animation record limit reopens selected");
-                activity.translationUi().closeSheet();
-                click(page(), "动画记录清理方式");
-                onlyText(nativeSheet(), "退出直播间时清空（默认）");
-                click(nativeSheet(), "保留到 TikTok 进程结束");
-                equal(AiTranslationSettings.DISPLAY_RETENTION_PROCESS, AiTranslationSettings.displayRetentionMode(),
-                        "process lifetime retention saves");
-                check(!AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit(), "process retention keeps records across live rooms");
-                onlyText(clickable(onlyText(page(), "动画记录清理方式")), "保留到 TikTok 进程结束");
-                click(page(), "动画记录清理方式");
-                check(clickable(onlyText(nativeSheet(), "保留到 TikTok 进程结束")).isSelected(),
-                        "process retention reopens selected");
-                click(nativeSheet(), "退出直播间时清空（默认）");
-                check(AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit(), "default room exit clearing can be restored");
-                click(page(), "动画记录清理方式");
-                click(nativeSheet(), "保留到 TikTok 进程结束");
             });
             screenshot("animation-settings");
             ui(() -> {
@@ -492,15 +479,11 @@ final class LiveTranslationSettingsChecks {
                 onlyText(clickable(onlyText(page(), "显示时机")), "完整返回后播放");
                 onlyText(clickable(onlyText(page(), "播放时长")), "100 毫秒");
                 onlyText(clickable(onlyText(page(), "显示方式")), "逐字");
-                onlyText(clickable(onlyText(page(), "动画展示记录数量")), "12345");
-                onlyText(clickable(onlyText(page(), "动画记录清理方式")), "保留到 TikTok 进程结束");
                 click(page(), "启用逐段显示");
                 check(!AiTranslationSettings.animatedTranslationEnabled(), "child-page master switch disables reveal");
                 equal(0, textViews(page(), "显示时机", true).size(), "disabled reveal hides timing controls");
                 equal(0, textViews(page(), "播放时长", true).size(), "disabled reveal hides duration controls");
                 equal(0, textViews(page(), "显示方式", true).size(), "disabled reveal hides style controls");
-                equal(0, textViews(page(), "动画展示记录数量", true).size(), "disabled reveal hides record limit controls");
-                equal(0, textViews(page(), "动画记录清理方式", true).size(), "disabled reveal hides retention controls");
                 check(!visibleText(page()).contains("播放时长和显示方式用于"), "disabled reveal hides animation details");
                 activity.onBackPressed();
                 onlyText(clickable(onlyText(page(), "逐段显示译文")), "已关闭");
@@ -510,7 +493,7 @@ final class LiveTranslationSettingsChecks {
                 onlyText(clickable(onlyText(page(), "播放时长")), "100 毫秒");
                 onlyText(clickable(onlyText(page(), "显示方式")), "逐字");
                 activity.onBackPressed();
-                check(first(clickable(onlyText(page(), "翻译自己发送的评论")), Toggle.class).checked() != originalOwn,
+                check(first(clickable(onlyText(page(), "翻译自己的评论")), Toggle.class).checked() != originalOwn,
                         "own-comment preference survives child-page navigation");
             });
         } finally {
@@ -518,6 +501,94 @@ final class LiveTranslationSettingsChecks {
                 if (field("sheet").get(activity) != null) activity.translationUi().closeSheet();
                 while (((ArrayDeque<?>) field("pages").get(activity)).size() > 1) activity.translationUi().closePage();
                 check(AiTranslationSettings.importPublic(before), "animation UI checks restore the fixture's previous preferences");
+            });
+        }
+    }
+
+    private void historyControls() throws Exception {
+        String before = uiValue(AiTranslationSettings::exportPublic);
+        try {
+            ui(() -> {
+                click(page(), "逐段显示译文");
+                if (AiTranslationSettings.animatedTranslationEnabled()) click(page(), "启用逐段显示");
+                activity.onBackPressed();
+                onlyText(clickable(onlyText(page(), "逐段显示译文")), "已关闭");
+                click(page(), "翻译记录设置");
+            });
+            await("history opens with animation disabled", () -> !textViews(page(), "保留数量", true).isEmpty());
+            ui(() -> {
+                onlyText(page(), "翻译记录设置");
+                onlyText(page(), "清理方式");
+                check(!AiTranslationSettings.animatedTranslationEnabled(), "history controls do not enable animation");
+                String help = visibleText(page());
+                check(help.contains("内存") && help.contains("提前清理"), "history keeps storage scope and capacity effects next to the controls");
+                check(!help.contains("32 MiB") && !help.contains("每条成功的接收消息计一条"),
+                        "history settings omit implementation and detailed counting explanations");
+                View historyPage = page();
+                String preferences = AiTranslationSettings.exportPublic();
+                click(page(), "了解记录保留规则");
+                onlyText(page(), "记录保留规则");
+                activity.onBackPressed();
+                check(page() == historyPage, "history help returns to its original controls");
+                equal(preferences, AiTranslationSettings.exportPublic(), "history help does not save or change preferences");
+                click(page(), "保留数量");
+                for (String label : new String[]{"1000", "5000", "10000（默认）", "20000", "50000", "自定义"}) {
+                    onlyText(nativeSheet(), label);
+                }
+                click(nativeSheet(), "20000");
+                equal(20000, AiTranslationSettings.displayRecordLimit(), "history record preset saves");
+                onlyText(clickable(onlyText(page(), "保留数量")), "20000 条");
+                click(page(), "保留数量");
+                check(clickable(onlyText(nativeSheet(), "20000")).isSelected(), "history record preset reopens selected");
+                click(nativeSheet(), "自定义");
+                EditText limit = first(nativeSheet(), EditText.class);
+                check(limit != null, "custom history record limit has a number field");
+                equal("20000", limit.getText().toString(), "custom record limit starts with the current value");
+                for (String invalid : new String[]{"99", "50001", "999999999999999999"}) {
+                    limit.setText(invalid);
+                    click(nativeSheet(), "保存");
+                    check(limit.getError() != null, "invalid record limit stays in its editor: " + invalid);
+                    equal(20000, AiTranslationSettings.displayRecordLimit(), "invalid record limit cannot overwrite its saved value");
+                }
+                limit.setText("12345");
+                click(nativeSheet(), "保存");
+                equal(12345, AiTranslationSettings.displayRecordLimit(), "custom record limit saves");
+                click(page(), "保留数量");
+                check(clickable(onlyText(nativeSheet(), "自定义")).isSelected(), "custom history record limit reopens selected");
+                activity.translationUi().closeSheet();
+                click(page(), "清理方式");
+                onlyText(nativeSheet(), "退出直播间时清空（默认）");
+                click(nativeSheet(), "保留到 TikTok 进程结束");
+                equal(AiTranslationSettings.DISPLAY_RETENTION_PROCESS, AiTranslationSettings.displayRetentionMode(),
+                        "process lifetime retention saves");
+                check(!AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit(), "process retention keeps records across live rooms");
+                onlyText(clickable(onlyText(page(), "清理方式")), "保留到 TikTok 进程结束");
+                click(page(), "清理方式");
+                check(clickable(onlyText(nativeSheet(), "保留到 TikTok 进程结束")).isSelected(),
+                        "process retention reopens selected");
+                click(nativeSheet(), "退出直播间时清空（默认）");
+                check(AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit(), "default room exit clearing can be restored");
+                click(page(), "清理方式");
+                click(nativeSheet(), "保留到 TikTok 进程结束");
+            });
+            screenshot("translation-history");
+            ui(() -> {
+                activity.onBackPressed();
+                onlyText(clickable(onlyText(page(), "翻译记录设置")), "12345 条");
+                click(page(), "翻译记录设置");
+            });
+            await("history reopens with saved values", () -> !textViews(page(), "保留数量", true).isEmpty());
+            ui(() -> {
+                onlyText(clickable(onlyText(page(), "保留数量")), "12345 条");
+                onlyText(clickable(onlyText(page(), "清理方式")), "保留到 TikTok 进程结束");
+                check(!AiTranslationSettings.animatedTranslationEnabled(), "history navigation keeps animation disabled");
+                activity.onBackPressed();
+            });
+        } finally {
+            ui(() -> {
+                if (field("sheet").get(activity) != null) activity.translationUi().closeSheet();
+                while (((ArrayDeque<?>) field("pages").get(activity)).size() > 1) activity.translationUi().closePage();
+                check(AiTranslationSettings.importPublic(before), "history UI restores its previous preferences");
             });
         }
     }
@@ -559,7 +630,7 @@ final class LiveTranslationSettingsChecks {
         });
         await("test translation shows protocol migration guidance", () -> {
             String text = visibleText(nativeSheet());
-            return text.contains("HTTP 400") && text.contains("OpenAI Responses") && text.contains("接口协议");
+            return text.contains("HTTP 400") && text.contains("OpenAI Responses");
         });
         ui(() -> {
             String text = visibleText(nativeSheet());
@@ -582,10 +653,8 @@ final class LiveTranslationSettingsChecks {
                     && ((View) field("sheet").get(activity)).getHeight() > 0);
             ui(() -> {
                 View sheet = nativeSheet();
-                check(visibleText(sheet).contains("混合语言、简繁混用或无法确定的评论仍会翻译"),
-                        "skip-language sheet explains conservative local detection");
-                check(visibleText(sheet).contains("简体和繁体独立选择"),
-                        "skip-language sheet explains the separate Chinese choices");
+                check(!visibleText(sheet).contains("混合语言、简繁混用或无法确定的评论仍会翻译"),
+                        "detection edge cases are available through help instead of crowding choices");
                 equal(0, textViews(sheet, "恢复默认（跟随接收目标语言）", false).size(),
                         "skip-language sheet has no restore-default shortcut");
                 equal(0, textViews(sheet, "清空（所有语言均可翻译）", false).size(),
@@ -594,8 +663,9 @@ final class LiveTranslationSettingsChecks {
                 onlyText(sheet, "繁体中文");
                 equal(11, countLanguageToggles(sheet), "skip-language list keeps the eleven target-language choices");
                 onlyText(sheet, "自定义语言");
-                equal("语言代码，如 th, it", input(sheet, "自定义语言").getHint().toString(),
-                        "custom skip languages use a compact language-code hint");
+                String codeHint = input(sheet, "自定义语言").getHint().toString();
+                check(codeHint.contains("th, it") && codeHint.contains("逗号或空格"),
+                        "custom skip languages explain the code and separator format nearby");
                 equal(0, textViews(sheet, "语言代码", false).size(),
                         "custom skip languages do not repeat a second field label");
                 check(!visibleText(sheet).contains("th、el、he、it、vi、tr、id、ms、tl、hi、uk、fa、bn"),
@@ -606,6 +676,32 @@ final class LiveTranslationSettingsChecks {
                 equal(save.getHeight(), saveBounds.height(), "skip-language Save is not clipped by the language list");
             });
             screenshot("skip-languages-sheet");
+            ui(() -> {
+                String preferences = AiTranslationSettings.exportPublic();
+                View sheet = nativeSheet();
+                Toggle selected = first(clickable(onlyText(sheet, "日本語")), Toggle.class);
+                boolean previous = selected.checked();
+                click(sheet, "日本語");
+                EditText custom = input(sheet, "自定义语言");
+                String oldCustom = custom.getText().toString();
+                custom.setText("th, it");
+                custom.setSelection(1, 4);
+                click(sheet, "了解语言识别");
+                onlyText(page(), "语言识别与跳过");
+                check(field("sheet").get(activity) == null, "language help replaces the overlay with a normal page");
+                equal(preferences, AiTranslationSettings.exportPublic(), "opening language help never saves choices");
+                activity.onBackPressed();
+                View restored = nativeSheet();
+                check(input(restored, "自定义语言") == custom, "returning from help retains the unsaved language editor");
+                equal("th, it", custom.getText().toString(), "language help preserves custom codes");
+                equal(1, custom.getSelectionStart(), "language help preserves code selection start");
+                equal(4, custom.getSelectionEnd(), "language help preserves code selection end");
+                equal(!previous, first(clickable(onlyText(restored, "日本語")), Toggle.class).checked(),
+                        "language help preserves unsaved selections");
+                equal(preferences, AiTranslationSettings.exportPublic(), "returning from language help has no save side effect");
+                click(restored, "日本語");
+                custom.setText(oldCustom);
+            });
             ui(() -> {
                 List<String> saved = AiTranslationSettings.excludedReceiveLanguages();
                 clearLanguageSelections(nativeSheet());
@@ -937,6 +1033,18 @@ final class LiveTranslationSettingsChecks {
                 equal(originalPrompt, input(page(), "提示词内容").getText().toString(), "prompt editor loads the saved prompt");
                 input(page(), "提示词内容").setText(customPrompt);
                 equal(originalPrompt, AiTranslationSettings.promptTemplate(), "editing a prompt does not save before confirmation");
+                EditText editor = input(page(), "提示词内容");
+                editor.setSelection(3, 15);
+                View promptPage = page();
+                click(page(), "提示词用法");
+                onlyText(page(), "提示词用法");
+                equal(originalPrompt, AiTranslationSettings.promptTemplate(), "prompt help does not save pending edits");
+                activity.onBackPressed();
+                check(page() == promptPage, "help returns to the same prompt editor page");
+                check(input(page(), "提示词内容") == editor, "help retains the native editor instance");
+                equal(customPrompt, editor.getText().toString(), "help preserves unsaved prompt text");
+                equal(3, editor.getSelectionStart(), "help preserves prompt selection start");
+                equal(15, editor.getSelectionEnd(), "help preserves prompt selection end");
                 activity.onBackPressed();
                 equal(originalPrompt, AiTranslationSettings.promptTemplate(), "Back discards prompt edits");
                 click(page(), "翻译提示词");
@@ -960,7 +1068,7 @@ final class LiveTranslationSettingsChecks {
                 input(page(), "提示词内容").setText("   \n");
                 click(page(), "保存");
                 equal(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, AiTranslationSettings.promptTemplate(), "blank prompt restores the default");
-                click(page(), "翻译超时时间");
+                click(page(), "翻译超时");
                 View sheet = nativeSheet();
                 onlyText(sheet, "15 秒（默认）");
                 onlyText(sheet, "5 秒");
@@ -970,8 +1078,8 @@ final class LiveTranslationSettingsChecks {
             ui(() -> {
                 click(nativeSheet(), "30 秒");
                 equal(30, AiTranslationSettings.timeoutSeconds(), "timeout preset saves");
-                onlyText(clickable(onlyText(page(), "翻译超时时间")), "30 秒");
-                click(page(), "翻译超时时间");
+                onlyText(clickable(onlyText(page(), "翻译超时")), "30 秒");
+                click(page(), "翻译超时");
                 click(nativeSheet(), "自定义");
                 EditText input = first(nativeSheet(), EditText.class);
                 equal("30", input.getText().toString(), "custom timeout opens the current value");
@@ -986,15 +1094,15 @@ final class LiveTranslationSettingsChecks {
                 input.setText("23");
                 click(nativeSheet(), "保存");
                 equal(23, AiTranslationSettings.timeoutSeconds(), "valid custom timeout saves");
-                onlyText(clickable(onlyText(page(), "翻译超时时间")), "23 秒");
-                click(page(), "翻译超时时间");
+                onlyText(clickable(onlyText(page(), "翻译超时")), "23 秒");
+                click(page(), "翻译超时");
                 check(clickable(onlyText(nativeSheet(), "自定义")).isSelected(), "custom timeout reopens with its radio selected");
                 activity.translationUi().closeSheet();
                 click(page(), "译文颜色");
             });
             await("translation color editor opens", () -> !textViews(page(), "自定义 HEX 颜色", true).isEmpty());
             ui(() -> {
-                check(visibleText(page()).contains("不改变昵称、原评论和输入框文字"), "color editor states which text it changes");
+                check(visibleText(page()).contains("评论译文颜色"), "color editor states which text it changes");
                 for (String preset : new String[]{"默认（浅蓝）", "薄荷绿", "暖黄", "粉色", "白色", "淡紫"}) {
                     check(onlyText(page(), preset).isClickable(), "all six color presets are selectable: " + preset);
                 }
@@ -1137,6 +1245,19 @@ final class LiveTranslationSettingsChecks {
         screenshot("streaming-off");
         ui(() -> {
             input(page(), "API 地址").setText("http://127.0.0.1:1/v1");
+            View editorPage = page();
+            EditText address = input(page(), "API 地址");
+            address.setSelection(7, 16);
+            String preferences = AiTranslationSettings.exportPublic();
+            click(page(), "接口与模型帮助");
+            onlyText(page(), "接口与模型");
+            activity.onBackPressed();
+            check(page() == editorPage, "service help returns to the same configuration editor");
+            check(input(page(), "API 地址") == address, "service help retains the native API address field");
+            equal("http://127.0.0.1:1/v1", address.getText().toString(), "service help preserves the unsaved endpoint");
+            equal(7, address.getSelectionStart(), "service help preserves address selection start");
+            equal(16, address.getSelectionEnd(), "service help preserves address selection end");
+            equal(preferences, AiTranslationSettings.exportPublic(), "service help does not save a configuration draft");
             click(page(), "模型");
         });
         String failure = "无法获取模型，请检查地址、密钥和网络，也可自定义模型 ID";

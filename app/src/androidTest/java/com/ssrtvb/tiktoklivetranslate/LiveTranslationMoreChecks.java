@@ -99,6 +99,7 @@ final class LiveTranslationMoreChecks {
                 text(page(), "重置所有设置");
             });
             screenshot();
+            helpNavigation();
             projectLink();
             confirmationCancellation();
             File backup = exportSettings();
@@ -138,6 +139,28 @@ final class LiveTranslationMoreChecks {
         }
     }
 
+    private void helpNavigation() throws Exception {
+        ui(() -> {
+            View more = page();
+            String settings = AiTranslationSettings.exportBackup();
+            click(page(), "使用帮助");
+            text(page(), "使用帮助");
+            for (String heading : new String[]{"开始使用", "评论和输入框", "显示与记录", "服务与常见问题"}) text(page(), heading);
+            View index = page();
+            click(page(), "记录保留规则");
+            text(page(), "记录保留规则");
+            activity.onBackPressed();
+            check(page() == index, "a help topic returns to the shared help index");
+            click(page(), "翻译、复制与恢复原文");
+            text(page(), "评论和输入框");
+            activity.onBackPressed();
+            check(page() == index, "composer help returns to the same index");
+            activity.onBackPressed();
+            check(page() == more, "the help index returns to More without rebuilding it");
+            equal(settings, AiTranslationSettings.exportBackup(), "browsing shared help changes no settings or credentials");
+        });
+    }
+
     private void confirmationCancellation() throws Exception {
         String before = uiValue(AiTranslationSettings::exportBackup);
         PickerMonitor exportMonitor = new PickerMonitor(Intent.ACTION_CREATE_DOCUMENT, Activity.RESULT_CANCELED, null);
@@ -152,7 +175,8 @@ final class LiveTranslationMoreChecks {
                     String explanation = visibleText(sheet);
                     check(explanation.contains("API Key"), "confirmation explains API-key handling: " + label);
                     if ("导出设置".equals(label)) {
-                        check(explanation.contains("明文") && explanation.contains("不要分享"),
+                        check(explanation.contains("明文") && explanation.contains("费用")
+                                        && (explanation.contains("分享") || explanation.contains("公开")),
                                 "export warns that API keys are plain text and the backup must not be shared");
                     }
                     click(sheet, "取消");

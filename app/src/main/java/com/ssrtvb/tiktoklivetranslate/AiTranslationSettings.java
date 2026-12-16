@@ -311,7 +311,7 @@ final class AiTranslationSettings {
 
     private static void validateDisplayRecordLimit(int value) {
         if (value < MIN_DISPLAY_RECORD_LIMIT || value > MAX_DISPLAY_RECORD_LIMIT) {
-            throw new IllegalArgumentException("Choose an animation record limit from 100 to 50000");
+            throw new IllegalArgumentException("Choose a translation history limit from 100 to 50000");
         }
     }
 
