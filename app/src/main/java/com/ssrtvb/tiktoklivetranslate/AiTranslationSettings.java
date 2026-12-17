@@ -41,6 +41,12 @@ final class AiTranslationSettings {
     static final int DEFAULT_DISPLAY_RECORD_LIMIT = 10_000;
     static final int MIN_DISPLAY_RECORD_LIMIT = 100;
     static final int MAX_DISPLAY_RECORD_LIMIT = 50_000;
+    static final int DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT = 90;
+    static final int MIN_TRANSLATION_TEXT_SIZE_PERCENT = 60;
+    static final int MAX_TRANSLATION_TEXT_SIZE_PERCENT = 150;
+    static final int DEFAULT_AUTO_RETRY_COUNT = 1;
+    static final int MIN_AUTO_RETRY_COUNT = 1;
+    static final int MAX_AUTO_RETRY_COUNT = 5;
     static final String DISPLAY_RETENTION_CLEAR_ON_EXIT = "room_exit";
     static final String DISPLAY_RETENTION_PROCESS = "process";
     static final int MAX_PROMPT_LENGTH = 8000;
@@ -119,10 +125,15 @@ final class AiTranslationSettings {
     // null follows the incoming target; an explicit empty list allows every language.
     private static List<String> excludedReceiveLanguages;
     private static String selected = "";
+    // Old settings share the incoming model until an outgoing choice is saved.
+    private static String selectedSend = "";
     private static int concurrency = 2;
     private static String promptTemplate = DEFAULT_PROMPT_TEMPLATE;
     private static int timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
     private static String translationColor = "";
+    private static int translationTextSizePercent = DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT;
+    private static boolean autoRetryEnabled = true;
+    private static int autoRetryCount = DEFAULT_AUTO_RETRY_COUNT;
 
     private AiTranslationSettings() { }
 
@@ -148,7 +159,14 @@ final class AiTranslationSettings {
         timeoutSeconds = clampTimeoutSeconds(preferences.getInt("timeout_seconds", DEFAULT_TIMEOUT_SECONDS));
         try { translationColor = TranslationAppearance.normalizeColor(preferences.getString("translation_color", "")); }
         catch (IllegalArgumentException ignored) { translationColor = ""; }
+        translationTextSizePercent = readBoundedInt(preferences, "translation_text_size_percent",
+                DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT, MIN_TRANSLATION_TEXT_SIZE_PERCENT, MAX_TRANSLATION_TEXT_SIZE_PERCENT);
+        autoRetryCount = readBoundedInt(preferences, "auto_retry_count",
+                DEFAULT_AUTO_RETRY_COUNT, MIN_AUTO_RETRY_COUNT, MAX_AUTO_RETRY_COUNT);
+        autoRetryEnabled = readAutoRetryEnabled(preferences);
         selected = preferences.getString("selected", "");
+        try { selectedSend = preferences.getString("selected_send", ""); }
+        catch (ClassCastException ignored) { selectedSend = ""; }
         try {
             JSONArray values = new JSONArray(preferences.getString("profiles", "[]"));
             for (int index = 0; index < values.length(); index++) {
@@ -168,6 +186,8 @@ final class AiTranslationSettings {
         } catch (JSONException | IllegalArgumentException ignored) {
             PROFILES.clear();
         }
+        selected = selectedOrFirst(PROFILES, selected);
+        if (!PROFILES.containsKey(selectedSend)) selectedSend = "";
     }
 
     static synchronized boolean receiveEnabled() { return receive; }
@@ -194,6 +214,9 @@ final class AiTranslationSettings {
     static synchronized String promptTemplate() { return promptTemplate; }
     static synchronized int timeoutSeconds() { return timeoutSeconds; }
     static synchronized String translationColor() { return translationColor; }
+    static synchronized int translationTextSizePercent() { return translationTextSizePercent; }
+    static synchronized boolean autoRetryEnabled() { return autoRetryEnabled; }
+    static synchronized int autoRetryCount() { return autoRetryCount; }
     static int clampTimeoutSeconds(int value) { return Math.max(MIN_TIMEOUT_SECONDS, Math.min(MAX_TIMEOUT_SECONDS, value)); }
     static synchronized RequestOptions requestOptions() { return new RequestOptions(promptTemplate, timeoutSeconds); }
 
@@ -225,6 +248,59 @@ final class AiTranslationSettings {
             translationColor = normalized;
         }
         changed();
+    }
+
+    static void setTranslationTextSizePercent(int value) {
+        validateTranslationTextSizePercent(value);
+        synchronized (AiTranslationSettings.class) {
+            if (translationTextSizePercent == value) return;
+            store().edit().putInt("translation_text_size_percent", value).apply();
+            translationTextSizePercent = value;
+        }
+        changed();
+    }
+
+    static void setAutoRetryEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (autoRetryEnabled == value) return;
+            store().edit().putBoolean("auto_retry_enabled", value).apply();
+            autoRetryEnabled = value;
+        }
+        changed();
+    }
+
+    static void setAutoRetryCount(int value) {
+        validateAutoRetryCount(value);
+        synchronized (AiTranslationSettings.class) {
+            if (autoRetryCount == value) return;
+            store().edit().putInt("auto_retry_count", value).apply();
+            autoRetryCount = value;
+        }
+        changed();
+    }
+
+    private static void validateTranslationTextSizePercent(int value) {
+        if (value < MIN_TRANSLATION_TEXT_SIZE_PERCENT || value > MAX_TRANSLATION_TEXT_SIZE_PERCENT) {
+            throw new IllegalArgumentException("Choose a translation text size from 60 to 150 percent");
+        }
+    }
+
+    private static void validateAutoRetryCount(int value) {
+        if (value < MIN_AUTO_RETRY_COUNT || value > MAX_AUTO_RETRY_COUNT) {
+            throw new IllegalArgumentException("Choose an automatic retry count from 1 to 5");
+        }
+    }
+
+    private static int readBoundedInt(SharedPreferences source, String name, int fallback, int min, int max) {
+        try {
+            int value = source.getInt(name, fallback);
+            return value >= min && value <= max ? value : fallback;
+        } catch (ClassCastException ignored) { return fallback; }
+    }
+
+    private static boolean readAutoRetryEnabled(SharedPreferences source) {
+        try { return source.getBoolean("auto_retry_enabled", true); }
+        catch (ClassCastException ignored) { return true; }
     }
 
     private static String normalizePrompt(String value) {
@@ -430,7 +506,11 @@ final class AiTranslationSettings {
             promptTemplate = DEFAULT_PROMPT_TEMPLATE;
             timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
             translationColor = "";
+            translationTextSizePercent = DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT;
+            autoRetryEnabled = true;
+            autoRetryCount = DEFAULT_AUTO_RETRY_COUNT;
             selected = "";
+            selectedSend = "";
         }
         changed();
     }
@@ -451,14 +531,27 @@ final class AiTranslationSettings {
 
     static synchronized Profile active() { return PROFILES.get(selected); }
 
+    static synchronized Profile active(boolean outgoing) {
+        return outgoing && PROFILES.containsKey(selectedSend) ? PROFILES.get(selectedSend) : active();
+    }
+
     static void select(String id) {
+        select(id, false);
+    }
+
+    static void select(String id, boolean outgoing) {
         synchronized (AiTranslationSettings.class) {
             if (!PROFILES.containsKey(id)) throw new IllegalArgumentException("Unknown AI profile");
-            if (id.equals(selected)) return;
-            store().edit().putString("selected", id).apply();
-            selected = id;
+            if (id.equals(outgoing ? selectedSend : selected)) return;
+            store().edit().putString(outgoing ? "selected_send" : "selected", id).apply();
+            if (outgoing) selectedSend = id;
+            else selected = id;
         }
         changed();
+    }
+
+    private static String selectedOrFirst(Map<String, Profile> profiles, String selected) {
+        return profiles.containsKey(selected) ? selected : profiles.isEmpty() ? "" : profiles.keySet().iterator().next();
     }
 
     static void save(Profile profile) {
@@ -467,10 +560,11 @@ final class AiTranslationSettings {
             Map<String, Profile> next = new LinkedHashMap<>(PROFILES);
             next.put(profile.id, profile);
             String nextSelected = selected.isEmpty() || !next.containsKey(selected) ? profile.id : selected;
+            String nextSelectedSend = next.containsKey(selectedSend) ? selectedSend : "";
             try {
                 SharedPreferences.Editor editor = store().edit()
                         .putString("profiles", publicProfiles(next.values()).toString())
-                        .putString("selected", nextSelected);
+                        .putString("selected", nextSelected).putString("selected_send", nextSelectedSend);
                 if (profile.apiKey.isEmpty()) editor.remove(secretKey(profile.id));
                 else editor.putString(secretKey(profile.id), encrypt(profile.apiKey, profile.id));
                 if (!editor.commit()) throw new IllegalStateException("Could not save AI settings");
@@ -480,6 +574,7 @@ final class AiTranslationSettings {
             PROFILES.clear();
             PROFILES.putAll(next);
             selected = nextSelected;
+            selectedSend = nextSelectedSend;
         }
         changed();
     }
@@ -489,16 +584,19 @@ final class AiTranslationSettings {
             if (!PROFILES.containsKey(id)) return;
             Map<String, Profile> next = new LinkedHashMap<>(PROFILES);
             next.remove(id);
-            String nextSelected = id.equals(selected) ? (next.isEmpty() ? "" : next.keySet().iterator().next()) : selected;
+            String nextSelected = selectedOrFirst(next, selected);
+            String nextSelectedSend = next.containsKey(selectedSend) ? selectedSend : "";
             try {
                 if (!store().edit().putString("profiles", publicProfiles(next.values()).toString())
-                        .putString("selected", nextSelected).remove(secretKey(id)).commit()) {
+                        .putString("selected", nextSelected).putString("selected_send", nextSelectedSend)
+                        .remove(secretKey(id)).commit()) {
                     throw new IllegalStateException("Could not save AI settings");
                 }
             } catch (JSONException error) { throw new IllegalStateException("Could not save AI settings", error); }
             PROFILES.clear();
             PROFILES.putAll(next);
             selected = nextSelected;
+            selectedSend = nextSelectedSend;
         }
         changed();
     }
@@ -531,9 +629,11 @@ final class AiTranslationSettings {
                     .put("receive_language", receiveLanguage).put("send_language", sendLanguage)
                     .put("excluded_receive_languages", excludedReceiveLanguages == null
                             ? JSONObject.NULL : new JSONArray(excludedReceiveLanguages))
-                    .put("concurrency", concurrency).put("selected", selected)
+                    .put("concurrency", concurrency).put("selected", selected).put("selected_send", selectedSend)
                     .put("prompt_template", promptTemplate).put("timeout_seconds", timeoutSeconds)
                     .put("translation_color", translationColor)
+                    .put("translation_text_size_percent", translationTextSizePercent)
+                    .put("auto_retry_enabled", autoRetryEnabled).put("auto_retry_count", autoRetryCount)
                     .put("profiles", profiles).toString();
         } catch (JSONException error) { throw new IllegalStateException("Could not export AI settings", error); }
     }
@@ -571,6 +671,11 @@ final class AiTranslationSettings {
             int seconds = clampTimeoutSeconds(backupInt(json, "timeout_seconds", DEFAULT_TIMEOUT_SECONDS));
             String color = TranslationAppearance.normalizeColor(json.isNull("translation_color") ? ""
                     : backupString(json, "translation_color", ""));
+            int textSize = backupInt(json, "translation_text_size_percent", DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT);
+            validateTranslationTextSizePercent(textSize);
+            boolean retryEnabled = backupBoolean(json, "auto_retry_enabled", true);
+            int retryCount = backupInt(json, "auto_retry_count", DEFAULT_AUTO_RETRY_COUNT);
+            validateAutoRetryCount(retryCount);
             boolean receiveEnabled = backupBoolean(json, "receive", false);
             boolean sendEnabled = backupBoolean(json, "send", false);
             boolean animate = backupBoolean(json, "animated_translation", true);
@@ -585,6 +690,7 @@ final class AiTranslationSettings {
             validateDisplayRetentionMode(retentionMode);
             int count = clampConcurrency(backupInt(json, "concurrency", 2));
             String selectedProfile = backupString(json, "selected", "");
+            String selectedSendProfile = backupString(json, "selected_send", "");
             for (int index = 0; index < profiles.length(); index++) {
                 JSONObject fields = profiles.getJSONObject(index);
                 Profile profile = backupProfile(fields);
@@ -608,14 +714,15 @@ final class AiTranslationSettings {
                                 && previous.baseUrl.equals(profile.baseUrl)) entry.setValue(profile.withKey(previous.apiKey));
                     }
                 }
-                String nextSelected = selectedProfile;
-                if (!next.containsKey(nextSelected)) nextSelected = next.isEmpty() ? "" : next.keySet().iterator().next();
+                String nextSelected = selectedOrFirst(next, selectedProfile);
+                String nextSelectedSend = next.containsKey(selectedSendProfile) ? selectedSendProfile : "";
                 Map<String, String> encryptedCredentials = new LinkedHashMap<>();
                 for (Profile profile : next.values()) if (!profile.apiKey.isEmpty()) {
                     encryptedCredentials.put(secretKey(profile.id), encrypt(profile.apiKey, profile.id));
                 }
                 SharedPreferences.Editor editor = store().edit().clear()
                         .putString("profiles", publicProfiles(next.values()).toString()).putString("selected", nextSelected)
+                        .putString("selected_send", nextSelectedSend)
                         .putBoolean("receive", receiveEnabled).putBoolean("send", sendEnabled)
                         .putBoolean("animated_translation", animate)
                         .putBoolean("reveal_after_complete", afterComplete).putInt("reveal_duration_ms", duration)
@@ -623,7 +730,9 @@ final class AiTranslationSettings {
                         .putString("display_retention_mode", retentionMode)
                         .putBoolean("translate_own_comments", ownComments)
                         .putString("receive_language", toReceive).putString("send_language", toSend).putInt("concurrency", count)
-                        .putString("prompt_template", prompt).putInt("timeout_seconds", seconds).putString("translation_color", color);
+                        .putString("prompt_template", prompt).putInt("timeout_seconds", seconds).putString("translation_color", color)
+                        .putInt("translation_text_size_percent", textSize)
+                        .putBoolean("auto_retry_enabled", retryEnabled).putInt("auto_retry_count", retryCount);
                 if (excluded != null) editor.putString("excluded_receive_languages", new JSONArray(excluded).toString());
                 for (Map.Entry<String, String> credential : encryptedCredentials.entrySet()) {
                     editor.putString(credential.getKey(), credential.getValue());
@@ -632,6 +741,7 @@ final class AiTranslationSettings {
                 PROFILES.clear();
                 PROFILES.putAll(next);
                 selected = nextSelected;
+                selectedSend = nextSelectedSend;
                 receive = receiveEnabled;
                 send = sendEnabled;
                 animatedTranslation = animate;
@@ -648,6 +758,9 @@ final class AiTranslationSettings {
                 promptTemplate = prompt;
                 timeoutSeconds = seconds;
                 translationColor = color;
+                translationTextSizePercent = textSize;
+                autoRetryEnabled = retryEnabled;
+                autoRetryCount = retryCount;
             }
             changed();
             return true;

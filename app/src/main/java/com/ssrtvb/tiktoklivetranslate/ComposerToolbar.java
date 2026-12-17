@@ -31,6 +31,7 @@ import android.widget.TextView;
 final class ComposerToolbar extends LinearLayout {
     final TextView translate;
     final TextView undo;
+    final TextView language;
     private final LineIcon translationIcon;
     private final LineIcon undoIcon;
     private final LineIcon progressIcon;
@@ -52,8 +53,10 @@ final class ComposerToolbar extends LinearLayout {
         progressIcon = new LineIcon(2);
         translate = button();
         undo = button();
+        language = button();
         addView(translate, new LayoutParams(dp(88), dp(44)));
         addView(undo, new LayoutParams(-2, dp(44)));
+        addView(language, new LayoutParams(-2, dp(44)));
         undo.setVisibility(GONE);
         update(null, false);
     }
@@ -91,11 +94,14 @@ final class ComposerToolbar extends LinearLayout {
                     rounded(Color.WHITE))));
             undo.setBackground(inset(new RippleDrawable(ColorStateList.valueOf(ripple), null,
                     rounded(Color.WHITE))));
+            language.setBackground(inset(new RippleDrawable(ColorStateList.valueOf(ripple), null,
+                    rounded(Color.WHITE))));
             translate.setPadding(dp(10), 0, dp(10), 0);
             undo.setPadding(dp(10), 0, dp(10), 0);
             translate.setTextColor(new ColorStateList(new int[][]{
                     new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{secondary, primary}));
             undo.setTextColor(secondary);
+            language.setTextColor(primary);
             translationIcon.color(primary);
             undoIcon.color(secondary);
             progressIcon.color(secondary);
@@ -111,6 +117,17 @@ final class ComposerToolbar extends LinearLayout {
         }
         syncProgress();
     }
+
+    void setLanguage(String target) {
+        String compact = "zh-Hans".equals(target) ? "简" : "zh-Hant".equals(target) ? "繁"
+                : target.toUpperCase(java.util.Locale.ROOT);
+        String text = compact + " ▾";
+        if (!text.contentEquals(language.getText())) language.setText(text);
+        language.setContentDescription(LiveTranslation.label(getContext(), "翻译语言：", "Translation language: ")
+                + TranslationLanguages.name(target));
+    }
+
+    boolean isDark() { return dark; }
 
     void stop() {
         if (progress != null) {

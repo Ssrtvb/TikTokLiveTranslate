@@ -9,18 +9,12 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.text.Editable;
-import android.text.InputFilter;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
-import android.text.TextWatcher;
-import android.text.style.CharacterStyle;
 import android.text.style.ClickableSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -43,13 +37,13 @@ final class LiveTranslation {
         default void progressed(String value) { }
     }
 
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final TranslationDispatcher REQUESTS = new TranslationDispatcher();
-    private static final TranslationHistory HISTORY = new TranslationHistory(10_000);
+    static final TranslationHistory HISTORY = new TranslationHistory(10_000);
     private static final TranslationRequests WORK = new TranslationRequests(REQUESTS, MAIN::post);
     private static final LiveTranslationRoomHistory ROOM_HISTORY = new LiveTranslationRoomHistory();
     private static final Map<TextView, WeakReference<Incoming>> ROWS = new WeakHashMap<>();
-    private static final Map<EditText, WeakReference<Composer>> COMPOSERS = new WeakHashMap<>();
+    private static final Map<EditText, WeakReference<LiveComposer>> COMPOSERS = new WeakHashMap<>();
     private static final LinkedHashSet<Incoming> FRAMES = new LinkedHashSet<>();
     private static final int FRAME_MILLIS = 80;
     private static final int ROWS_PER_FRAME = 8;
@@ -57,9 +51,10 @@ final class LiveTranslation {
     private static String configuration = "";
     private static boolean initialized;
     private static boolean ownCommentsEnabled;
-    private static volatile long epoch;
+    static volatile long epoch;
     private static boolean clearHistoryOnExit;
     private static boolean trimmingHistory;
+    private static boolean paused;
 
     private LiveTranslation() { }
 
@@ -84,8 +79,10 @@ final class LiveTranslation {
     }
 
     private static String configuration() {
-        AiTranslationSettings.Profile profile = AiTranslationSettings.active();
+        AiTranslationSettings.Profile profile = AiTranslationSettings.active(false);
+        AiTranslationSettings.Profile sending = AiTranslationSettings.active(true);
         return (profile == null ? "" : profile.fingerprint()) + ':'
+                + (sending == null ? "" : sending.fingerprint()) + ':'
                 + AiTranslationSettings.receiveEnabled() + ':' + AiTranslationSettings.sendEnabled() + ':'
                 + AiTranslationSettings.receiveLanguage() + ':' + AiTranslationSettings.sendLanguage() + ':'
                 + AiTranslationSettings.excludedReceiveLanguages() + ':' + AiTranslationSettings.requestOptions().fingerprint();
@@ -104,7 +101,8 @@ final class LiveTranslation {
             for (Incoming row : rows()) row.remove();
             ROWS.clear();
             HISTORY.clear();
-            for (Composer composer : composers()) composer.cancel();
+            LiveComposer.settingsChanged();
+            for (LiveComposer composer : composers()) composer.cancel();
         }
         // Invalidate old configuration work before changing the limit can start queued requests.
         REQUESTS.setConcurrency(AiTranslationSettings.concurrency());
@@ -116,23 +114,32 @@ final class LiveTranslation {
         // Refreshing rows can enqueue requests, so it must see the new limit as well.
         if (changed || ownChanged) LiveTranslationHooks.refreshVisible();
         // A presentation edit reuses the accepted translation, without a new request.
-        for (Incoming row : rows()) row.refreshAppearance();
-        for (Composer composer : composers()) composer.refresh();
+        for (Incoming row : rows()) {
+            if (!AiTranslationSettings.autoRetryEnabled() || row.retries > AiTranslationSettings.autoRetryCount()) {
+                row.cancelScheduledRetry();
+            }
+            row.refreshAppearance();
+        }
+        for (LiveComposer composer : composers()) composer.refresh();
     }
 
     private static boolean configured(AiTranslationSettings.Profile profile, String target, boolean outgoing) {
-        AiTranslationSettings.Profile active = AiTranslationSettings.active();
+        return configured(profile, target, outgoing, false);
+    }
+
+    private static boolean configured(AiTranslationSettings.Profile profile, String target, boolean outgoing, boolean manual) {
+        AiTranslationSettings.Profile active = AiTranslationSettings.active(outgoing);
         return profile != null && active != null && profile.fingerprint().equals(active.fingerprint())
-                && (outgoing ? AiTranslationSettings.sendEnabled() : AiTranslationSettings.receiveEnabled())
+                && (outgoing ? AiTranslationSettings.sendEnabled() : manual || AiTranslationSettings.receiveEnabled() && !paused)
                 && target.equals(outgoing ? AiTranslationSettings.sendLanguage() : AiTranslationSettings.receiveLanguage());
     }
 
     /** Only call on the UI thread. Worker predicates use the last frame's volatile visibility. */
-    private static boolean visible(View view, boolean focused) {
+    static boolean visible(View view, boolean focused) {
         return visible(view, focused, new Rect());
     }
 
-    private static boolean visible(View view, boolean focused, Rect bounds) {
+    static boolean visible(View view, boolean focused, Rect bounds) {
         bounds.setEmpty();
         return view != null && view.isAttachedToWindow() && view.isShown()
                 && (!focused || view.hasFocus()) && view.getGlobalVisibleRect(bounds);
@@ -166,12 +173,12 @@ final class LiveTranslation {
                 + AiTranslationSettings.requestOptions().fingerprint() + '\0' + target;
     }
 
-    private static TranslationHistory.ContentKey contentKey(long room, AiTranslationSettings.Profile profile,
+    static TranslationHistory.ContentKey contentKey(long room, AiTranslationSettings.Profile profile,
             String target, String original) {
         return new TranslationHistory.ContentKey(room, requestConfiguration(profile, target), original);
     }
 
-    private static TranslationDispatcher.Cancelable request(AiTranslationSettings.Profile profile,
+    static TranslationDispatcher.Cancelable request(AiTranslationSettings.Profile profile,
             TranslationHistory.ContentKey key, String target, boolean outgoing,
             java.util.function.BooleanSupplier valid, Callback callback, boolean isolated) {
         AiTranslationSettings.RequestOptions options = AiTranslationSettings.requestOptions();
@@ -181,7 +188,10 @@ final class LiveTranslation {
         TranslationDispatcher.Callback delivered = new TranslationDispatcher.Callback() {
             @Override public void completed(String value, Throwable error) {
                 if (runtime != epoch || history != HISTORY.generation() || !valid.getAsBoolean()) return;
-                callback.completed(value, error);
+                // A fresh manual translation may have replaced this content while an
+                // older shared request was running, including an outgoing subscriber.
+                String accepted = error == null && !isolated && key.room > 0 ? HISTORY.find(key) : null;
+                callback.completed(accepted == null ? value : accepted, accepted == null ? error : null);
                 trimHistory();
             }
             @Override public void progressed(String value) {
@@ -198,7 +208,7 @@ final class LiveTranslation {
         TranslationDispatcher.ProgressWork work = (remainingMillis, progress) -> {
             try { return AiTranslationClient.translate(profile, key.original, target, options, remainingMillis, progress::accept); }
             catch (AiTranslationClient.TranslationException failure) {
-                AiTranslationSettings.Profile active = AiTranslationSettings.active();
+                AiTranslationSettings.Profile active = AiTranslationSettings.active(outgoing);
                 // Apply throttling even if the row was recycled and its callback was cancelled.
                 if (failure.status == 429 && active != null && profile != null
                         && active.fingerprint().equals(profile.fingerprint())
@@ -301,7 +311,7 @@ final class LiveTranslation {
             previous.remove();
             ROWS.remove(text);
         }
-        AiTranslationSettings.Profile profile = AiTranslationSettings.active();
+        AiTranslationSettings.Profile profile = AiTranslationSettings.active(false);
         if (!AiTranslationSettings.receiveEnabled() || profile == null || !profile.ready()) return;
         CharSequence rendered = pin == null ? text.getText() : pin.origin();
         if (rendered == null || !rendered.toString().contains(original)) return;
@@ -317,15 +327,67 @@ final class LiveTranslation {
     static void attachComposer(EditText input) {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(() -> attachComposer(input)); return; }
         if (input == null) return;
-        WeakReference<Composer> saved = COMPOSERS.get(input);
-        Composer existing = saved == null ? null : saved.get();
+        WeakReference<LiveComposer> saved = COMPOSERS.get(input);
+        LiveComposer existing = saved == null ? null : saved.get();
         if (existing != null && !existing.removed) return;
         View root = input.getRootView();
         if (!(root instanceof FrameLayout)) return;
-        Composer composer = new Composer(input, (FrameLayout) root);
+        LiveComposer composer = new LiveComposer(input, (FrameLayout) root);
         COMPOSERS.put(input, new WeakReference<>(composer));
         composer.attach();
     }
+
+    static LiveComposer composer(EditText input) {
+        WeakReference<LiveComposer> saved = COMPOSERS.get(input);
+        return saved == null ? null : saved.get();
+    }
+
+    static boolean incomingPaused() { return paused; }
+
+    static void setIncomingPaused(boolean value) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(() -> setIncomingPaused(value)); return; }
+        if (paused == value) return;
+        paused = value;
+        for (Incoming row : rows()) row.automaticStateChanged();
+        if (!paused) LiveTranslationHooks.refreshVisible();
+    }
+
+    static boolean hasAcceptedTranslation(TextView text) {
+        WeakReference<Incoming> reference = ROWS.get(text);
+        Incoming row = reference == null ? null : reference.get();
+        return row != null && row.current() && row.displayEntry != null && row.displayEntry.acceptedText() != null;
+    }
+
+    /** User-selected native row, validated again at the moment its command is invoked. */
+    static void translateComment(TextView text, Object message, String original, long room,
+            LivePinnedComment pin, boolean forceRefresh) {
+        if (Looper.myLooper() != Looper.getMainLooper() || text == null || message == null
+                || room <= 0 || room != currentRoomId() || !visible(text, false)
+                || !LiveTranslationPolicy.translatable(original)) return;
+        WeakReference<Incoming> reference = ROWS.get(text);
+        Incoming row = reference == null ? null : reference.get();
+        if (row != null && (!row.current() || row.message.get() != message || !row.original.equals(original))) return;
+        if (row == null) {
+            AiTranslationSettings.Profile profile = AiTranslationSettings.active(false);
+            if (profile == null || !profile.ready()) {
+                toast(text.getContext(), label(text.getContext(), "请先配置接收翻译模型", "Configure an incoming translation model first"));
+                return;
+            }
+            if (pin != null && (!pin.current() || pin.view() != text || pin.message() != message)) return;
+            CharSequence rendered = pin == null ? text.getText() : pin.origin();
+            if (rendered == null || !rendered.toString().contains(original)) return;
+            row = new Incoming(text, message, original, rendered, profile, epoch, LiveCommentIdentity.isOwn(message),
+                    LiveEmojiSpans.capture(rendered, text.getResources()), room, pin);
+            row.manual = true;
+            ROWS.put(text, new WeakReference<>(row));
+            row.forceRefresh = forceRefresh;
+            row.attempted = forceRefresh;
+            row.observe();
+            if (forceRefresh) row.translateManually(true);
+        } else row.translateManually(forceRefresh);
+    }
+
+    static long retryDelayMillis(int retry) { return Math.min(4000L, 500L << Math.min(3, Math.max(0, retry - 1))); }
 
     static long currentRoomId() { return ROOM_HISTORY.roomId(); }
 
@@ -334,18 +396,26 @@ final class LiveTranslation {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(() -> selectRoom(next)); return; }
         if (next <= 0) { stopRuntime(); return; }
         if (currentRoomId() == next) return;
+        if (ROOM_HISTORY.lastRoomId() != next) {
+            paused = false;
+            LiveComposer.clearRoomState();
+        }
         stopRuntime();
         if (ROOM_HISTORY.selectRoom(next, AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit())) HISTORY.clear();
     }
 
     static void leaveRoom() {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::leaveRoom); return; }
+        paused = false;
+        LiveComposer.clearRoomState();
         clearDisplayHistory();
         ROOM_HISTORY.finishRoom();
     }
 
     static void finishRoom() {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::finishRoom); return; }
+        paused = false;
+        LiveComposer.clearRoomState();
         stopRuntime();
         ROOM_HISTORY.finishRoom();
         if (AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit()) HISTORY.clear();
@@ -356,11 +426,11 @@ final class LiveTranslation {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::stopRuntime); return; }
         epoch++;
         WORK.clear();
-        ROOM_HISTORY.clearActiveRoom();
         for (Incoming row : rows()) row.remove();
         ROWS.clear();
-        for (Composer composer : composers()) composer.remove();
+        for (LiveComposer composer : composers()) composer.remove();
         COMPOSERS.clear();
+        ROOM_HISTORY.clearActiveRoom();
         trimHistory();
     }
 
@@ -379,10 +449,10 @@ final class LiveTranslation {
         return result;
     }
 
-    private static java.util.List<Composer> composers() {
-        java.util.List<Composer> result = new ArrayList<>();
-        for (WeakReference<Composer> reference : COMPOSERS.values()) {
-            Composer composer = reference.get();
+    private static java.util.List<LiveComposer> composers() {
+        java.util.List<LiveComposer> result = new ArrayList<>();
+        for (WeakReference<LiveComposer> reference : COMPOSERS.values()) {
+            LiveComposer composer = reference.get();
             if (composer != null) result.add(composer);
         }
         return result;
@@ -426,6 +496,15 @@ final class LiveTranslation {
         boolean waiting;
         volatile boolean removed;
         boolean retryable;
+        String failureValue;
+        String failurePreview;
+        boolean manual;
+        boolean forceRefresh;
+        int retries;
+        Runnable retryTask;
+        Throwable retryError;
+        long retryTicket;
+        int displayedSize;
         TranslationAction translationAction;
 
         Incoming(TextView view, Object message, String original, CharSequence rendered,
@@ -475,7 +554,7 @@ final class LiveTranslation {
         boolean current() {
             TextView text = view.get();
             if (removed || generation != epoch || displayAttached && !displayEntry.valid() || message.get() == null || text == null
-                    || ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()) return false;
+                    || !manual && ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()) return false;
             if (pin != null) {
                 if (!pin.current()) return false;
                 CharSequence origin = pin.origin();
@@ -519,29 +598,42 @@ final class LiveTranslation {
                 displayAttached = true;
                 String accepted = displayEntry.acceptedText();
                 if (accepted != null) {
-                    attempted = true;
-                    waiting = false;
+                    if (!forceRefresh) {
+                        attempted = true;
+                        waiting = false;
+                    }
                     if (original.equals(accepted)) clearDisplay();
+                    else if (forceRefresh) {
+                        translatedValue = accepted;
+                        showAccepted();
+                    }
                     else showTranslation(accepted);
                 }
             }
-            if (visible && !attempted) {
+            if (visible && !attempted && configured(profile, target, false, manual)) {
+                if (!manual) {
+                    if (shareTerminalFailure()) return true;
+                    if (joinScheduledRetry()) return true;
+                    inheritRetryBudget();
+                }
                 attempted = true;
                 waiting = true;
                 previewValue = shownValue = "";
-                show(label(text.getContext(), "翻译中…", "Translating…"), 0xffd0d0d0);
+                if (!forceRefresh || displayEntry.acceptedText() == null) {
+                    show(label(text.getContext(), "翻译中…", "Translating…"), 0xffd0d0d0);
+                }
                 if (removed || !displayAttached || displayEntry == null) return true;
                 final long ticket = ++requestRevision;
                 TranslationDispatcher.Cancelable submitted = request(profile, displayEntry.contentKey(), target, false,
-                        () -> visible && !removed && requestRevision == ticket && configured(profile, target, false)
-                                && (!ownComment || AiTranslationSettings.translateOwnCommentsEnabled()),
+                        () -> visible && !removed && requestRevision == ticket && configured(profile, target, false, manual)
+                                && (manual || !ownComment || AiTranslationSettings.translateOwnCommentsEnabled()),
                         new Callback() {
                             @Override public void progressed(String value) { queueProgress(ticket, value); }
                             @Override public void completed(String value, Throwable error) {
                                 if (Looper.myLooper() == Looper.getMainLooper()) complete(ticket, value, error);
                                 else MAIN.post(() -> complete(ticket, value, error));
                             }
-                        }, false);
+                        }, forceRefresh);
                 if (waiting && requestRevision == ticket && !removed) pending = submitted;
                 else submitted.cancel();
             } else if (!visible) {
@@ -550,9 +642,178 @@ final class LiveTranslation {
             return true;
         }
 
+        void translateManually(boolean force) {
+            if (!current() || !LiveTranslation.visible(view.get(), false) || waiting && !force) return;
+            if (force) {
+                for (Incoming row : matchingRows()) {
+                    row.cancelWork();
+                    row.forceRefresh = false;
+                    row.attempted = true;
+                    if (!row.current()) { row.remove(); continue; }
+                    String accepted = row.displayEntry.acceptedText();
+                    if (accepted == null) accepted = HISTORY.find(row.displayEntry.contentKey());
+                    if (accepted != null) {
+                        row.displayEntry.accept(accepted, SystemClock.uptimeMillis(), false, false, 0, "");
+                        row.translatedValue = row.displayEntry.acceptedText();
+                        if (row.original.equals(row.translatedValue)) row.clearDisplay(); else row.showAccepted();
+                    } else row.clearDisplay();
+                }
+            }
+            cancelRetry();
+            manual = true;
+            forceRefresh = force;
+            retries = 0;
+            if (force && displayEntry != null && displayEntry.acceptedText() != null) {
+                translatedValue = displayEntry.acceptedText();
+                if (original.equals(translatedValue)) clearDisplay(); else showAccepted();
+            }
+            attempted = false;
+            onPreDraw();
+        }
+
+        void automaticStateChanged() {
+            if (manual) return;
+            if (paused) {
+                cancelWork();
+                String accepted = displayEntry == null ? null : displayEntry.acceptedText();
+                attempted = accepted != null;
+                if (accepted != null && !original.equals(accepted)) {
+                    translatedValue = accepted;
+                    showAccepted();
+                } else clearDisplay();
+            } else onPreDraw();
+        }
+
+        void cancelRetry() {
+            Runnable scheduled = retryTask;
+            retryTask = null;
+            retryError = null;
+            if (scheduled == null) return;
+            for (Incoming row : rows()) if (row.retryTask == scheduled) return;
+            MAIN.removeCallbacks(scheduled);
+        }
+
+        void cancelScheduledRetry() {
+            if (retryTask == null) return;
+            Throwable failure = retryError;
+            cancelRetry();
+            TextView text = view.get();
+            if (text != null && current() && displayAttached) {
+                showFailure(incomingFailure(text.getContext(), failure), requestRevision);
+            }
+        }
+
+        void cancelWork() {
+            requestRevision++;
+            cancelRetry();
+            TranslationDispatcher.Cancelable submitted = pending;
+            pending = null;
+            waiting = false;
+            synchronized (this) { queuedProgress = null; }
+            synchronized (FRAMES) { FRAMES.remove(this); }
+            if (submitted != null) submitted.cancel();
+        }
+
+        boolean scheduleRetry(Throwable error, long ticket) {
+            if (manual || !AiTranslationSettings.autoRetryEnabled() || retries >= AiTranslationSettings.autoRetryCount()
+                    || !RetryPolicy.retryable(error) || !configured(profile, target, false)) return false;
+            retries++;
+            Incoming sibling = scheduledRetry();
+            if (sibling != null) {
+                joinScheduledRetry(sibling, ticket, error);
+                return true;
+            }
+            long delay = Math.max(retryDelayMillis(retries), error instanceof AiTranslationClient.TranslationException
+                    ? ((AiTranslationClient.TranslationException) error).retryAfterMillis : 0);
+            show(label(view.get().getContext(), "自动重试中…", "Retrying automatically…"), 0xffd0d0d0);
+            retryError = error;
+            retryTicket = ticket;
+            retryTask = new Runnable() {
+                @Override public void run() {
+                    ArrayList<Incoming> eligible = new ArrayList<>();
+                    for (Incoming row : rows()) {
+                        if (row.retryTask != this) continue;
+                        Throwable failure = row.retryError;
+                        row.retryTask = null;
+                        row.retryError = null;
+                        if (row.removed || row.retryTicket != row.requestRevision) continue;
+                        if (!row.current()) { row.remove(); continue; }
+                        if (!LiveTranslation.visible(row.view.get(), false)) { row.suspend(); continue; }
+                        if (paused) { row.automaticStateChanged(); continue; }
+                        if (!configured(row.profile, row.target, false)) { row.remove(); continue; }
+                        if (!AiTranslationSettings.autoRetryEnabled() || row.retries > AiTranslationSettings.autoRetryCount()) {
+                            row.showFailure(incomingFailure(row.view.get().getContext(), failure), row.requestRevision);
+                            continue;
+                        }
+                        eligible.add(row);
+                    }
+                    // Start all subscribers in this UI turn. A fast failure cannot split
+                    // duplicate Views into separate HTTP attempts between their timers.
+                    for (Incoming row : eligible) {
+                        row.attempted = false;
+                        row.onPreDraw();
+                    }
+                }
+            };
+            MAIN.postDelayed(retryTask, delay);
+            return true;
+        }
+
+        Incoming scheduledRetry() {
+            TranslationHistory.ContentKey key = displayEntry == null ? null : displayEntry.contentKey();
+            if (key == null) return null;
+            for (Incoming row : rows()) {
+                if (row != this && row.retryTask != null && row.displayEntry != null
+                        && key.equals(row.displayEntry.contentKey())) return row;
+            }
+            return null;
+        }
+
+        boolean shareTerminalFailure() {
+            if (displayEntry == null) return false;
+            for (Incoming row : rows()) {
+                if (row == this || row.manual || row.waiting || row.retryTask != null || !row.retryable
+                        || row.failureValue == null || !displayEntry.sharesWith(row.displayEntry) || !row.current()) continue;
+                retries = Math.max(retries, row.retries);
+                attempted = true;
+                waiting = false;
+                shownValue = row.shownValue;
+                showFailure(row.failureValue, requestRevision, row.failurePreview);
+                return true;
+            }
+            return false;
+        }
+
+        boolean joinScheduledRetry() {
+            Incoming sibling = scheduledRetry();
+            if (sibling == null) return false;
+            joinScheduledRetry(sibling, requestRevision, sibling.retryError);
+            return true;
+        }
+
+        void inheritRetryBudget() {
+            TranslationHistory.ContentKey key = displayEntry == null ? null : displayEntry.contentKey();
+            if (key == null) return;
+            for (Incoming row : rows()) {
+                if (row != this && !row.manual && row.waiting && row.displayEntry != null
+                        && key.equals(row.displayEntry.contentKey())) retries = Math.max(retries, row.retries);
+            }
+        }
+
+        void joinScheduledRetry(Incoming sibling, long ticket, Throwable error) {
+            retryTask = sibling.retryTask;
+            retryTicket = ticket;
+            retryError = error;
+            retries = Math.max(retries, sibling.retries);
+            attempted = true;
+            waiting = false;
+            TextView text = view.get();
+            if (text != null) show(label(text.getContext(), "自动重试中…", "Retrying automatically…"), 0xffd0d0d0);
+        }
+
         void queueProgress(long ticket, String value) {
             synchronized (this) {
-                if (removed || requestRevision != ticket) return;
+                if (removed || requestRevision != ticket || forceRefresh) return;
                 queuedProgress = value;
                 queuedTicket = ticket;
             }
@@ -570,11 +831,23 @@ final class LiveTranslation {
         void complete(long ticket, String value, Throwable error) {
             if (requestRevision != ticket || removed) return;
             pending = null;
-            if (!current() || !configured(profile, target, false)) { remove(); return; }
+            if (!current() || !configured(profile, target, false, manual)) { remove(); return; }
             TextView text = view.get();
             if (!LiveTranslation.visible(text, false)) { suspend(); return; }
             takeProgress();
             waiting = false;
+            if (forceRefresh) {
+                forceRefresh = false;
+                if (error != null && displayEntry.acceptedText() != null) {
+                    translatedValue = displayEntry.acceptedText();
+                    if (original.equals(translatedValue)) clearDisplay(); else showAccepted();
+                    toast(text.getContext(), incomingFailure(text.getContext(), error));
+                    return;
+                }
+                if (error == null && replaceTranslation(value)) {
+                    return;
+                }
+            }
             // A sibling's retry can succeed before an older failure callback reaches this
             // View. The message's accepted result wins over that obsolete failure.
             if (error != null && displayEntry.acceptedText() != null) {
@@ -582,6 +855,7 @@ final class LiveTranslation {
                 error = null;
             }
             if (error != null) {
+                if (scheduleRetry(error, ticket)) return;
                 if (animated && !afterComplete && !shownValue.isEmpty()) {
                     showFailure(label(text.getContext(), "译文未完成", "Incomplete translation"), ticket, shownValue);
                 } else showFailure(incomingFailure(text.getContext(), error), ticket);
@@ -597,9 +871,45 @@ final class LiveTranslation {
             }
         }
 
+        boolean replaceTranslation(String value) {
+            if (value == null || value.trim().isEmpty()) return false;
+            ArrayList<Incoming> affected = matchingRows();
+            if (affected.isEmpty()) return false;
+            displayEntry.replace(value);
+            long now = SystemClock.uptimeMillis();
+            for (Incoming row : affected) {
+                row.cancelWork();
+                row.forceRefresh = false;
+                row.attempted = true;
+                if (!row.current()) { row.remove(); continue; }
+                // A matching pending message may still have a transient entry. Joining the
+                // replacement here prevents its older response from retaining another result.
+                row.displayEntry.accept(value, now, false, false, 0, "");
+                row.translatedValue = row.displayEntry.acceptedText();
+                if (row.original.equals(row.translatedValue)) row.clearDisplay(); else row.showAccepted();
+            }
+            return true;
+        }
+
+        ArrayList<Incoming> matchingRows() {
+            ArrayList<Incoming> affected = new ArrayList<>();
+            TranslationHistory.ContentKey key = displayEntry == null ? null : displayEntry.contentKey();
+            if (key == null) return affected;
+            for (Incoming row : rows()) {
+                if (row.displayAttached && row.displayEntry != null
+                        && key.equals(row.displayEntry.contentKey())) {
+                    // Invalidate every predicate before cancellation frees a dispatcher slot.
+                    row.requestRevision++;
+                    affected.add(row);
+                }
+            }
+            return affected;
+        }
+
         void drawFrame(long now) {
-            if (!current() || !configured(profile, target, false)) { remove(); return; }
+            if (!current() || !configured(profile, target, false, true)) { remove(); return; }
             if (!LiveTranslation.visible(view.get(), false)) { suspend(); return; }
+            if (!manual && paused) return;
             takeProgress();
             if (!animated) {
                 if (translatedValue != null) showAccepted();
@@ -677,6 +987,11 @@ final class LiveTranslation {
             boolean modeChanged = afterComplete != AiTranslationSettings.revealAfterComplete();
             animated = enabled;
             afterComplete = AiTranslationSettings.revealAfterComplete();
+            if (forceRefresh && displayEntry != null && displayEntry.acceptedText() != null) {
+                translatedValue = displayEntry.acceptedText();
+                if (original.equals(translatedValue)) clearDisplay(); else showAccepted();
+                return;
+            }
             if ((changed && !enabled) || (modeChanged && afterComplete && waiting)) {
                 if (translatedValue != null) showAccepted();
                 else if (waiting) {
@@ -689,7 +1004,7 @@ final class LiveTranslation {
             }
             if ((translatedValue == null && !(waiting && !shownValue.isEmpty())) || !current()) return;
             int color = TranslationAppearance.resolveColor(AiTranslationSettings.translationColor());
-            if (color == translatedColor) return;
+            if (color == translatedColor && displayedSize == AiTranslationSettings.translationTextSizePercent()) return;
             translatedColor = color;
             if (revealing || waiting) showPreview(shownValue);
             else if (translatedValue != null) showAccepted();
@@ -703,6 +1018,7 @@ final class LiveTranslation {
             TextView text = view.get();
             if (text == null) return;
             if (displayed != null && displayedColor == color
+                    && displayedSize == AiTranslationSettings.translationTextSizePercent()
                     && displayed.toString().equals(rendered + "\n" + value + (complete ? TranslationCopyIcon.SUFFIX : ""))) return;
             restoreAction();
             if (displayed == null && pin == null) {
@@ -716,7 +1032,8 @@ final class LiveTranslation {
             // leaves an empty block below short pending or animated translations.
             int start = rendered.length() + 1;
             SpannableStringBuilder result = new SpannableStringBuilder(rendered).append('\n').append(emoji.render(value));
-            result.setSpan(new RelativeSizeSpan(.9f), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            displayedSize = AiTranslationSettings.translationTextSizePercent();
+            result.setSpan(new RelativeSizeSpan(displayedSize / 100f), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             result.setSpan(new ForegroundColorSpan(color), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             TranslationCopyIcon icon = null;
             if (complete) {
@@ -731,9 +1048,9 @@ final class LiveTranslation {
 
         void copyTranslation(String value) {
             TextView text = view.get();
-            if (waiting || revealing || retryable || !displayAttached || !current()
+            if ((waiting && !forceRefresh) || revealing || retryable || !displayAttached || !current()
                     || !value.equals(translatedValue) || !value.equals(displayEntry.acceptedText())
-                    || !configured(profile, target, false) || !LiveTranslation.visible(text, false)) return;
+                    || !configured(profile, target, false, true) || !LiveTranslation.visible(text, false)) return;
             Context context = text.getContext();
             try {
                 ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
@@ -760,14 +1077,15 @@ final class LiveTranslation {
             show(preview == null ? heading : heading + "\n" + preview, 0xffffd180);
             if (removed || displayed == null) return;
             retryable = true;
+            failureValue = value;
+            failurePreview = preview;
             SpannableStringBuilder result = new SpannableStringBuilder(displayed);
             ClickableSpan action = new ClickableSpan() {
                 @Override public void onClick(View widget) {
                     if (!retryable || waiting || requestRevision != ticket || !current()
-                            || !configured(profile, target, false) || !LiveTranslation.visible(text, false)) return;
+                            || !configured(profile, target, false, manual) || !LiveTranslation.visible(text, false)) return;
                     retryable = false;
-                    attempted = false;
-                    onPreDraw();
+                    translateManually(false);
                 }
             };
             int retryEnd = rendered.length() + 1 + heading.length();
@@ -783,6 +1101,8 @@ final class LiveTranslation {
 
         void restoreAction() {
             retryable = false;
+            failureValue = null;
+            failurePreview = null;
             if (translationAction == null) return;
             translationAction.restore();
             translationAction = null;
@@ -810,18 +1130,15 @@ final class LiveTranslation {
         void suspend() {
             visible = false;
             if (translationAction != null) translationAction.cancelGesture();
-            requestRevision++;
-            if (pending != null) pending.cancel();
-            pending = null;
-            synchronized (this) { queuedProgress = null; }
-            synchronized (FRAMES) { FRAMES.remove(this); }
+            cancelWork();
             if (displayEntry != null) displayEntry.detach(this);
             displayEntry = null;
             displayAttached = false;
             // History owns accepted text after detach. A hidden row must rejoin it before
             // showing anything again, including after its old record has been evicted.
-            attempted = false;
+            attempted = manual;
             waiting = false;
+            forceRefresh = false;
             clearDisplay();
             trimHistory();
         }
@@ -847,390 +1164,14 @@ final class LiveTranslation {
         }
     }
 
-    private static final class Composer implements ViewTreeObserver.OnPreDrawListener,
-            View.OnAttachStateChangeListener, TextWatcher {
-        final WeakReference<EditText> input;
-        WeakReference<FrameLayout> root;
-        WeakReference<ViewTreeObserver> observer = new WeakReference<>(null);
-        final ComposerToolbar toolbar;
-        final TextView translate;
-        final TextView undo;
-        final LiveTranslationPolicy.Draft draft = new LiveTranslationPolicy.Draft();
-        final Rect visibleBounds = new Rect();
-        final Rect previousBounds = new Rect();
-        final Rect anchorBounds = new Rect();
-        final int[] inputLocation = new int[2];
-        final int[] rootLocation = new int[2];
-        int previousRootWidth = -1;
-        int previousToolbarWidth = -1;
-        int previousToolbarHeight = -1;
-        int previousInputWidth = -1;
-        int previousAnchorTop = Integer.MIN_VALUE;
-        int anchorNodesRemaining;
-        volatile boolean visible;
-        volatile long revision;
-        TranslationDispatcher.Cancelable pending;
-        boolean busy;
-        boolean changing;
-        boolean removed;
-
-        Composer(EditText input, FrameLayout root) {
-            this.input = new WeakReference<>(input);
-            this.root = new WeakReference<>(root);
-            Context context = input.getContext();
-            toolbar = new ComposerToolbar(context);
-            translate = toolbar.translate;
-            undo = toolbar.undo;
-            translate.setOnClickListener(v -> translate());
-            undo.setOnClickListener(v -> {
-                EditText edit = this.input.get();
-                if (edit == null) return;
-                String original = draft.undo(edit.getText().toString());
-                if (original == null) return;
-                replace(edit, original);
-                undo.setVisibility(View.GONE);
-            });
-        }
-
-        void attach() {
-            EditText edit = input.get();
-            if (edit == null) return;
-            edit.addTextChangedListener(this);
-            edit.addOnAttachStateChangeListener(this);
-            attachToolbar(edit);
-        }
-
-        void attachToolbar(EditText edit) {
-            View view = edit.getRootView();
-            if (!(view instanceof FrameLayout) || removed) return;
-            FrameLayout host = (FrameLayout) view;
-            unwatch();
-            root = new WeakReference<>(host);
-            previousBounds.setEmpty();
-            previousRootWidth = previousToolbarWidth = previousToolbarHeight = previousInputWidth = -1;
-            previousAnchorTop = Integer.MIN_VALUE;
-            if (toolbar.getParent() instanceof ViewGroup && toolbar.getParent() != host) {
-                ((ViewGroup) toolbar.getParent()).removeView(toolbar);
-            }
-            if (toolbar.getParent() == null) {
-                host.addView(toolbar, new FrameLayout.LayoutParams(-2, dp(edit.getContext(), 44), Gravity.TOP | Gravity.LEFT));
-            }
-            ViewTreeObserver current = host.getViewTreeObserver();
-            if (current.isAlive()) {
-                current.addOnPreDrawListener(this);
-                observer = new WeakReference<>(current);
-            }
-            onPreDraw();
-            refresh();
-        }
-
-        void unwatch() {
-            ViewTreeObserver previous = observer.get();
-            if (previous != null && previous.isAlive()) previous.removeOnPreDrawListener(this);
-            observer.clear();
-        }
-
-        @Override public boolean onPreDraw() {
-            EditText edit = input.get();
-            FrameLayout host = root.get();
-            visible = !removed && host != null && LiveTranslation.visible(edit, true, visibleBounds);
-            if (visible && AiTranslationSettings.sendEnabled()) {
-                toolbar.setVisibility(View.VISIBLE);
-                toolbar.update(edit, busy);
-                // getGlobalVisibleRect uses the root/window coordinate space. Keep the
-                // input and decor positions in that space too, including offset dialogs.
-                edit.getLocationInWindow(inputLocation);
-                int anchorTop = toolbarAnchorTop(edit, host);
-                boolean geometryChanged = !visibleBounds.equals(previousBounds)
-                        || host.getWidth() != previousRootWidth
-                        || toolbar.getMeasuredWidth() != previousToolbarWidth
-                        || toolbar.getMeasuredHeight() != previousToolbarHeight
-                        || edit.getWidth() != previousInputWidth
-                        || anchorTop != previousAnchorTop;
-                if (geometryChanged) {
-                    host.getLocationInWindow(rootLocation);
-                    int x = Math.max(0, Math.min(host.getWidth() - toolbar.getMeasuredWidth(),
-                            inputLocation[0] - rootLocation[0] + edit.getWidth() - toolbar.getMeasuredWidth()));
-                    int y = Math.max(0, anchorTop - rootLocation[1] - toolbar.getHeight() - dp(edit.getContext(), 4));
-                    if (toolbar.getX() != x) toolbar.setX(x);
-                    if (toolbar.getY() != y) toolbar.setY(y);
-                    previousBounds.set(visibleBounds);
-                    previousRootWidth = host.getWidth();
-                    previousToolbarWidth = toolbar.getMeasuredWidth();
-                    previousToolbarHeight = toolbar.getMeasuredHeight();
-                    previousInputWidth = edit.getWidth();
-                    previousAnchorTop = anchorTop;
-                }
-            } else {
-                previousBounds.setEmpty();
-                toolbar.setVisibility(View.GONE);
-                toolbar.stop();
-                if (busy) cancel();
-            }
-            return true;
-        }
-
-        private int toolbarAnchorTop(EditText edit, FrameLayout host) {
-            int top = inputLocation[1];
-            int reach = dp(edit.getContext(), 128);
-            View branch = edit;
-            anchorNodesRemaining = 48;
-            // Native reply quotes sit beside the input's branch in a compact composer panel.
-            // Inspect only that nearby hierarchy, never the room's comment tree or the decor.
-            for (int level = 0; level < 3 && branch.getParent() instanceof ViewGroup; level++) {
-                ViewGroup parent = (ViewGroup) branch.getParent();
-                if (parent == host || parent.getHeight() > edit.getHeight() + reach) break;
-                for (int child = 0; child < parent.getChildCount() && anchorNodesRemaining > 0; child++) {
-                    View sibling = parent.getChildAt(child);
-                    if (sibling != branch) top = aboveInputTextTop(sibling, 2, top, inputLocation[1], reach);
-                }
-                branch = parent;
-            }
-            return top;
-        }
-
-        private int aboveInputTextTop(View candidate, int depth, int top, int inputTop, int reach) {
-            if (anchorNodesRemaining-- <= 0 || !candidate.isShown()) return top;
-            if (candidate instanceof TextView && !(candidate instanceof EditText)
-                    && ((TextView) candidate).length() > 0 && candidate.getGlobalVisibleRect(anchorBounds)
-                    && anchorBounds.bottom <= inputTop && anchorBounds.top >= inputTop - reach
-                    && anchorBounds.left < visibleBounds.right && anchorBounds.right > visibleBounds.left) {
-                top = Math.min(top, anchorBounds.top);
-            }
-            if (depth > 0 && candidate instanceof ViewGroup) {
-                ViewGroup group = (ViewGroup) candidate;
-                for (int child = 0; child < group.getChildCount() && anchorNodesRemaining > 0; child++) {
-                    top = aboveInputTextTop(group.getChildAt(child), depth - 1, top, inputTop, reach);
-                }
-            }
-            return top;
-        }
-
-        void refresh() {
-            if (removed) return;
-            EditText edit = input.get();
-            if (edit != null) toolbar.update(edit, busy);
-            toolbar.setVisibility(visible && AiTranslationSettings.sendEnabled() ? View.VISIBLE : View.GONE);
-        }
-
-        void translate() {
-            EditText edit = input.get();
-            if (edit == null || busy || removed || !LiveTranslation.visible(edit, true)
-                    || !AiTranslationSettings.sendEnabled()) return;
-            AiTranslationSettings.Profile profile = AiTranslationSettings.active();
-            if (profile == null || !profile.ready()) {
-                toast(edit.getContext(), label(edit.getContext(), "请先在直播翻译设置中配置 AI 模型", "Configure an AI model in LIVE translation settings first"));
-                return;
-            }
-            LiveEmojiSpans emoji = LiveEmojiSpans.capture(edit.getText(), edit.getResources());
-            String original = edit.getText().toString();
-            if (original.trim().isEmpty()) return;
-            // The native reply recipient can be a display name containing spaces. Its span,
-            // not a guess at username syntax, defines the prefix that must stay untouched.
-            final String prefix = original.substring(0, replyPrefixLength(edit.getText()));
-            final String body = original.substring(prefix.length());
-            if (!LiveTranslationPolicy.translatable(body)) return;
-            final long ticket = ++revision;
-            final long room = epoch;
-            final long history = HISTORY.generation();
-            final String target = AiTranslationSettings.sendLanguage();
-            final TranslationHistory.ContentKey key = contentKey(currentRoomId(), profile, target, body);
-            draft.begin(original);
-            undo.setVisibility(View.GONE);
-            busy = true;
-            visible = true;
-            refresh();
-            TranslationDispatcher.Cancelable submitted = request(profile, key, target, true,
-                    () -> visible && revision == ticket && !removed && configured(profile, target, true),
-                    (value, error) -> {
-                        EditText current = input.get();
-                        if (removed || current == null || ticket != revision || room != epoch
-                                || history != HISTORY.generation()) return;
-                        busy = false;
-                        pending = null;
-                        refresh();
-                        if (!LiveTranslation.visible(current, true) || !configured(profile, target, true)) {
-                            draft.cancelPending();
-                            return;
-                        }
-                        if (error != null) { toast(current.getContext(), failure(current.getContext(), error)); return; }
-                        String translated = prefix + value;
-                        if (!draft.accept(original, current.getText().toString(), translated)) return;
-                        if (original.equals(translated)) {
-                            HISTORY.acceptDraft(key, value);
-                            draft.invalidate();
-                            return;
-                        }
-                        boolean inserted = replace(current, translated, emoji);
-                        // Native watchers run synchronously during replacement and can leave
-                        // the room or change settings. Such a completion cannot revive history.
-                        if (removed || ticket != revision || room != epoch || history != HISTORY.generation()
-                                || !configured(profile, target, true) || !LiveTranslation.visible(current, true)) return;
-                        if (inserted) {
-                            HISTORY.acceptDraft(key, value);
-                            undo.setVisibility(View.VISIBLE);
-                        }
-                        else {
-                            draft.invalidate();
-                            toast(current.getContext(), label(current.getContext(), "无法插入译文，原文已保留", "Could not insert the translation; your draft is unchanged"));
-                        }
-                    }, false);
-            if (busy && revision == ticket && !removed) pending = submitted;
-            else submitted.cancel();
-        }
-
-        boolean replace(EditText edit, String value) {
-            return replace(edit, value, LiveEmojiSpans.capture(edit.getText(), edit.getResources()));
-        }
-
-        boolean replace(EditText edit, String value, LiveEmojiSpans emoji) {
-            String previous = edit.getText().toString();
-            if (previous.equals(value)) return true;
-            LiveEmojiSpans previousEmoji = LiveEmojiSpans.capture(edit.getText(), edit.getResources());
-            int selectionStart = edit.getSelectionStart();
-            int selectionEnd = edit.getSelectionEnd();
-            changing = true;
-            try {
-                boolean accepted = replaceBody(edit.getText(), value, true);
-                if (accepted) {
-                    emoji.apply(edit.getText());
-                    edit.setSelection(edit.length());
-                }
-                else {
-                    // A host watcher may normalize text after replacement. Restore only the
-                    // changed body, retaining the native Editable and recipient span throughout.
-                    if (!previous.contentEquals(edit.getText())) replaceBody(edit.getText(), previous, false);
-                    previousEmoji.apply(edit.getText());
-                    if (selectionStart >= 0 && selectionEnd >= 0) edit.setSelection(
-                            Math.min(selectionStart, edit.length()), Math.min(selectionEnd, edit.length()));
-                }
-                return accepted;
-            }
-            finally { changing = false; }
-        }
-
-        private boolean replaceBody(Editable text, String value, boolean filter) {
-            String previous = text.toString();
-            if (previous.equals(value)) return true;
-            int start = 0;
-            while (start < previous.length() && start < value.length()
-                    && previous.charAt(start) == value.charAt(start)) start++;
-            if (start > 0 && start < previous.length() && Character.isLowSurrogate(previous.charAt(start))
-                    && Character.isHighSurrogate(previous.charAt(start - 1))) start--;
-            int end = previous.length(), replacementEnd = value.length();
-            while (end > start && replacementEnd > start
-                    && previous.charAt(end - 1) == value.charAt(replacementEnd - 1)) {
-                end--;
-                replacementEnd--;
-            }
-            if (end > start && end < previous.length() && Character.isLowSurrogate(previous.charAt(end))
-                    && Character.isHighSurrogate(previous.charAt(end - 1))) {
-                end++;
-                replacementEnd++;
-            }
-            for (CharacterStyle span : text.getSpans(0, text.length(), CharacterStyle.class)) {
-                int from = text.getSpanStart(span), to = text.getSpanEnd(span);
-                if (from < 0 || to <= from || text.charAt(from) != '@') continue;
-                // Even replacing identical mention characters would remove an exclusive span
-                // before TikTok's watcher runs. Never let a body edit overlap it.
-                if (from < end && to > start) return false;
-                if (start == to && (text.getSpanFlags(span) & Spanned.SPAN_POINT_MARK_MASK)
-                        != Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) return false;
-            }
-            CharSequence replacement = value.substring(start, replacementEnd);
-            String expected = replacement.toString();
-            InputFilter[] filters = text.getFilters();
-            if (filter) {
-                try {
-                    for (InputFilter inputFilter : filters) {
-                        CharSequence result = inputFilter.filter(replacement, 0, replacement.length(), text, start, end);
-                        if (result != null) replacement = result;
-                    }
-                } catch (RuntimeException rejected) { return false; }
-                if (!expected.contentEquals(replacement)) return false;
-            }
-            // Evaluate the filter chain exactly once, before publishing any edit to native
-            // watchers. A rejecting/truncating filter must never temporarily erase a reply.
-            InputFilter[] unfiltered = new InputFilter[0];
-            text.setFilters(unfiltered);
-            try { text.replace(start, end, replacement); }
-            finally {
-                if (text.getFilters() == unfiltered) text.setFilters(filters);
-            }
-            return value.contentEquals(text);
-        }
-
-        private int replyPrefixLength(Editable text) {
-            int end = 0;
-            if (text.length() == 0 || text.charAt(0) != '@') return end;
-            for (CharacterStyle span : text.getSpans(0, text.length(), CharacterStyle.class)) {
-                if (text.getSpanStart(span) == 0 && (text.getSpanFlags(span) & Spanned.SPAN_POINT_MARK_MASK)
-                        == Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) end = Math.max(end, text.getSpanEnd(span));
-            }
-            while (end > 0 && end < text.length() && Character.isWhitespace(text.charAt(end))) end++;
-            return end;
-        }
-
-        void cancel() {
-            revision++;
-            if (pending != null) pending.cancel();
-            pending = null;
-            busy = false;
-            draft.cancelPending();
-            refresh();
-        }
-
-        void remove() {
-            removed = true;
-            visible = false;
-            toolbar.stop();
-            cancel();
-            unwatch();
-            EditText edit = input.get();
-            if (edit != null) { edit.removeTextChangedListener(this); edit.removeOnAttachStateChangeListener(this); }
-            if (toolbar.getParent() instanceof ViewGroup) ((ViewGroup) toolbar.getParent()).removeView(toolbar);
-        }
-
-        @Override public void afterTextChanged(Editable text) {
-            // The IME or host can publish the same characters again. Only a real text
-            // change relinquishes this draft's pending result or accepted restoration.
-            if (changing || draft.matches(text.toString())) return;
-            draft.invalidate();
-            undo.setVisibility(View.GONE);
-            if (busy) cancel();
-        }
-        @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
-        @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
-        @Override public void onViewAttachedToWindow(View view) {
-            if (!removed && view instanceof EditText) attachToolbar((EditText) view);
-        }
-        @Override public void onViewDetachedFromWindow(View view) {
-            visible = false;
-            cancel();
-            unwatch();
-            if (toolbar.getParent() instanceof ViewGroup) {
-                ViewGroup parent = (ViewGroup) toolbar.getParent();
-                // Android may still be walking this root's children during window teardown.
-                // Removing our decor sibling here would mutate that traversal's child array.
-                MAIN.post(() -> {
-                    EditText edit = input.get();
-                    if (toolbar.getParent() == parent
-                            && (removed || edit == null || !edit.isAttachedToWindow())) {
-                        parent.removeView(toolbar);
-                    }
-                });
-            }
-        }
-    }
-
     static String label(Context context, String chinese, String english) {
         return "zh".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage()) ? chinese : english;
     }
 
-    private static int dp(Context context, int value) {
+    static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
-    private static void toast(Context context, String text) { Toast.makeText(context, text, Toast.LENGTH_SHORT).show(); }
+    static void toast(Context context, String text) { Toast.makeText(context, text, Toast.LENGTH_SHORT).show(); }
     private static String incomingFailure(Context context, Throwable error) {
         if (error instanceof SocketTimeoutException) return label(context, "翻译超时", "Translation timed out");
         if (error instanceof java.util.concurrent.RejectedExecutionException) {
@@ -1244,7 +1185,7 @@ final class LiveTranslation {
         return label(context, "翻译失败", "Translation failed");
     }
 
-    private static String failure(Context context, Throwable error) {
+    static String failure(Context context, Throwable error) {
         if (error instanceof SocketTimeoutException) return label(context, "翻译超时，原文已保留", "Translation timed out; your draft is unchanged");
         if (error instanceof AiTranslationClient.TranslationException) {
             int status = ((AiTranslationClient.TranslationException) error).status;

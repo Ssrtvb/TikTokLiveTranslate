@@ -14,6 +14,7 @@ import android.util.DisplayMetrics;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import java.io.File;
@@ -26,8 +27,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static com.ssrtvb.tiktoklivetranslate.LiveTranslationInstrumentation.check;
 
-/** Real English settings/help navigation with process-scoped larger text and no requests. */
-final class LiveTranslationHelpChecks {
+/** English compact controls, purpose-only info sheets and larger-text layout without API calls. */
+final class LiveTranslationSimpleSettingsChecks {
     private final Instrumentation instrumentation;
     private ModSettingsActivity activity;
     private Resources fontResources;
@@ -36,10 +37,10 @@ final class LiveTranslationHelpChecks {
     private boolean originalSaving;
     private boolean savingCaptured;
 
-    private LiveTranslationHelpChecks(Instrumentation instrumentation) { this.instrumentation = instrumentation; }
+    private LiveTranslationSimpleSettingsChecks(Instrumentation instrumentation) { this.instrumentation = instrumentation; }
 
     static void run(Instrumentation instrumentation) throws Exception {
-        new LiveTranslationHelpChecks(instrumentation).run();
+        new LiveTranslationSimpleSettingsChecks(instrumentation).run();
     }
 
     @SuppressWarnings("deprecation")
@@ -87,9 +88,15 @@ final class LiveTranslationHelpChecks {
                         "larger font increases actual production label pixels");
                 for (String group : new String[]{"Incoming comments", "Composer translation", "Display and history", "General settings"})
                     text(page(), group);
+                for (String control : new String[]{"Incoming model", "Outgoing model", "Translation text size", "Auto retry"})
+                    text(page(), control);
+                noHelp(page());
                 return null;
             });
             screenshot("main");
+            purposeInfo("Translate incoming comments");
+            purposeInfo("Translate my own comments");
+            purposeInfo("Composer translation button");
             click("Translation history settings");
             ui(() -> {
                 text(page(), "Record limit");
@@ -97,6 +104,9 @@ final class LiveTranslationHelpChecks {
                 text(page(), "When to clear");
                 text(page(), AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit()
                         ? "Clear when leaving the live room" : "Keep until the TikTok process ends");
+                noHelp(page());
+                check(!visibleText(page()).contains("memory") && !visibleText(page()).contains("cleanup."),
+                        "history controls have no storage implementation paragraph");
                 layouts(page(), false);
                 return null;
             });
@@ -120,55 +130,210 @@ final class LiveTranslationHelpChecks {
                 activity.onBackPressed();
                 return null;
             });
-            View history = ui(this::page);
-            click("About history retention");
-            ui(() -> {
-                for (String section : new String[]{"History retention", "What is retained", "When records clear", "Count and capacity", "Memory only"})
-                    text(page(), section);
-                layouts(page(), true);
-                return null;
-            });
-            screenshot("help");
             back();
-            ui(() -> { check(page() == history, "history help returns to the same settings page"); return null; });
+            click("Reveal translations gradually");
+            ui(() -> { noHelp(page()); layouts(page(), false); return null; });
+            purposeInfo("Enable gradual reveal");
             back();
             click("Translation prompt");
+            String savedPrompt = ui(AiTranslationSettings::promptTemplate);
             EditText editor = ui(() -> first(page(), EditText.class));
-            String draft = "Unsaved prompt {targetLanguage}";
-            ui(() -> { check(editor != null, "prompt editor is present"); editor.setText(draft); editor.setSelection(2, 9); return null; });
-            click("Using prompts");
-            ui(() -> { text(page(), "Rules that remain active"); layouts(page(), true); return null; });
-            back();
+            String draft = "Use natural conversational wording.";
             ui(() -> {
+                check(editor != null, "prompt editor is present");
+                check(!visibleLabels(page()).contains("{targetLanguage}"), "prompt editor no longer advertises a target variable");
+                noHelp(page());
+                editor.setText(draft);
+                editor.setSelection(2, 9);
                 check(first(page(), EditText.class) == editor && draft.contentEquals(editor.getText()),
-                        "returning from help preserves the unsaved prompt editor and draft");
-                check(editor.getSelectionStart() == 2 && editor.getSelectionEnd() == 9, "help preserves the prompt selection");
+                        "ordinary prompt editing retains the editor and unsaved draft");
+                check(editor.getSelectionStart() == 2 && editor.getSelectionEnd() == 9, "prompt keeps its real selection");
                 return null;
             });
+            screenshot("prompt");
             back();
+            ui(() -> { check(savedPrompt.equals(AiTranslationSettings.promptTemplate()), "Back does not save a prompt draft"); return null; });
+            click("Languages to skip");
+            ui(() -> { noHelp(sheet()); layouts(sheet(), false); activity.onBackPressed(); return null; });
+            retryControls();
+            textSizeControls();
+            separateModels();
             click("More");
-            click("Usage help");
             ui(() -> {
-                for (String group : new String[]{"Getting started", "Comments and composer", "Display and history", "Services and troubleshooting"})
+                for (String group : new String[]{"About", "Settings backup", "Reset"})
                     text(page(), group);
+                noHelp(page());
                 layouts(page(), true);
                 return null;
             });
-            View index = ui(this::page);
-            click("History retention");
-            ui(() -> { text(page(), "Count and capacity"); layouts(page(), true); return null; });
-            back();
-            ui(() -> { check(page() == index, "shared history help returns to its directory"); return null; });
+            screenshot("more");
         } finally {
             ui(() -> {
                 application.unregisterActivityLifecycleCallbacks(largeText);
                 if (activity != null) activity.finish();
                 if (savingCaptured) field("saving").setBoolean(null, originalSaving);
                 if (fontResources != null) fontResources.updateConfiguration(originalConfiguration, originalMetrics);
-                check(before.equals(AiTranslationSettings.exportPublic()), "English help navigation never changes saved settings");
+                check(AiTranslationSettings.importPublic(before), "English controls restore their saved settings");
+                check(before.equals(AiTranslationSettings.exportPublic()), "English controls leave saved settings unchanged after cleanup");
                 return null;
             });
         }
+    }
+
+    private void purposeInfo(String label) throws Exception {
+        String before = ui(AiTranslationSettings::exportPublic);
+        Toggle toggle = ui(() -> first(clickable(text(page(), label)), Toggle.class));
+        check(toggle != null, "purpose info belongs to a real switch: " + label);
+        boolean checked = ui(toggle::checked);
+        String description = ui(() -> {
+            ImageView info = first(clickable(text(page(), label)), ImageView.class);
+            check(info != null && info.getContentDescription() != null, "English purpose info is available: " + label);
+            String value = info.getContentDescription().toString();
+            check(!value.isEmpty() && !value.contains("\n") && value.length() <= 160,
+                    "info contains one short purpose statement: " + label);
+            String normalized = value.toLowerCase(java.util.Locale.ROOT);
+            for (String detail : new String[]{"cache", "process", "binding", "protocol", "bcp 47", "memory"})
+                check(!normalized.contains(detail), "purpose info excludes implementation details: " + label);
+            check(info.performClick(), "English info control opens: " + label);
+            return value;
+        });
+        instrumentation.waitForIdleSync();
+        ui(() -> {
+            text(sheet(), description);
+            layouts(sheet(), true);
+            check(toggle.checked() == checked, "reading info does not change the switch");
+            check(before.equals(AiTranslationSettings.exportPublic()), "reading info does not change any setting");
+            return null;
+        });
+        if ("Enable gradual reveal".equals(label)) screenshot("help");
+        back();
+    }
+
+    private void retryControls() throws Exception {
+        ui(() -> { AiTranslationSettings.setAutoRetryEnabled(true); AiTranslationSettings.setAutoRetryCount(1); return null; });
+        instrumentation.waitForIdleSync();
+        click("Auto retry count");
+        ui(() -> {
+            check(first(sheet(), Toggle.class) == null, "retry count uses the existing radio selector");
+            for (int count = 1; count <= 5; count++) {
+                String label = count + (count == 1 ? " retry" : " retries");
+                text(sheet(), label);
+            }
+            check(clickable(text(sheet(), "1 retry")).isSelected(), "one auto retry is initially selected");
+            check(find(sheet(), "0") == null && find(sheet(), "6") == null, "retry count only offers one to five attempts");
+            clickSheet("5 retries");
+            check(AiTranslationSettings.autoRetryCount() == 5, "five auto retries can be selected through the UI");
+            return null;
+        });
+        instrumentation.waitForIdleSync();
+        click("Auto retry");
+        ui(() -> {
+            check(!AiTranslationSettings.autoRetryEnabled(), "auto retry can be disabled");
+            TextView count = find(page(), "Auto retry count");
+            check(count == null || !count.isShown(), "disabled auto retry hides its count selector");
+            return null;
+        });
+        click("Auto retry");
+        ui(() -> { check(AiTranslationSettings.autoRetryEnabled(), "auto retry can be enabled again"); return null; });
+        click("Auto retry count");
+        ui(() -> {
+            check(clickable(text(sheet(), "5 retries")).isSelected(), "auto retry retains the selected count when reenabled");
+            clickSheet("1 retry");
+            check(AiTranslationSettings.autoRetryCount() == 1, "one extra attempt remains the default choice");
+            return null;
+        });
+        instrumentation.waitForIdleSync();
+    }
+
+    private void textSizeControls() throws Exception {
+        ui(() -> { AiTranslationSettings.setTranslationTextSizePercent(90); return null; });
+        instrumentation.waitForIdleSync();
+        click("Translation text size");
+        ui(() -> {
+            check(clickable(text(sheet(), "90% (default)")).isSelected(), "text size selector marks the current default");
+            clickSheet("125%");
+            check(AiTranslationSettings.translationTextSizePercent() == 125, "translation text size is saved through its selector");
+            return null;
+        });
+        instrumentation.waitForIdleSync();
+        click("Translation text size");
+        ui(() -> {
+            check(clickable(text(sheet(), "125%")).isSelected(), "selected text size reopens checked");
+            noHelp(sheet());
+            layouts(sheet(), false);
+            activity.onBackPressed();
+            return null;
+        });
+        screenshot("text-size");
+    }
+
+    private void separateModels() throws Exception {
+        final String incoming = "UI incoming model", outgoing = "UI outgoing model";
+        ui(() -> {
+            AiTranslationSettings.save(new AiTranslationSettings.Profile("compact-ui-incoming", incoming,
+                    AiTranslationSettings.OPENAI, "http://127.0.0.1:1/v1", "ui-incoming", ""));
+            AiTranslationSettings.save(new AiTranslationSettings.Profile("compact-ui-outgoing", outgoing,
+                    AiTranslationSettings.OPENAI, "http://127.0.0.1:1/v1", "ui-outgoing", ""));
+            return null;
+        });
+        instrumentation.waitForIdleSync();
+        click("Incoming model");
+        ui(() -> { clickSheet(incoming); return null; });
+        instrumentation.waitForIdleSync();
+        click("Outgoing model");
+        ui(() -> {
+            clickSheet(outgoing);
+            check(AiTranslationSettings.active(false).id.equals("compact-ui-incoming"), "incoming choice remains independent");
+            check(AiTranslationSettings.active(true).id.equals("compact-ui-outgoing"), "composer uses its own selected model");
+            return null;
+        });
+        instrumentation.waitForIdleSync();
+        click("Incoming model");
+        ui(() -> {
+            check(clickable(text(sheet(), incoming)).isSelected(), "incoming model selector preserves its selection");
+            clickSheet(outgoing);
+            check(AiTranslationSettings.active(false).id.equals(AiTranslationSettings.active(true).id),
+                    "both directions may intentionally use the same model");
+            return null;
+        });
+        instrumentation.waitForIdleSync();
+    }
+
+    private View sheet() throws Exception {
+        View value = (View) field("sheet").get(activity);
+        check(value != null && value.isShown(), "English settings sheet is present");
+        return value;
+    }
+
+    private void clickSheet(String label) throws Exception {
+        View target = clickable(text(sheet(), label));
+        target.requestRectangleOnScreen(new Rect(0, 0, target.getWidth(), target.getHeight()), true);
+        check(target.performClick(), "English selector option is clickable: " + label);
+    }
+
+    private static void noHelp(View root) {
+        String value = visibleText(root);
+        for (String label : new String[]{"Usage help", "About history retention", "About display and streaming",
+                "Using prompts", "Services and models help", "About language detection", "使用帮助"})
+            check(!value.contains(label), "removed help entry remains absent: " + label);
+    }
+
+    private static String visibleText(View view) {
+        if (view == null || !view.isShown()) return "";
+        StringBuilder value = new StringBuilder();
+        if (view instanceof TextView) value.append(((TextView) view).getText()).append('\n');
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++)
+            value.append(visibleText(((ViewGroup) view).getChildAt(i)));
+        return value.toString();
+    }
+
+    private static String visibleLabels(View view) {
+        if (view == null || !view.isShown() || view instanceof EditText) return "";
+        StringBuilder value = new StringBuilder();
+        if (view instanceof TextView) value.append(((TextView) view).getText()).append('\n');
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++)
+            value.append(visibleLabels(((ViewGroup) view).getChildAt(i)));
+        return value.toString();
     }
 
     private void click(String label) throws Exception {
@@ -219,23 +384,23 @@ final class LiveTranslationHelpChecks {
         }
         return null;
     }
-    private static void layouts(View view, boolean help) {
+    private static void layouts(View view, boolean purposeOnly) {
         if (view instanceof TextView && view.isShown() && ((TextView) view).length() > 0) {
             TextView text = (TextView) view;
             check(text.getLayout() != null && text.getLayout().getLineCount() > 0, "larger English text has a layout");
             check(text.getLayout().getHeight() <= text.getHeight() - text.getCompoundPaddingTop() - text.getCompoundPaddingBottom() + 1,
                     "larger English text is not clipped vertically: " + text.getText());
-            if (help) {
+            if (purposeOnly) {
                 String value = text.getText().toString();
-                check(!value.matches("(?s).*[\u4e00-\u9fff].*"), "English help has no untranslated Chinese");
+                check(!value.matches("(?s).*[\u4e00-\u9fff].*"), "English controls have no untranslated Chinese");
                 String normalized = value.replace(" ", "").toLowerCase(java.util.Locale.ROOT);
-                check(!normalized.contains("32mib") && !normalized.contains("lru"), "help contains user guidance without storage internals");
+                check(!normalized.contains("32mib") && !normalized.contains("lru"), "controls contain no storage internals");
                 if (text.getEllipsize() == null) for (int i = 0; i < text.getLayout().getLineCount(); i++)
-                    check(text.getLayout().getEllipsisCount(i) == 0, "English help body remains complete at larger fonts");
+                    check(text.getLayout().getEllipsisCount(i) == 0, "English control text remains complete at larger fonts");
             }
         }
         if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++)
-            layouts(((ViewGroup) view).getChildAt(i), help);
+            layouts(((ViewGroup) view).getChildAt(i), purposeOnly);
     }
     private void screenshot(String suffix) throws Exception {
         instrumentation.waitForIdleSync();

@@ -411,6 +411,36 @@ final class TranslationHistory {
             trimBatchInternal();
         }
 
+        /** Commit a successful retranslation to every retained record sharing this content. */
+        boolean replace(String text) {
+            drainCollected();
+            Entry value = root();
+            if (!value.valid() || value.result == null || text == null || text.trim().isEmpty()) return false;
+            SharedResult previous = value.result;
+            SharedResult replacement = previous.text.equals(text) ? previous : new SharedResult(previous.key, text);
+            if (value.key.content.room <= 0) {
+                value.result = replacement;
+                value.finish();
+                return true;
+            }
+            if (replacement != previous) {
+                replacement.references = previous.references;
+                results.put(replacement.key, replacement);
+                textBytes += replacement.bytes - previous.bytes;
+            }
+            // The old reveal plans refer to the previous text's character boundaries.
+            // Finish accepted records together; a future new message still gets its own clock.
+            for (Entry entry : records.values()) {
+                if (entry.result == previous) {
+                    entry.result = replacement;
+                    entry.finish();
+                }
+            }
+            if (replacement != previous) previous.references = 0;
+            trimBatchInternal();
+            return true;
+        }
+
         String display(long now) {
             Entry value = root();
             if (!value.valid()) return "";

@@ -135,6 +135,9 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             LiveTranslationIncomingChecks incomingChecks = new LiveTranslationIncomingChecks(this);
             LiveTranslationHistoryChecks historyChecks = new LiveTranslationHistoryChecks(this);
             LiveTranslationComposerChecks composerChecks = new LiveTranslationComposerChecks(this);
+            LiveTranslationControlChecks controlChecks = new LiveTranslationControlChecks(this);
+            LiveRoomControlsChecks roomChecks = new LiveRoomControlsChecks(this);
+            LiveComposerControlChecks draftControlChecks = new LiveComposerControlChecks(this);
             scenario("incomingCustomEmojiPreservesOriginalAndTranslatedImage", this::incomingCustomEmojiPreservesOriginalAndTranslatedImage);
             scenario("composerCustomEmojiPreservesEditableAndImage", this::composerCustomEmojiPreservesEditableAndImage);
             scenario("incomingStreamCustomEmojiNeverShowsPartialCode", this::incomingStreamCustomEmojiNeverShowsPartialCode);
@@ -202,6 +205,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingRecycledTextRejectsPendingResult", this::incomingRecycledTextRejectsPendingResult);
                 scenario("incomingCleanupPreservesNativeMaxLinesChange", this::incomingPreservesNativeMaxLinesChange);
                 scenario("composerTranslationAndUndo", this::composerTranslationAndUndo);
+                scenario("composerLanguageChoiceStaysInRoom", draftControlChecks::composerLanguageChoiceStaysInRoom);
+                scenario("composerUsesIndependentOutgoingModel", draftControlChecks::composerUsesIndependentOutgoingModel);
+                scenario("composerRestoreSurvivesNativeReopen", draftControlChecks::composerRestoreSurvivesNativeReopen);
+                scenario("composerRestoreRejectsChangedDraftIdentity", draftControlChecks::composerRestoreRejectsChangedDraftIdentity);
+                scenario("composerRejectsLateReplyContextChange", draftControlChecks::composerRejectsLateReplyContextChange);
                 scenario("composerUndoSurvivesIdenticalEditableRefresh", composerChecks::composerUndoSurvivesIdenticalEditableRefresh);
                 scenario("composerUndoSurvivesIdenticalTextRebind", composerChecks::composerUndoSurvivesIdenticalTextRebind);
                 scenario("composerPendingSurvivesIdenticalImeCommit", composerChecks::composerPendingSurvivesIdenticalImeCommit);
@@ -226,6 +234,34 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("composerToolbarUsesWindowCoordinatesInOffsetDialog", this::composerToolbarUsesWindowCoordinatesInOffsetDialog);
                 scenario("composerWithoutQuoteKeepsInputAnchor", this::composerWithoutQuoteKeepsInputAnchor);
                 scenario("incomingHostIntroUsesSharedChatBinder", incomingChecks::incomingHostIntroUsesSharedChatBinder);
+                scenario("manualCommentTranslatesWithAutomaticDisabled", controlChecks::manualCommentTranslatesWithAutomaticDisabled);
+                scenario("incomingForceRefreshWaitsForFreshSuccess", controlChecks::incomingForceRefreshWaitsForFreshSuccess);
+                scenario("incomingFailedForceRefreshPreservesAcceptedHistory", controlChecks::incomingFailedForceRefreshPreservesAcceptedHistory);
+                scenario("incomingPauseCancelsAutomaticButAllowsManual", controlChecks::incomingPauseCancelsAutomaticButAllowsManual);
+                scenario("incomingPauseFinishesAcceptedReveal", controlChecks::incomingPauseFinishesAcceptedReveal);
+                scenario("incomingForceRefreshSupersedesOlderSharedRequest", controlChecks::incomingForceRefreshSupersedesOlderSharedRequest);
+                scenario("incomingResumeRestartsAutomaticTranslation", controlChecks::incomingResumeRestartsAutomaticTranslation);
+                scenario("incomingAutoRetryOneRecoversAfterServerFailure", controlChecks::incomingAutoRetryOneRecoversAfterServerFailure);
+                scenario("incomingAutoRetryAppearanceChangeKeepsScheduledAttempt", controlChecks::incomingAutoRetryAppearanceChangeKeepsScheduledAttempt);
+                scenario("incomingAutoRetryLateDuplicateKeepsExhaustedBudget", controlChecks::incomingAutoRetryLateDuplicateKeepsExhaustedBudget);
+                scenario("incomingAutoRetryLimitOne", controlChecks::incomingAutoRetryLimitOne);
+                scenario("incomingAutoRetrySharedMessageLimitOne", controlChecks::incomingAutoRetrySharedMessageLimitOne);
+                scenario("incomingAutoRetryLimitFive", controlChecks::incomingAutoRetryLimitFive);
+                scenario("incomingAutoRetryDisabledMakesSingleAttempt", controlChecks::incomingAutoRetryDisabledMakesSingleAttempt);
+                scenario("incomingManualFailureNeverAutoRetries", controlChecks::incomingManualFailureNeverAutoRetries);
+                scenario("incomingAutoRetry401IsNotRepeated", controlChecks::incomingAutoRetry401IsNotRepeated);
+                scenario("incomingAutoRetry403IsNotRepeated", controlChecks::incomingAutoRetry403IsNotRepeated);
+                scenario("incomingAutoRetryHiddenCancelsScheduledAttempt", controlChecks::incomingAutoRetryHiddenCancelsScheduledAttempt);
+                scenario("incomingAutoRetryUnboundCancelsScheduledAttempt", controlChecks::incomingAutoRetryUnboundCancelsScheduledAttempt);
+                scenario("incomingAutoRetryRoomChangeCancelsScheduledAttempt", controlChecks::incomingAutoRetryRoomChangeCancelsScheduledAttempt);
+                scenario("incomingAutoRetryPauseCancelsScheduledAttempt", controlChecks::incomingAutoRetryPauseCancelsScheduledAttempt);
+                scenario("incomingAutoRetryDisabledCancelsScheduledAttempt", controlChecks::incomingAutoRetryDisabledCancelsScheduledAttempt);
+                scenario("incomingAutoRetryNetworkFailureRecovers", controlChecks::incomingAutoRetryNetworkFailureRecovers);
+                scenario("incomingAutoRetryTimeoutRecovers", controlChecks::incomingAutoRetryTimeoutRecovers);
+                scenario("incomingTextSizeUpdatesOnlyAppendedTranslation", controlChecks::incomingTextSizeUpdatesOnlyAppendedTranslation);
+                scenario("roomControlPausesWithoutChangingSavedSettings", roomChecks::roomControlPausesWithoutChangingSavedSettings);
+                scenario("roomControlTranslatesAndRetranslatesComment", roomChecks::roomControlTranslatesAndRetranslatesComment);
+                scenario("roomControlRejectsRecycledSelectionAndRemovesDialogs", roomChecks::roomControlRejectsRecycledSelectionAndRemovesDialogs);
                 scenario("incomingUnrelatedChatRowRejectsLateTranslation", incomingChecks::incomingUnrelatedChatRowRejectsLateTranslation);
                 scenario("incomingReplacedChatBodyRejectsLateTranslation", incomingChecks::incomingReplacedChatBodyRejectsLateTranslation);
                 scenario("incomingPinnedCommentSharesTranslationAcrossFolds", () -> incomingChecks.withTestClipboard(incomingChecks::incomingPinnedCommentSharesTranslationAcrossFolds));
@@ -236,7 +272,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                                 .put("message", LiveTranslationSettingsChecks.PROVIDER_ERROR_MESSAGE)).toString());
                 scenario("settingsLightNavigationConfigurationAndKeyboard", () -> LiveTranslationSettingsChecks.run(this, false, profile));
                 scenario("settingsDarkNavigationConfigurationAndKeyboard", () -> LiveTranslationSettingsChecks.run(this, true, profile));
-                scenario("settingsEnglishHelpWithLargeTextPreservesDrafts", () -> LiveTranslationHelpChecks.run(this));
+                scenario("settingsEnglishSimpleControlsWithLargeTextPreservesDrafts", () -> LiveTranslationSimpleSettingsChecks.run(this));
                 scenario("settingsMoreLightBackupImportAndReset", () -> LiveTranslationMoreChecks.run(this, false));
                 scenario("settingsMoreDarkBackupImportAndReset", () -> LiveTranslationMoreChecks.run(this, true));
             }
@@ -271,6 +307,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         ui(() -> {
             AiTranslationSettings.save(profile);
             AiTranslationSettings.select(profile.id);
+            AiTranslationSettings.select(profile.id, true);
             AiTranslationSettings.setConcurrency(1);
             AiTranslationSettings.setReceiveLanguage("zh-Hans");
             AiTranslationSettings.setExcludedReceiveLanguages(Collections.singletonList("zh-Hans"));
@@ -331,6 +368,9 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             AiTranslationSettings.setReceiveEnabled(true);
             AiTranslationSettings.setSendEnabled(true);
             AiTranslationSettings.setExcludedReceiveLanguages(Collections.singletonList("zh-Hans"));
+            AiTranslationSettings.setAutoRetryEnabled(false);
+            AiTranslationSettings.setAutoRetryCount(1);
+            AiTranslationSettings.setTranslationTextSizePercent(90);
             AiTranslationSettings.setAnimatedTranslationEnabled(true);
             AiTranslationSettings.setRevealAfterComplete(false);
             AiTranslationSettings.setRevealDurationMillis(600);

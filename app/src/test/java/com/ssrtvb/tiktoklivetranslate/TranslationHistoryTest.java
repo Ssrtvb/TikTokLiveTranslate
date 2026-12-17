@@ -206,6 +206,174 @@ public class TranslationHistoryTest {
         assertEquals(textCost(SOURCE, VALUE), history.textBytes());
     }
 
+    @Test public void retranslationReplacesSharedMessagesAndDraftWithoutCrossingRoomOrConfiguration() {
+        TranslationHistory history = new TranslationHistory(10);
+        TranslationHistory.Entry first = success(history, new Message(1, 1));
+        TranslationHistory.Entry second = success(history, new Message(1, 2));
+        TranslationHistory.ContentKey shared = first.contentKey();
+        history.acceptDraft(shared, VALUE);
+        TranslationHistory.Entry otherRoom = success(history, new Message(2, 1));
+        TranslationHistory.Entry otherConfiguration = history.entry(new Message(1, 1), 1, "other configuration", SOURCE);
+        otherConfiguration.accept(VALUE, 0, false, false, 0, "");
+        long generation = history.generation();
+
+        String replacement = "a new translation";
+        assertTrue(first.replace(replacement));
+        assertEquals(generation, history.generation());
+        assertEquals(5, history.size());
+        assertEquals(replacement, first.acceptedText());
+        assertSame(first.acceptedText(), second.acceptedText());
+        assertSame(shared, first.contentKey());
+        assertEquals(replacement, history.find(shared));
+        assertEquals(VALUE, otherRoom.acceptedText());
+        assertEquals(VALUE, otherConfiguration.acceptedText());
+        assertEquals(textCost(SOURCE, replacement) + 2 * textCost(SOURCE, VALUE), history.textBytes());
+
+        // Remove both message references. The separately retained composer success still owns the new result.
+        history.setLimit(3);
+        assertFalse(first.valid());
+        assertFalse(second.valid());
+        assertEquals(replacement, history.find(shared));
+        history.setLimit(2);
+        assertNull(history.find(shared));
+        assertEquals(2 * textCost(SOURCE, VALUE), history.textBytes());
+        history.clear();
+        assertEquals(0, history.textBytes());
+    }
+
+    @Test public void retranslationFinishesOldClocksAndNewMessagesStillAnimateIndependently() {
+        TranslationHistory history = new TranslationHistory(10);
+        TranslationHistory.Entry consumed = success(history, new Message(1, 1));
+        TranslationHistory.Entry playing = entry(history, new Message(1, 2));
+        Object playingOwner = new Object(); playing.attach(playingOwner);
+        playing.accept(VALUE, 1000, true, true, 1000, "");
+        assertEquals("abcd", playing.display(1500));
+        String replacement = "xy";
+
+        assertTrue(consumed.replace(replacement));
+        assertTrue(consumed.consumed());
+        assertTrue(playing.consumed());
+        assertFalse(consumed.animating());
+        assertFalse(playing.animating());
+        assertEquals(replacement, consumed.display(1600));
+        assertEquals(replacement, playing.display(1600));
+        playing.accept(VALUE, 1700, true, true, 1000, "");
+        assertEquals(replacement, playing.display(1700));
+
+        TranslationHistory.Entry fresh = entry(history, new Message(1, 3));
+        Object newOwner = new Object(); fresh.attach(newOwner);
+        assertNull(fresh.acceptedText());
+        assertEquals(replacement, history.find(fresh.contentKey()));
+        fresh.accept(history.find(fresh.contentKey()), 2000, true, true, 1000, "");
+        assertTrue(fresh.animating());
+        assertFalse(fresh.consumed());
+        assertEquals("", fresh.display(2000));
+        assertEquals("x", fresh.display(2500));
+        assertEquals(replacement, fresh.display(3000));
+        playing.detach(playingOwner);
+        fresh.detach(newOwner);
+    }
+
+    @Test public void repeatedRetranslationsAdjustUniqueTextCostAndReleaseEveryReference() {
+        TranslationHistory history = new TranslationHistory(10);
+        TranslationHistory.Entry first = success(history, new Message(1, 1));
+        TranslationHistory.Entry second = success(history, new Message(1, 2));
+        TranslationHistory.ContentKey shared = first.contentKey();
+        history.acceptDraft(shared, VALUE);
+        String large = "a much longer replacement than the original translation";
+        assertTrue(first.replace(large));
+        assertEquals(textCost(SOURCE, large), history.textBytes());
+        assertTrue(second.replace("x"));
+        assertEquals(textCost(SOURCE, "x"), history.textBytes());
+        assertTrue(first.replace("x"));
+        assertEquals(textCost(SOURCE, "x"), history.textBytes());
+        assertEquals(3, history.size());
+        history.setLimit(1);
+        assertEquals("x", history.find(shared));
+        history.acceptDraft(new TranslationHistory.ContentKey(1, "config", "other"), "result");
+        assertNull(history.find(shared));
+        assertEquals(textCost("other", "result"), history.textBytes());
+        history.clear();
+        assertEquals(0, history.textBytes());
+    }
+
+    @Test public void retranslationUsesNormalTextBudgetAndProtectsVisibleOwners() {
+        long budget = textCost(SOURCE, VALUE);
+        TranslationHistory history = new TranslationHistory(10, budget);
+        TranslationHistory.Entry visible = entry(history, new Message(1, 1));
+        Object owner = new Object(); visible.attach(owner);
+        visible.accept(VALUE, 0, false, false, 0, "");
+        TranslationHistory.Entry inactive = success(history, new Message(1, 2));
+        TranslationHistory.ContentKey shared = visible.contentKey();
+        String larger = VALUE + VALUE;
+        assertTrue(visible.replace(larger));
+        assertTrue(visible.valid());
+        assertFalse(inactive.valid());
+        assertEquals(1, history.size());
+        assertEquals(larger, history.find(shared));
+        assertEquals(textCost(SOURCE, larger), history.textBytes());
+        assertFalse(history.needsTrim());
+        visible.detach(owner);
+        assertFalse(visible.valid());
+        assertNull(history.find(shared));
+        assertEquals(0, history.size());
+        assertEquals(0, history.textBytes());
+    }
+
+    @Test public void replacementRejectsUnacceptedEmptyAndDisposedResultsWithoutCreatingHistory() {
+        TranslationHistory history = new TranslationHistory(10);
+        TranslationHistory.Entry accepted = success(history, new Message(1, 1));
+        TranslationHistory.Entry pending = entry(history, new Message(1, 2));
+        assertFalse(pending.replace("not an accepted retranslation"));
+        assertFalse(accepted.replace(null));
+        assertFalse(accepted.replace(""));
+        assertFalse(accepted.replace("   "));
+        assertEquals(VALUE, accepted.acceptedText());
+        assertEquals(1, history.size());
+        assertEquals(textCost(SOURCE, VALUE), history.textBytes());
+        history.clear();
+        assertFalse(accepted.replace("late result"));
+        assertFalse(pending.replace("late result"));
+        assertEquals(0, history.size());
+        assertEquals(0, history.textBytes());
+    }
+
+    @Test public void replacementThroughPromotedHandleUpdatesCanonicalEntry() {
+        TranslationHistory history = new TranslationHistory(10);
+        Message local = new Message(1, 0);
+        TranslationHistory.Entry oldHandle = success(history, local);
+        TranslationHistory.Entry canonical = success(history, new Message(1, 17));
+        local.baseMessage.messageId = 17;
+        entry(history, local);
+        assertTrue(oldHandle.sharesWith(canonical));
+        assertTrue(oldHandle.replace("new"));
+        assertEquals("new", canonical.acceptedText());
+        assertEquals("new", history.find(canonical.contentKey()));
+        assertEquals(1, history.size());
+        assertEquals(textCost(SOURCE, "new"), history.textBytes());
+        history.clear();
+        assertEquals(0, history.textBytes());
+    }
+
+    @Test public void unknownRoomReplacementStaysWithinItsEphemeralBinding() {
+        TranslationHistory history = new TranslationHistory(10);
+        Message model = new Message(0, 1);
+        TranslationHistory.Entry first = entry(history, model), second = entry(history, model);
+        Object a = new Object(), b = new Object(); first.attach(a); second.attach(b);
+        first.accept(VALUE, 0, false, false, 0, "");
+        second.accept(VALUE, 0, false, false, 0, "");
+        assertTrue(first.replace("new"));
+        assertEquals("new", first.acceptedText());
+        assertEquals(VALUE, second.acceptedText());
+        assertTrue(first.consumed());
+        assertNull(history.find(first.contentKey()));
+        assertEquals(0, history.size());
+        assertEquals(0, history.textBytes());
+        first.detach(a); second.detach(b);
+        assertFalse(first.valid());
+        assertFalse(second.valid());
+    }
+
     @Test public void capacityEvictsWholeInactiveRecordsWithoutDisruptingVisibleAnimation() {
         TranslationHistory history = new TranslationHistory(2);
         TranslationHistory.Entry one = entry(history, new Message(1, 1));

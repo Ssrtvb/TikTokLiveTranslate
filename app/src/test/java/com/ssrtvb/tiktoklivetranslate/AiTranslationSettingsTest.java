@@ -27,7 +27,7 @@ public class AiTranslationSettingsTest {
     private FakePreferences store;
 
     @Before @SuppressWarnings("unchecked") public void setup() throws Exception {
-        for (String name : new String[]{"preferences", "receive", "send", "animatedTranslation", "revealAfterComplete", "revealDurationMillis", "revealByCharacter", "displayRecordLimit", "displayRetentionMode", "translateOwnComments", "receiveLanguage", "sendLanguage", "excludedReceiveLanguages", "selected", "concurrency", "promptTemplate", "timeoutSeconds", "translationColor"}) {
+        for (String name : new String[]{"preferences", "receive", "send", "animatedTranslation", "revealAfterComplete", "revealDurationMillis", "revealByCharacter", "displayRecordLimit", "displayRetentionMode", "translateOwnComments", "receiveLanguage", "sendLanguage", "excludedReceiveLanguages", "selected", "selectedSend", "concurrency", "promptTemplate", "timeoutSeconds", "translationColor", "translationTextSizePercent", "autoRetryEnabled", "autoRetryCount"}) {
             Field field = field(name);
             original.put(name, field.get(null));
         }
@@ -48,10 +48,14 @@ public class AiTranslationSettingsTest {
         field("sendLanguage").set(null, "en");
         field("excludedReceiveLanguages").set(null, null);
         field("selected").set(null, "");
+        field("selectedSend").set(null, "");
         field("concurrency").set(null, 2);
         field("promptTemplate").set(null, AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE);
         field("timeoutSeconds").set(null, AiTranslationSettings.DEFAULT_TIMEOUT_SECONDS);
         field("translationColor").set(null, "");
+        field("translationTextSizePercent").set(null, AiTranslationSettings.DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT);
+        field("autoRetryEnabled").set(null, true);
+        field("autoRetryCount").set(null, AiTranslationSettings.DEFAULT_AUTO_RETRY_COUNT);
     }
 
     @After public void restore() throws Exception {
@@ -75,6 +79,140 @@ public class AiTranslationSettingsTest {
             assertEquals(1, AiTranslationSettings.concurrency());
             assertEquals(3, notifications.get());
         } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void translationSizeAndRetrySettingsPersistWithoutChangingRequestIdentity() {
+        assertEquals(90, AiTranslationSettings.translationTextSizePercent());
+        assertTrue(AiTranslationSettings.autoRetryEnabled());
+        assertEquals(1, AiTranslationSettings.autoRetryCount());
+        String fingerprint = AiTranslationSettings.requestOptions().fingerprint();
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            AiTranslationSettings.setTranslationTextSizePercent(125);
+            AiTranslationSettings.setTranslationTextSizePercent(125);
+            AiTranslationSettings.setAutoRetryEnabled(false);
+            AiTranslationSettings.setAutoRetryEnabled(false);
+            AiTranslationSettings.setAutoRetryCount(5);
+            AiTranslationSettings.setAutoRetryCount(5);
+            assertEquals(125, AiTranslationSettings.translationTextSizePercent());
+            assertEquals(125, store.getInt("translation_text_size_percent", 0));
+            assertFalse(AiTranslationSettings.autoRetryEnabled());
+            assertFalse(store.getBoolean("auto_retry_enabled", true));
+            assertEquals(5, AiTranslationSettings.autoRetryCount());
+            assertEquals(5, store.getInt("auto_retry_count", 0));
+            assertEquals(3, notifications.get());
+            assertEquals(fingerprint, AiTranslationSettings.requestOptions().fingerprint());
+            AiTranslationSettings.setTranslationTextSizePercent(60);
+            AiTranslationSettings.setTranslationTextSizePercent(150);
+            AiTranslationSettings.setAutoRetryCount(1);
+            assertEquals(150, AiTranslationSettings.translationTextSizePercent());
+            assertEquals(1, AiTranslationSettings.autoRetryCount());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void translationSizeAndRetryReadersKeepCorruptStorageUntouched() throws Exception {
+        java.lang.reflect.Method readInt = AiTranslationSettings.class.getDeclaredMethod("readBoundedInt",
+                SharedPreferences.class, String.class, int.class, int.class, int.class);
+        java.lang.reflect.Method readEnabled = AiTranslationSettings.class.getDeclaredMethod("readAutoRetryEnabled", SharedPreferences.class);
+        readInt.setAccessible(true);
+        readEnabled.setAccessible(true);
+        assertEquals(90, readInt.invoke(null, store, "translation_text_size_percent", 90, 60, 150));
+        assertEquals(1, readInt.invoke(null, store, "auto_retry_count", 1, 1, 5));
+        assertEquals(true, readEnabled.invoke(null, store));
+        for (int size : new int[]{60, 90, 100, 125, 150}) {
+            store.edit().putInt("translation_text_size_percent", size).apply();
+            assertEquals(size, readInt.invoke(null, store, "translation_text_size_percent", 90, 60, 150));
+        }
+        for (Object invalid : new Object[]{59, 151, "90", false, Long.MAX_VALUE}) {
+            store.values.put("translation_text_size_percent", invalid);
+            int writes = store.writes;
+            assertEquals(90, readInt.invoke(null, store, "translation_text_size_percent", 90, 60, 150));
+            assertEquals(invalid, store.values.get("translation_text_size_percent"));
+            assertEquals(writes, store.writes);
+        }
+        for (int count = 1; count <= 5; count++) {
+            store.edit().putInt("auto_retry_count", count).apply();
+            assertEquals(count, readInt.invoke(null, store, "auto_retry_count", 1, 1, 5));
+        }
+        for (Object invalid : new Object[]{0, 6, "1", true, Long.MAX_VALUE}) {
+            store.values.put("auto_retry_count", invalid);
+            int writes = store.writes;
+            assertEquals(1, readInt.invoke(null, store, "auto_retry_count", 1, 1, 5));
+            assertEquals(invalid, store.values.get("auto_retry_count"));
+            assertEquals(writes, store.writes);
+        }
+        store.edit().putBoolean("auto_retry_enabled", false).apply();
+        assertEquals(false, readEnabled.invoke(null, store));
+        for (Object invalid : new Object[]{"false", 0, Long.MAX_VALUE}) {
+            store.values.put("auto_retry_enabled", invalid);
+            int writes = store.writes;
+            assertEquals(true, readEnabled.invoke(null, store));
+            assertEquals(invalid, store.values.get("auto_retry_enabled"));
+            assertEquals(writes, store.writes);
+        }
+    }
+
+    @Test public void translationSizeAndRetryRoundTripBothBackupsAndDefaultOlderFiles() throws Exception {
+        for (boolean full : new boolean[]{false, true}) {
+            AiTranslationSettings.setTranslationTextSizePercent(125);
+            AiTranslationSettings.setAutoRetryEnabled(false);
+            AiTranslationSettings.setAutoRetryCount(4);
+            JSONObject backup = new JSONObject(full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic());
+            assertEquals(125, backup.getInt("translation_text_size_percent"));
+            assertFalse(backup.getBoolean("auto_retry_enabled"));
+            assertEquals(4, backup.getInt("auto_retry_count"));
+            AiTranslationSettings.reset();
+            assertEquals(90, AiTranslationSettings.translationTextSizePercent());
+            assertTrue(AiTranslationSettings.autoRetryEnabled());
+            assertEquals(1, AiTranslationSettings.autoRetryCount());
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertEquals(125, AiTranslationSettings.translationTextSizePercent());
+            assertFalse(AiTranslationSettings.autoRetryEnabled());
+            assertEquals(4, AiTranslationSettings.autoRetryCount());
+            assertEquals(125, store.getInt("translation_text_size_percent", 0));
+            assertFalse(store.getBoolean("auto_retry_enabled", true));
+            assertEquals(4, store.getInt("auto_retry_count", 0));
+            backup.remove("translation_text_size_percent");
+            backup.remove("auto_retry_enabled");
+            backup.remove("auto_retry_count");
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertEquals(90, AiTranslationSettings.translationTextSizePercent());
+            assertTrue(AiTranslationSettings.autoRetryEnabled());
+            assertEquals(1, AiTranslationSettings.autoRetryCount());
+        }
+    }
+
+    @Test public void invalidTranslationSizeAndRetryValuesNeverPartiallyWriteSettings() throws Exception {
+        for (int invalid : new int[]{Integer.MIN_VALUE, 59, 151, Integer.MAX_VALUE}) {
+            int writes = store.writes;
+            assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.setTranslationTextSizePercent(invalid));
+            assertEquals(writes, store.writes);
+            assertEquals(90, AiTranslationSettings.translationTextSizePercent());
+        }
+        for (int invalid : new int[]{Integer.MIN_VALUE, 0, 6, Integer.MAX_VALUE}) {
+            int writes = store.writes;
+            assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.setAutoRetryCount(invalid));
+            assertEquals(writes, store.writes);
+            assertEquals(1, AiTranslationSettings.autoRetryCount());
+        }
+        Map<String, Object[]> malformed = new LinkedHashMap<>();
+        malformed.put("translation_text_size_percent", new Object[]{59, 151, 90.5, "90", true, JSONObject.NULL, Long.MAX_VALUE});
+        malformed.put("auto_retry_count", new Object[]{0, 6, 1.5, "1", false, JSONObject.NULL, Long.MAX_VALUE});
+        malformed.put("auto_retry_enabled", new Object[]{0, "true", JSONObject.NULL, new JSONObject()});
+        for (boolean full : new boolean[]{false, true}) {
+            String snapshot = full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic();
+            for (Map.Entry<String, Object[]> entry : malformed.entrySet()) {
+                for (Object invalid : entry.getValue()) {
+                    String backup = new JSONObject(snapshot).put("receive_language", "ja").put(entry.getKey(), invalid).toString();
+                    int writes = store.writes;
+                    assertFalse(full ? AiTranslationSettings.importBackup(backup) : AiTranslationSettings.importPublic(backup));
+                    assertEquals(snapshot, full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic());
+                    assertEquals(writes, store.writes);
+                }
+            }
+        }
     }
 
     @Test public void animationSwitchPersistsWithoutChangingRequestIdentityAndNotifiesOnlyOnChanges() {
@@ -797,6 +935,141 @@ public class AiTranslationSettingsTest {
         assertNull(AiTranslationSettings.active());
     }
 
+    @Test public void outgoingModelFollowsLegacySelectionUntilAnIndependentChoiceIsSaved() {
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        AiTranslationSettings.save(profile("b", "https://other.test/v1", ""));
+        AiTranslationSettings.save(profile("c", "https://third.test/v1", ""));
+        assertEquals("a", AiTranslationSettings.active(false).id);
+        assertEquals("a", AiTranslationSettings.active(true).id);
+        AiTranslationSettings.select("b");
+        assertEquals("b", AiTranslationSettings.active(false).id);
+        assertEquals("b", AiTranslationSettings.active(true).id);
+        AiTranslationSettings.select("c", true);
+        assertEquals("b", AiTranslationSettings.active(false).id);
+        assertEquals("c", AiTranslationSettings.active(true).id);
+        assertEquals("c", store.getString("selected_send", ""));
+        AiTranslationSettings.select("a", false);
+        assertEquals("a", AiTranslationSettings.active().id);
+        assertEquals("c", AiTranslationSettings.active(true).id);
+        assertEquals("a", store.getString("selected", ""));
+        // Editing a selected model updates its settings without changing either direction.
+        AiTranslationSettings.save(profile("c", "https://third-updated.test/v1", ""));
+        assertEquals("a", AiTranslationSettings.active(false).id);
+        assertEquals("c", AiTranslationSettings.active(true).id);
+        assertEquals("https://third-updated.test/v1", AiTranslationSettings.active(true).baseUrl);
+    }
+
+    @Test public void selectingTheSameOutgoingModelStillSeparatesItFromFutureIncomingChanges() {
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        AiTranslationSettings.save(profile("b", "https://other.test/v1", ""));
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = () -> {
+            assertEquals("a", AiTranslationSettings.active(true).id);
+            assertEquals("a", store.getString("selected_send", ""));
+            notifications.incrementAndGet();
+        };
+        AiTranslationSettings.listen(listener);
+        try {
+            AiTranslationSettings.select("a", true);
+            AiTranslationSettings.select("a", true);
+            assertEquals(1, notifications.get());
+        } finally { AiTranslationSettings.unlisten(listener); }
+        AiTranslationSettings.select("b", false);
+        assertEquals("b", AiTranslationSettings.active(false).id);
+        assertEquals("a", AiTranslationSettings.active(true).id);
+    }
+
+    @Test public void invalidDirectionalSelectionDoesNotWriteOrPublishAnything() throws Exception {
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        String snapshot = AiTranslationSettings.exportPublic();
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            for (boolean outgoing : new boolean[]{false, true}) {
+                int writes = store.writes;
+                assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.select("missing", outgoing));
+                assertEquals(snapshot, AiTranslationSettings.exportPublic());
+                assertEquals(writes, store.writes);
+                assertEquals(0, notifications.get());
+            }
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void directionalModelsRoundTripBothFormatsAndMigrateOldBackups() throws Exception {
+        for (boolean full : new boolean[]{false, true}) {
+            AiTranslationSettings.reset();
+            AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+            AiTranslationSettings.save(profile("b", "https://other.test/v1", ""));
+            AiTranslationSettings.save(profile("c", "https://third.test/v1", ""));
+            AiTranslationSettings.select("b", false);
+            AiTranslationSettings.select("c", true);
+            JSONObject backup = new JSONObject(full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic());
+            assertEquals("b", backup.getString("selected"));
+            assertEquals("c", backup.getString("selected_send"));
+            AiTranslationSettings.reset();
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertEquals("b", AiTranslationSettings.active(false).id);
+            assertEquals("c", AiTranslationSettings.active(true).id);
+            assertEquals("c", store.getString("selected_send", ""));
+            backup.remove("selected_send");
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertEquals("b", AiTranslationSettings.active(false).id);
+            assertEquals("b", AiTranslationSettings.active(true).id);
+            AiTranslationSettings.select("a", false);
+            assertEquals("a", AiTranslationSettings.active(true).id);
+            assertEquals("", store.getString("selected_send", "unexpected"));
+        }
+    }
+
+    @Test public void deletingModelsPreservesTheOtherDirectionAndFallsBackWhenNeeded() {
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        AiTranslationSettings.save(profile("b", "https://other.test/v1", ""));
+        AiTranslationSettings.save(profile("c", "https://third.test/v1", ""));
+        AiTranslationSettings.select("b", false);
+        AiTranslationSettings.select("c", true);
+        AiTranslationSettings.delete("a");
+        assertEquals("b", AiTranslationSettings.active(false).id);
+        assertEquals("c", AiTranslationSettings.active(true).id);
+        AiTranslationSettings.delete("b");
+        assertEquals("c", AiTranslationSettings.active(false).id);
+        assertEquals("c", AiTranslationSettings.active(true).id);
+        AiTranslationSettings.save(profile("d", "https://fourth.test/v1", ""));
+        AiTranslationSettings.select("d", false);
+        assertEquals("c", AiTranslationSettings.active(true).id);
+        AiTranslationSettings.delete("c");
+        assertEquals("d", AiTranslationSettings.active(false).id);
+        assertEquals("d", AiTranslationSettings.active(true).id);
+        assertEquals("", store.getString("selected_send", "unexpected"));
+        AiTranslationSettings.delete("d");
+        assertNull(AiTranslationSettings.active(false));
+        assertNull(AiTranslationSettings.active(true));
+        assertEquals("", store.getString("selected", "unexpected"));
+        assertEquals("", store.getString("selected_send", "unexpected"));
+    }
+
+    @Test public void missingDirectionalModelIdsFallBackAndMalformedIdsCannotPartiallyImport() throws Exception {
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        AiTranslationSettings.save(profile("b", "https://other.test/v1", ""));
+        for (boolean full : new boolean[]{false, true}) {
+            JSONObject backup = new JSONObject(full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic());
+            backup.put("selected", "missing").put("selected_send", "also-missing");
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertEquals("a", AiTranslationSettings.active(false).id);
+            assertEquals("a", AiTranslationSettings.active(true).id);
+            assertEquals("a", store.getString("selected", ""));
+            assertEquals("", store.getString("selected_send", "unexpected"));
+            String snapshot = full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic();
+            for (Object invalid : new Object[]{false, 1, JSONObject.NULL, new JSONArray()}) {
+                String input = new JSONObject(snapshot).put("receive_language", "ja").put("selected_send", invalid).toString();
+                int writes = store.writes;
+                assertFalse(full ? AiTranslationSettings.importBackup(input) : AiTranslationSettings.importPublic(input));
+                assertEquals(snapshot, full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic());
+                assertEquals(writes, store.writes);
+            }
+        }
+    }
+
     @Test public void publicBackupsExcludeCredentialsEntirely() throws Exception {
         profiles.put("a", profile("a", "https://example.test/v1", "sensitive-api-key"));
         field("selected").set(null, "a");
@@ -1191,6 +1464,10 @@ public class AiTranslationSettingsTest {
         AiTranslationSettings.setPromptTemplate("Custom translation into {targetLanguage}");
         AiTranslationSettings.setTimeoutSeconds(41);
         AiTranslationSettings.setTranslationColor("#123456");
+        AiTranslationSettings.setTranslationTextSizePercent(125);
+        AiTranslationSettings.setAutoRetryEnabled(false);
+        AiTranslationSettings.setAutoRetryCount(4);
+        AiTranslationSettings.select("a", true);
     }
 
     private static void assertDefaults() {
@@ -1206,8 +1483,12 @@ public class AiTranslationSettingsTest {
         assertEquals(AiTranslationSettings.DEFAULT_PROMPT_TEMPLATE, AiTranslationSettings.promptTemplate());
         assertEquals(AiTranslationSettings.DEFAULT_TIMEOUT_SECONDS, AiTranslationSettings.timeoutSeconds());
         assertEquals("", AiTranslationSettings.translationColor());
+        assertEquals(90, AiTranslationSettings.translationTextSizePercent());
+        assertTrue(AiTranslationSettings.autoRetryEnabled());
+        assertEquals(1, AiTranslationSettings.autoRetryCount());
         assertTrue(AiTranslationSettings.profiles().isEmpty());
         assertNull(AiTranslationSettings.active());
+        assertNull(AiTranslationSettings.active(true));
         assertFalse(AiTranslationSettings.exportPublic().contains("sensitive-api-key"));
     }
 

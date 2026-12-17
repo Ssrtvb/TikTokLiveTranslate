@@ -5,6 +5,7 @@ import android.app.Application;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -32,6 +33,7 @@ final class LiveTranslationHooks {
     private static final String ROOM = "com.ss.android.ugc.aweme.live.LivePlayActivity";
     private static final String ROOM_FRAGMENT = "com.bytedance.android.livesdk.chatroom.ui.LivePlayFragment";
     private static final String COMPOSER = "com.bytedance.android.livesdk.chatroom.ui.LiveEmojiInputDialogFragment";
+    private static final String SENT_EVENT = "com.bytedance.android.livesdk.increase.IncreaseSDKTriggerEvent";
     private static final String INTRO = "com.bytedance.android.livesdk.model.message.LiveIntroMessage";
     private static final String PIN_HOLDER = "X.13tU";
     private static final String[] MESSAGES = {
@@ -44,10 +46,14 @@ final class LiveTranslationHooks {
     private static final Set<ClassLoader> LOADERS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Map<TextView, Bound> VISIBLE = new WeakHashMap<>();
     private static final Map<Object, ChatBinding> CHAT_BINDINGS = new WeakHashMap<>();
+    private static final NativeDraftLifecycle<LiveComposer> NATIVE_DRAFTS = new NativeDraftLifecycle<>();
     private static WeakReference<Activity> active = new WeakReference<>(null);
     private static boolean installed;
     private static boolean roomResumed;
     private static WeakReference<Object> roomFragment = new WeakReference<>(null);
+    private static WeakReference<LiveRoomControls> roomControls = new WeakReference<>(null);
+    private static long controlsRoomId;
+    private static WeakReference<Activity> controlsOwner = new WeakReference<>(null);
 
     private LiveTranslationHooks() { }
 
@@ -91,6 +97,7 @@ final class LiveTranslationHooks {
             @Override public void onActivityPaused(Activity activity) {
                 if (active.get() == activity) {
                     roomResumed = false;
+                    removeRoomControls();
                     LiveTranslation.stopRuntime();
                 }
             }
@@ -327,6 +334,9 @@ final class LiveTranslationHooks {
     private static boolean installComposer(ClassLoader loader) {
         Class<?> fragment = Hooks.findClass(COMPOSER, loader);
         if (fragment == null) return false;
+        installDraftLifecycle(fragment, "vZ", true);
+        installDraftLifecycle(fragment, "aZ", false);
+        boolean sendReady = installNativeSend(fragment, loader);
         boolean ready = false;
         for (Method method : Reflect.methods(fragment)) {
             if (!method.getName().equals("onCreateView") || !View.class.isAssignableFrom(method.getReturnType())) continue;
@@ -346,7 +356,85 @@ final class LiveTranslationHooks {
                 RuntimeLog.log("LIVE translation: composer hook=" + COMPOSER);
             }
         }
-        return ready;
+        return ready && sendReady;
+    }
+
+    /** 47.7.3 restores the saved draft in vZ, and saves then clears its editor in aZ. */
+    private static void installDraftLifecycle(Class<?> fragment, String name, boolean restoring) {
+        Method method = Reflect.method(fragment, name);
+        Field input = Reflect.field(fragment, "LLLIL");
+        if (method == null || input == null || method.getReturnType() != void.class
+                || !EditText.class.isAssignableFrom(input.getType()) || !INSTALLED.add(method)) return;
+        if (!Hooks.tryHook(method, new Hooks.Hook() {
+            @Override protected void before(Hooks.Call call) {
+                if (Looper.myLooper() != Looper.getMainLooper()) return;
+                LiveComposer composer = nativeComposer(call.thisObject);
+                if (composer == null) return;
+                if (restoring) composer.beginHostDraft(); else composer.beginHostClose();
+            }
+            @Override protected void after(Hooks.Call call) {
+                if (Looper.myLooper() != Looper.getMainLooper()) return;
+                LiveComposer composer = nativeComposer(call.thisObject);
+                if (composer == null) return;
+                if (restoring) composer.restoreHostDraft(); else composer.finishHostClose();
+            }
+        })) INSTALLED.remove(method);
+    }
+
+    private static LiveComposer nativeComposer(Object fragment) {
+        Object input = Reflect.get(fragment, "LLLIL");
+        if (!(input instanceof EditText) || !liveContext((EditText) input)) return null;
+        EditText edit = (EditText) input;
+        LiveTranslation.attachComposer(edit);
+        return LiveTranslation.composer(edit);
+    }
+
+    /** 47.7.3 emits this event only after cZ's login, protection and empty-draft checks. */
+    private static boolean installNativeSend(Class<?> fragment, ClassLoader loader) {
+        Field input = Reflect.field(fragment, "LLLIL");
+        Field channel = Reflect.field(fragment, "LLJJIJIL");
+        Class<?> event = Hooks.findClass(SENT_EVENT, loader);
+        Class<?> trigger = Hooks.findClass("X.0bmj", loader);
+        Field triggerName = trigger == null ? null : Reflect.field(trigger, "LIZIZ");
+        if (input == null || !EditText.class.isAssignableFrom(input.getType()) || channel == null
+                || !"com.bytedance.ies.sdk.datachannel.DataChannel".equals(channel.getType().getName())
+                || event == null || triggerName == null || triggerName.getType() != String.class) return false;
+        Method send, publish;
+        try {
+            send = fragment.getDeclaredMethod("cZ", int.class);
+            publish = channel.getType().getDeclaredMethod("hJ0", Class.class, Object.class);
+        } catch (NoSuchMethodException | LinkageError | SecurityException missing) {
+            return false;
+        }
+        if (send.getReturnType() != void.class || Modifier.isStatic(send.getModifiers())
+                || publish.getReturnType() != channel.getType() || Modifier.isStatic(publish.getModifiers())) return false;
+        if (!INSTALLED.contains(publish)) {
+            if (!Hooks.tryHook(publish, new Hooks.Hook() {
+                @Override protected void after(Hooks.Call call) {
+                    if (call.hasThrowable() || Looper.myLooper() != Looper.getMainLooper()
+                            || call.args.length != 2 || !trigger.isInstance(call.args[1])) return;
+                    Object name = Reflect.get(call.args[1], "LIZIZ");
+                    LiveComposer composer = NATIVE_DRAFTS.submitted(call.thisObject, call.args[0], event,
+                            name instanceof String ? (String) name : null);
+                    if (composer != null) composer.sentDraft();
+                }
+            })) return false;
+            INSTALLED.add(publish);
+        }
+        if (INSTALLED.contains(send)) return true;
+        if (!Hooks.tryHook(send, new Hooks.Hook() {
+            @Override protected void before(Hooks.Call call) {
+                if (Looper.myLooper() != Looper.getMainLooper()) return;
+                LiveComposer composer = nativeComposer(call.thisObject);
+                NATIVE_DRAFTS.begin(call, Reflect.get(call.thisObject, "LLJJIJIL"), composer);
+            }
+            @Override protected void after(Hooks.Call call) {
+                // Both normal early returns and exceptions leave no send scope behind.
+                NATIVE_DRAFTS.finish(call);
+            }
+        })) return false;
+        INSTALLED.add(send);
+        return true;
     }
 
     private static boolean installRoomLifecycle(ClassLoader loader) {
@@ -382,6 +470,7 @@ final class LiveTranslationHooks {
 
     private static void releaseRoomOwner() {
         // Prebound rows may belong to the next room. Wait for a confirmed ID before binding.
+        removeRoomControls();
         roomFragment.clear();
         LiveTranslation.stopRuntime();
     }
@@ -415,6 +504,7 @@ final class LiveTranslationHooks {
 
     static void refreshVisible() {
         if (!installed || !roomResumed) return;
+        refreshRoomControls();
         for (Map.Entry<TextView, Bound> entry : new ArrayList<>(VISIBLE.entrySet())) {
             TextView text = entry.getKey();
             Bound bound = entry.getValue();
@@ -429,6 +519,87 @@ final class LiveTranslationHooks {
                 LiveTranslation.bindIncoming(text, model, bound.original, LiveTranslation.currentRoomId(), bound.pin);
             }
         }
+    }
+
+    private static void refreshRoomControls() {
+        Activity owner = active.get();
+        long room = LiveTranslation.currentRoomId();
+        if (!roomResumed || owner == null || room <= 0) {
+            removeRoomControls();
+            return;
+        }
+        if (roomControls.get() != null && controlsOwner.get() == owner && controlsRoomId == room) return;
+        removeRoomControls();
+        WeakReference<Activity> reference = new WeakReference<>(owner);
+        LiveRoomControls controls = LiveRoomControls.attach(owner, new LiveRoomControls.Actions() {
+            @Override public boolean current() {
+                return roomResumed && reference.get() != null && active.get() == reference.get()
+                        && LiveTranslation.currentRoomId() == room;
+            }
+            @Override public boolean paused() { return LiveTranslation.incomingPaused(); }
+            @Override public boolean automaticEnabled() { return AiTranslationSettings.receiveEnabled(); }
+            @Override public void pause(boolean value) {
+                if (current()) LiveTranslation.setIncomingPaused(value);
+            }
+            @Override public List<LiveRoomControls.Comment> comments() {
+                return current() ? visibleComments(room) : Collections.emptyList();
+            }
+        });
+        roomControls = new WeakReference<>(controls);
+        if (controls != null) {
+            controlsOwner = reference;
+            controlsRoomId = room;
+        }
+    }
+
+    private static List<LiveRoomControls.Comment> visibleComments(long room) {
+        List<Map.Entry<TextView, Bound>> entries = new ArrayList<>(VISIBLE.entrySet());
+        // Use screen order, rather than WeakHashMap order, while keeping each row's original
+        // binding. A translated nickname or another identical comment is not a match key.
+        entries.sort((left, right) -> Integer.compare(top(left.getKey()), top(right.getKey())));
+        List<LiveRoomControls.Comment> comments = new ArrayList<>();
+        Set<Object> selected = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Map.Entry<TextView, Bound> entry : entries) {
+            TextView text = entry.getKey();
+            Bound bound = entry.getValue();
+            Object model = bound.model.get();
+            if (!currentSelection(text, bound, model, room) || !selected.add(model)) continue;
+            WeakReference<TextView> reference = new WeakReference<>(text);
+            boolean translated = LiveTranslation.hasAcceptedTranslation(text);
+            comments.add(new LiveRoomControls.Comment(bound.original, translated,
+                    () -> currentSelection(reference.get(), bound, bound.model.get(), room),
+                    () -> {
+                        TextView current = reference.get();
+                        Object message = bound.model.get();
+                        if (currentSelection(current, bound, message, room)) {
+                            LiveTranslation.translateComment(current, message, bound.original, room, bound.pin,
+                                    LiveTranslation.hasAcceptedTranslation(current));
+                        }
+                    }));
+        }
+        return comments;
+    }
+
+    private static int top(TextView view) {
+        Rect rect = new Rect();
+        return view != null && view.getGlobalVisibleRect(rect) ? rect.top : Integer.MAX_VALUE;
+    }
+
+    private static boolean currentSelection(TextView text, Bound bound, Object model, long room) {
+        Rect rect = new Rect();
+        return text != null && model != null && VISIBLE.get(text) == bound && inLiveRoom(text)
+                && room > 0 && LiveTranslation.currentRoomId() == room && belongsToCurrentRoom(model)
+                && text.isAttachedToWindow() && text.isShown() && text.getGlobalVisibleRect(rect)
+                && LiveTranslationPolicy.translatable(bound.original) && bound.original.equals(content(model))
+                && (bound.pin == null || bound.pin.current());
+    }
+
+    private static void removeRoomControls() {
+        LiveRoomControls controls = roomControls.get();
+        if (controls != null) controls.remove();
+        roomControls.clear();
+        controlsOwner.clear();
+        controlsRoomId = 0;
     }
 
     static Object chatModel(Object[] args, Object owner, Class<?> type) {

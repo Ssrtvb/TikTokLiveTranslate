@@ -70,7 +70,7 @@ final class LiveTranslationMoreChecks {
                 AiTranslationSettings.setSendLanguage("ja");
                 AiTranslationSettings.setExcludedReceiveLanguages(Arrays.asList("zh-Hans", "zh-Hant"));
                 AiTranslationSettings.setConcurrency(4);
-                AiTranslationSettings.setPromptTemplate("保留名字 🎈\nTranslate into {targetLanguage}");
+                AiTranslationSettings.setPromptTemplate("保留名字 🎈\nUse natural conversational wording.");
                 AiTranslationSettings.setTimeoutSeconds(25);
                 AiTranslationSettings.setTranslationColor("#3355AA");
                 AiTranslationSettings.setAnimatedTranslationEnabled(true);
@@ -99,7 +99,7 @@ final class LiveTranslationMoreChecks {
                 text(page(), "重置所有设置");
             });
             screenshot();
-            helpNavigation();
+            noHelpNavigation();
             projectLink();
             confirmationCancellation();
             File backup = exportSettings();
@@ -109,7 +109,7 @@ final class LiveTranslationMoreChecks {
             ui(() -> {
                 activity.onBackPressed();
                 text(page(), "直播翻译");
-                text(page(), fixture.name);
+                text(profileList(page()), fixture.name);
             });
         } finally {
             ui(() -> {
@@ -139,25 +139,21 @@ final class LiveTranslationMoreChecks {
         }
     }
 
-    private void helpNavigation() throws Exception {
+    private void noHelpNavigation() throws Exception {
         ui(() -> {
             View more = page();
             String settings = AiTranslationSettings.exportBackup();
-            click(page(), "使用帮助");
-            text(page(), "使用帮助");
-            for (String heading : new String[]{"开始使用", "评论和输入框", "显示与记录", "服务与常见问题"}) text(page(), heading);
-            View index = page();
-            click(page(), "记录保留规则");
-            text(page(), "记录保留规则");
+            for (String label : new String[]{"使用帮助", "记录保留规则", "翻译、复制与恢复原文"}) {
+                List<TextView> matches = new ArrayList<>();
+                collect(more, label, matches);
+                check(matches.isEmpty(), "More has no removed help navigation: " + label);
+            }
             activity.onBackPressed();
-            check(page() == index, "a help topic returns to the shared help index");
-            click(page(), "翻译、复制与恢复原文");
-            text(page(), "评论和输入框");
-            activity.onBackPressed();
-            check(page() == index, "composer help returns to the same index");
-            activity.onBackPressed();
-            check(page() == more, "the help index returns to More without rebuilding it");
-            equal(settings, AiTranslationSettings.exportBackup(), "browsing shared help changes no settings or credentials");
+            text(page(), "直播翻译");
+            text(profileList(page()), fixture.name);
+            click(page(), "更多");
+            text(page(), "更多");
+            equal(settings, AiTranslationSettings.exportBackup(), "More navigation changes no settings or credentials");
         });
     }
 
@@ -175,9 +171,13 @@ final class LiveTranslationMoreChecks {
                     String explanation = visibleText(sheet);
                     check(explanation.contains("API Key"), "confirmation explains API-key handling: " + label);
                     if ("导出设置".equals(label)) {
-                        check(explanation.contains("明文") && explanation.contains("费用")
-                                        && (explanation.contains("分享") || explanation.contains("公开")),
+                        check(explanation.contains("明文") && explanation.contains("请勿分享"),
                                 "export warns that API keys are plain text and the backup must not be shared");
+                    } else if ("导入设置".equals(label)) {
+                        check(explanation.contains("覆盖全部设置"), "import explains replacement at the action point");
+                    } else {
+                        check(explanation.contains("删除全部配置") && explanation.contains("无法撤销"),
+                                "reset explains configuration deletion at the action point");
                     }
                     click(sheet, "取消");
                     check(field("sheet").get(activity) == null, "cancel closes the confirmation: " + label);
@@ -456,6 +456,22 @@ final class LiveTranslationMoreChecks {
         Field field = ModSettingsActivity.class.getDeclaredField(name);
         field.setAccessible(true);
         return field;
+    }
+
+    private static View profileList(View view) throws Exception {
+        if (view instanceof LiveTranslationSettingsPage) {
+            Field profiles = LiveTranslationSettingsPage.class.getDeclaredField("profiles");
+            profiles.setAccessible(true);
+            return (View) profiles.get(view);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                View profiles = profileList(group.getChildAt(index));
+                if (profiles != null) return profiles;
+            }
+        }
+        return null;
     }
 
     private static void click(View root, String label) {
