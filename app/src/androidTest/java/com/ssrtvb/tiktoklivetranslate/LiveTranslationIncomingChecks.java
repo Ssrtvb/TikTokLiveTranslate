@@ -6,6 +6,8 @@ import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.graphics.PointF;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -90,7 +92,7 @@ final class LiveTranslationIncomingChecks {
                 assertClipboard(CLIP_BEFORE_COPY, "a preview never copies");
             });
             stream.finishStream.countDown();
-            fixture.await("acceptance adds the copy icon", () -> activity.comment.getText().toString().endsWith(TranslationCopyIcon.SUFFIX));
+            fixture.await("acceptance adds the copy icon", () -> hasCopyIcon(activity.comment.getText()));
             fixture.waitForIdleSync();
             fixture.incomingScreenshot("incoming-copy-completed.png");
             fixture.ui(() -> {
@@ -165,17 +167,27 @@ final class LiveTranslationIncomingChecks {
             fixture.commentEvent(now, 3, MotionEvent.ACTION_UP, icon);
             assertClipboard(CLIP_BEFORE_COPY, "batched movement history cancels a returning drag");
 
-            float edge = activity.comment.getTotalPaddingLeft() - activity.comment.getScrollX()
-                    + activity.comment.getLayout().getPrimaryHorizontal(iconOffset);
+            float left = activity.comment.getTotalPaddingLeft() - activity.comment.getScrollX();
+            float firstEdge = left + activity.comment.getLayout().getPrimaryHorizontal(iconOffset - TranslationIcon.SUFFIX.length());
+            PointF letter = new PointF(firstEdge - 1, icon.y);
+            check(!fixture.commentEvent(now, 0, MotionEvent.ACTION_DOWN, letter), "the last pixel of translated text belongs to the parent");
+            fixture.commentEvent(now, 1, MotionEvent.ACTION_UP, new PointF(firstEdge + 1, icon.y));
+
+            float edge = left + activity.comment.getLayout().getPrimaryHorizontal(iconOffset);
             PointF inside = new PointF(edge + 1, icon.y), outside = new PointF(edge - 1, icon.y);
             check(inside.x - outside.x < slop, "crossing the edge stays below touch slop");
-            check(!fixture.commentEvent(now, 0, MotionEvent.ACTION_DOWN, outside), "the adjacent text belongs to the parent");
+            check(fixture.commentEvent(now, 0, MotionEvent.ACTION_DOWN, outside), "the adjacent retranslate icon handles the press");
             fixture.commentEvent(now, 1, MotionEvent.ACTION_UP, inside);
-            assertClipboard(CLIP_BEFORE_COPY, "sliding onto the icon cannot copy");
+            assertClipboard(CLIP_BEFORE_COPY, "sliding from retranslate to copy cannot copy");
+
+            fixture.commentEvent(now, 0, MotionEvent.ACTION_DOWN, outside);
+            fixture.batchedCommentMove(now, inside, outside);
+            fixture.commentEvent(now, 3, MotionEvent.ACTION_UP, outside);
+            assertClipboard(CLIP_BEFORE_COPY, "crossing into copy and returning to retranslate cannot copy");
 
             check(fixture.commentEvent(now, 0, MotionEvent.ACTION_DOWN, inside), "the inner edge belongs to the icon");
             fixture.commentEvent(now, 1, MotionEvent.ACTION_UP, outside);
-            assertClipboard(CLIP_BEFORE_COPY, "releasing just outside the icon cannot copy");
+            assertClipboard(CLIP_BEFORE_COPY, "sliding from copy to retranslate cannot copy");
 
             fixture.commentEvent(now, 0, MotionEvent.ACTION_DOWN, inside);
             fixture.commentEvent(now, 1, MotionEvent.ACTION_MOVE, outside);
@@ -200,7 +212,12 @@ final class LiveTranslationIncomingChecks {
             fixture.commentEvent(now, 1, MotionEvent.ACTION_CANCEL, icon);
             fixture.commentEvent(now, 2, MotionEvent.ACTION_UP, icon);
             assertClipboard(CLIP_BEFORE_COPY, "a cancelled gesture cannot copy");
-
+        });
+        fixture.dispatcherBarrier();
+        equal(1, response.requests.get(), "no invalid gesture starts a retranslation");
+        fixture.ui(() -> {
+            PointF icon = fixture.commentPosition(activity.comment.length() - 1);
+            long now = SystemClock.uptimeMillis();
             CharSequence previous = activity.comment.getText();
             check(fixture.commentEvent(now, 0, MotionEvent.ACTION_DOWN, icon), "press starts on the current text");
             activity.comment.setText(new SpannableString(previous), TextView.BufferType.SPANNABLE);
@@ -295,15 +312,14 @@ final class LiveTranslationIncomingChecks {
             LiveTranslation.bindIncoming(activity.comment, lateModel, original, 1L);
         });
         fixture.await("host introduction translation", () -> fixture.incomingBody(original).equals(translated));
-        fixture.await("host introduction is complete", () ->
-                activity.comment.getText().toString().endsWith(TranslationCopyIcon.SUFFIX));
+        fixture.await("host introduction is complete", () -> hasCopyIcon(activity.comment.getText()));
         fixture.incomingScreenshot("incoming-host-intro.png");
         fixture.ui(() -> {
             fixture.assertIncomingPresentation(original, translated, 5);
             AiTranslationSettings.setReceiveEnabled(false);
             fixture.assertIncomingPresentation(original, null, 2);
             LiveTranslation.bindIncoming(activity.comment, lateModel, original, 1L);
-            fixture.assertIncomingPresentation(original, null, 2);
+            fixture.assertManualTranslationAvailable(original);
         });
         equal(1, response.requests.get(), "disabled introduction stays native on rebind");
     }
@@ -367,7 +383,7 @@ final class LiveTranslationIncomingChecks {
             fixture.dispatcherBarrier();
             fixture.await("the replacement body translates", () ->
                     incomingText(holder.body.getText()).equals(current.content + "\n" + translated)
-                    && holder.body.getText().toString().endsWith(TranslationCopyIcon.SUFFIX));
+                    && hasCopyIcon(holder.body.getText()));
             fixture.ui(() -> {
                 LiveTranslationHooks.refreshVisible();
                 equal(old.content, oldBody.getText().toString(), "the old view stays native after a visibility refresh");
@@ -468,6 +484,78 @@ final class LiveTranslationIncomingChecks {
         return (LiveTranslationRoomHistory) field.get(null);
     }
 
+    void incomingLongCommentKeepsManualActionReachable() throws Exception {
+        String original = "The first line is long enough to reach the native line limit.\n"
+                + "The second line keeps going so the inline action cannot fit anywhere on either of the "
+                + "two visible lines and must wrap beyond the native line limit even though the original "
+                + "comment itself exactly fills its allowed preview.";
+        String translated = "第一行已经达到原生行数限制。\n"
+                + "第二行继续向后延伸，使行内操作无法放进这两行可见区域，并被迫换到原生行数限制之外。";
+        boolean previousReceive = fixture.uiValue(AiTranslationSettings::receiveEnabled);
+        boolean previousAnimated = fixture.uiValue(AiTranslationSettings::animatedTranslationEnabled);
+        Message chat = new Message(original);
+        Response response = server.expect(original, translated, false);
+        try {
+            fixture.ui(() -> {
+                AiTranslationSettings.setReceiveEnabled(false);
+                AiTranslationSettings.setAnimatedTranslationEnabled(false);
+                activity.comment.setMaxLines(2);
+                fixture.setIncomingText(chat);
+                LiveTranslation.bindIncoming(activity.comment, chat, original);
+            });
+            fixture.await("a long untranslated comment exposes its inline action",
+                    () -> activity.comment.getText() instanceof Spanned
+                            && ((Spanned) activity.comment.getText())
+                            .getSpans(0, activity.comment.length(), TranslationIcon.Translate.class).length == 1);
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                check(activity.comment.getMaxLines() > 2,
+                        "the action expands the truncated row until it is reachable");
+                int icon = activity.comment.length() - 1;
+                check(activity.comment.getLayout() != null
+                                && activity.comment.getLayout().getLineForOffset(icon)
+                                < activity.comment.getMaxLines(),
+                        "the manual action occupies a visible text line");
+                activity.comment.setMaxLines(2);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                activity.comment.getViewTreeObserver().dispatchOnPreDraw();
+                check(activity.comment.getMaxLines() > 2,
+                        "a native reset of maxLines cannot strand a previously expanded action");
+                int icon = activity.comment.length() - 1;
+                check(activity.comment.getLayout() != null
+                                && activity.comment.getLayout().getLineForOffset(icon)
+                                < activity.comment.getMaxLines(),
+                        "the action remains visible after the native row allowance is reset");
+                fixture.dispatchCommentGesture(icon, true,
+                        "the row-end translate icon accepts a real touch when it was clipped by maxLines");
+            });
+            String expected = original + "\n" + translated;
+            fixture.await("the long comment translates from its inline action", () ->
+                    incomingText(activity.comment.getText()).equals("Alice: " + expected)
+                            && hasCopyIcon(activity.comment.getText()));
+            fixture.ui(() -> {
+                equal(1, response.requests.get(), "the inline action translates the long comment once");
+                check(activity.comment.getMaxLines() > 2,
+                        "the completed translation keeps its expanded line allowance");
+                LiveTranslation.unbindIncoming(activity.comment);
+                equal("Alice: " + original, activity.comment.getText().toString(),
+                        "cleanup restores the long original comment");
+                equal(2, activity.comment.getMaxLines(),
+                        "cleanup restores the original native line limit");
+            });
+        } finally {
+            response.release.countDown();
+            fixture.ui(() -> {
+                AiTranslationSettings.setReceiveEnabled(previousReceive);
+                AiTranslationSettings.setAnimatedTranslationEnabled(previousAnimated);
+                LiveTranslation.unbindIncoming(activity.comment);
+                activity.comment.setMaxLines(2);
+            });
+        }
+    }
+
     void incomingPinnedCommentSharesTranslationAcrossFolds() throws Exception {
         Message chat = new Message("Please send your song requests before the last set.");
         String partial = "请在最后一场";
@@ -497,7 +585,7 @@ final class LiveTranslationIncomingChecks {
                 body.setText("Please send…");
                 body.getViewTreeObserver().dispatchOnPreDraw();
                 expanded.body.assertManualFold(false, "pending");
-                folded.body.assertManualFold(true, "pending");
+                folded.body.assertExpandedStatus(chat.content + "\n" + fixture.progressLabel(), "pending");
             });
             response.release.countDown();
             fixture.await("all pins expose the stream preview", () ->
@@ -506,28 +594,29 @@ final class LiveTranslationIncomingChecks {
                     && incomingText(folded.body.getOriginText()).equals(chat.content + "\n" + partial));
             fixture.ui(() -> {
                 expanded.body.assertManualFold(false, "stream preview");
-                folded.body.assertManualFold(true, "stream preview");
+                folded.body.assertExpandedStatus(chat.content + "\n" + partial, "stream preview");
                 AiTranslationSettings.setTranslationColor("#6A4E9B");
                 expanded.body.assertManualFold(false, "preview color change");
-                folded.body.assertManualFold(true, "preview color change");
+                folded.body.assertExpandedStatus(chat.content + "\n" + partial, "preview color change");
             });
             response.finishStream.countDown();
             String expected = chat.content + "\n" + translated;
             fixture.await("chat and all pins finish", () -> fixture.incomingBody(chat.content).equals(translated)
                     && incomingText(body.getOriginText()).equals(expected)
-                    && body.getOriginText().toString().endsWith(TranslationCopyIcon.SUFFIX)
+                    && hasCopyIcon(body.getOriginText())
                     && incomingText(expanded.body.getOriginText()).equals(expected)
-                    && expanded.body.getOriginText().toString().endsWith(TranslationCopyIcon.SUFFIX)
+                    && hasCopyIcon(expanded.body.getOriginText())
                     && incomingText(folded.body.getOriginText()).equals(expected)
-                    && folded.body.getOriginText().toString().endsWith(TranslationCopyIcon.SUFFIX));
+                    && hasCopyIcon(folded.body.getOriginText()));
             fixture.ui(() -> {
                 fixture.assertIncomingPresentation(chat.content, translated, 5);
                 body.assertExpanded(expected);
                 expanded.body.assertManualFold(false, "completed translation");
-                folded.body.assertManualFold(true, "completed translation");
+                folded.body.assertExpanded(expected);
+                folded.body.manualFold(true);
                 AiTranslationSettings.setTranslationColor("#3B7857");
                 expanded.body.assertManualFold(false, "completed color change");
-                folded.body.assertManualFold(true, "completed color change");
+                folded.body.assertManualFold(true, "completed color change preserves the user's collapse");
                 body.setText("Please send…");
                 body.setMovementMethod(null);
                 holder.bind(); // A partial refresh leaves the native origin intact.
@@ -630,14 +719,447 @@ final class LiveTranslationIncomingChecks {
         }
     }
 
+    void incomingPinnedCommentShowsLongTranslation() throws Exception {
+        String source = "First line\nSecond line\nThird line\nFourth line\nLast line";
+        String translated = "这条译文不能被置顶卡片的展开行数上限截掉。";
+        Message chat = new Message(source);
+        server.expect(source, translated, false);
+        PinHolder holder = fixture.uiValue(() -> new PinHolder(chat));
+        try {
+            fixture.ui(() -> {
+                AiTranslationSettings.setAnimatedTranslationEnabled(false);
+                holder.bind();
+            });
+            fixture.await("the full pin is visible after native expanded-text truncation", () ->
+                    incomingText(holder.body.getText()).contains(translated) && hasCopyIcon(holder.body.getOriginText())
+                            && !holder.body.isLayoutRequested());
+            fixture.ui(() -> {
+                holder.body.measureNative();
+                holder.body.assertExpanded(source + "\n" + translated);
+                LiveTranslation.unbindIncoming(holder.body);
+                equal(5, holder.body.LLLLLILLIL, "cleanup restores the native expanded limit");
+                equal(source, holder.body.getOriginText().toString(), "cleanup restores the long original");
+            });
+        } finally {
+            fixture.ui(() -> activity.content.removeView(holder.body));
+        }
+    }
+
+    void incomingPinnedCommentRebindKeepsNativeTimer() throws Exception {
+        boolean previousReceive = fixture.uiValue(AiTranslationSettings::receiveEnabled);
+        Message old = new Message("Old request in an open pin");
+        Response pending = server.expect(old.content, "之前的置顶", true);
+        PinHolder holder = fixture.uiValue(() -> new PinHolder(old));
+        try {
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                AiTranslationSettings.setReceiveEnabled(true);
+                holder.body.armMeasureListener();
+                holder.bind();
+                holder.body.measureNative();
+                holder.body.getViewTreeObserver().dispatchOnPreDraw();
+                holder.show(new Message("A new message now owns the same holder"));
+                holder.body.armMeasureListener();
+                holder.body.foldHandler.postDelayed(holder.body.foldTask, 1800);
+                LiveTranslation.unbindIncoming(holder.body);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                check(holder.body.hasPendingFold(), "old pin cleanup cannot cancel the next message's timer");
+                equal("A new message now owns the same holder", holder.body.getOriginText().toString(),
+                        "old pin cleanup leaves the replacement's origin intact");
+            });
+        } finally {
+            pending.release.countDown();
+            fixture.ui(() -> {
+                holder.body.clearFoldTasks();
+                activity.content.removeView(holder.body);
+                AiTranslationSettings.setReceiveEnabled(previousReceive);
+            });
+        }
+    }
+
+    void incomingPinnedCommentMatchesCurrentNativeBody() throws Exception {
+        Message chat = new Message("Play the song [star] please");
+        String rendered = "Play the song ★ please";
+        String translated = "请播放这首歌。";
+        Response response = server.expect(chat.content, translated, false);
+        PinHolder holder = fixture.uiValue(() -> new PinHolder(chat, rendered));
+        try {
+            fixture.ui(() -> {
+                holder.LLJL = new PinContent(new Message("Previous pin"), rendered);
+                holder.LLJJJ.LJIIJ = holder.LLJL;
+                holder.bind();
+                check(!LiveTranslation.hasAcceptedTranslation(holder.body), "a stale presentation model is ignored");
+                equal(rendered, holder.body.getOriginText().toString(), "no pending status on the wrong message");
+                holder.LLJL = new PinContent(chat, rendered);
+                holder.LLJJJ.LJIIJ = holder.LLJL;
+                holder.bind();
+            });
+            fixture.await("the current pin translates its original chat even when the native body differs", () ->
+                    incomingText(holder.body.getOriginText()).equals(rendered + "\n" + translated)
+                            && hasCopyIcon(holder.body.getOriginText()));
+            fixture.ui(() -> {
+                equal(1, response.requests.get(), "the matched native body triggers one request");
+                LiveTranslation.unbindIncoming(holder.body);
+                equal(rendered, holder.body.getOriginText().toString(), "restores the host's rendered original");
+            });
+        } finally {
+            fixture.ui(() -> activity.content.removeView(holder.body));
+        }
+    }
+
+    void incomingPinnedCommentMatchesRenderedPlaceholder() throws Exception {
+        String source = "Pick\ufffca song for us.";
+        String rendered = "Pick a song for us.";
+        String translated = "给我们点一首歌吧。";
+        Message chat = new Message(source);
+        Response response = server.expect(source, translated, false);
+        PinHolder holder = fixture.uiValue(() -> new PinHolder(chat, "A different song request."));
+        try {
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                AiTranslationSettings.setAnimatedTranslationEnabled(false);
+                holder.bind();
+            });
+            fixture.dispatcherBarrier();
+            equal(0, response.requests.get(), "a mismatched pin remains ineligible despite a model placeholder");
+            fixture.ui(() -> {
+                holder.show(chat, rendered);
+                holder.bind();
+            });
+            String expected = rendered + "\n" + translated;
+            fixture.await("the pin translates when the host replaces a placeholder with a space", () ->
+                    incomingText(holder.body.getOriginText()).equals(expected) && hasCopyIcon(holder.body.getOriginText()));
+            fixture.ui(() -> {
+                holder.body.assertExpanded(expected);
+                equal(source, chat.content, "the request keeps the model's original placeholder");
+                equal(1, response.requests.get(), "only the matching body requests a translation");
+                LiveTranslation.unbindIncoming(holder.body);
+                equal(rendered, holder.body.getOriginText().toString(), "cleanup restores the host's normalized text");
+                equal(rendered + holder.body.getSuffix(), holder.body.getText().toString(), "cleanup preserves the host's suffix");
+            });
+        } finally {
+            fixture.ui(() -> activity.content.removeView(holder.body));
+        }
+    }
+
+    void incomingPinnedCommentShowsTranslationAfterAutoCollapse() throws Exception {
+        String source = "A collapsed song request should still show its translation.";
+        String translated = "已收起的点歌评论也应显示译文。";
+        Message chat = new Message(source);
+        Response response = server.expect(source, translated, false);
+        PinHolder holder = fixture.uiValue(() -> new PinHolder(chat));
+        int[] nativeCalls = new int[1];
+        int[] nativeUiUpdates = new int[1];
+        try {
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                AiTranslationSettings.setAnimatedTranslationEnabled(false);
+                holder.body.foldedLines = 1;
+                holder.body.autoCollapse();
+                nativeCalls[0] = holder.body.nativeMeasureCalls;
+                nativeUiUpdates[0] = holder.body.nativeFoldUiUpdates;
+                holder.body.armMeasureListener();
+                holder.bind();
+            });
+            fixture.await("a pin collapsed before translation receives its translation",
+                    () -> incomingText(holder.body.getText()).contains(translated));
+            fixture.ui(() -> holder.body.measureNative());
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                check(holder.body.getAutoExpand(), "translation temporarily expands a collapsed pin");
+                equal(nativeCalls[0] + 1, holder.body.nativeMeasureCalls,
+                        "the native one-shot measure listener runs once for its fold-control update");
+                equal(nativeUiUpdates[0] + 1, holder.body.nativeFoldUiUpdates,
+                        "the preserved native UI pass updates the fold control");
+                check(holder.body.nativeFoldArrowExpanded,
+                        "the native fold arrow follows the temporarily expanded translation");
+                check(holder.body.foldModel.LIZJ,
+                        "the deferred cancellation restores the native model fold state");
+                equal(source + "\n" + translated + TranslationIcon.SUFFIX + TranslationIcon.SUFFIX,
+                        holder.body.getOriginText().toString(), "the completed origin owns both inline actions");
+                assertIcons((Spanned) holder.body.getOriginText(),
+                        TranslationIcon.Retranslate.class, TranslationCopyIcon.class);
+                equal(source + "\n" + translated + TranslationIcon.SUFFIX + TranslationIcon.SUFFIX
+                                + holder.body.getSuffix(), holder.body.getText().toString(),
+                        "the collapsed native preview does not hide the translation");
+                LiveTranslation.unbindIncoming(holder.body);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> holder.body.measureNative());
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                equal(nativeCalls[0] + 2, holder.body.nativeMeasureCalls,
+                        "cleanup hands the one-shot measure listener back for one native UI refresh");
+                equal(nativeUiUpdates[0] + 2, holder.body.nativeFoldUiUpdates,
+                        "the restored binding refreshes its fold control");
+                check(!holder.body.nativeFoldArrowExpanded,
+                        "cleanup restores the native collapsed-arrow icon");
+                check(!holder.body.getAutoExpand(), "cleanup restores the pin's collapsed mode");
+                equal(PinBody.FOLDED_TEXT + " · Pinned", holder.body.getText().toString(),
+                        "cleanup restores the native collapsed preview");
+                equal(source, holder.body.getOriginText().toString(), "cleanup restores the original pin text");
+                check(holder.body.foldModel.LIZJ,
+                        "the model fold state remains unchanged through temporary expansion");
+            });
+        } finally {
+            fixture.ui(() -> activity.content.removeView(holder.body));
+        }
+    }
+
+    void incomingPinnedCommentCancelsNativeAutoCollapse() throws Exception {
+        String source = "A slow pinned request still stays open after the native 1.8 second auto-collapse timer.";
+        String translated = "慢速返回的置顶译文仍会在原生自动折叠后保持可见。";
+        String previousColor = fixture.uiValue(AiTranslationSettings::translationColor);
+        Message chat = new Message(source);
+        Response response = server.expect(source, translated, true);
+        PinHolder holder = fixture.uiValue(() -> new PinHolder(chat));
+        int[] nativeCalls = new int[1];
+        try {
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                AiTranslationSettings.setAnimatedTranslationEnabled(false);
+                holder.body.foldedLines = 1;
+                holder.body.autoCollapse();
+                holder.body.autoFoldEnabled = true;
+                nativeCalls[0] = holder.body.nativeMeasureCalls;
+                holder.body.armMeasureListener();
+                holder.bind();
+            });
+            fixture.await("the folded pin shows its pending status",
+                    () -> incomingText(holder.body.getOriginText()).endsWith(fixture.progressLabel()));
+            fixture.ui(() -> holder.body.measureNative());
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                check(holder.body.getAutoExpand(), "pending status temporarily expands the folded pin");
+                check(!holder.body.hasPendingFold(), "status display cancels the native delayed fold");
+                equal(nativeCalls[0] + 1, holder.body.nativeMeasureCalls,
+                        "the native one-shot listener runs once to update its fold control");
+            });
+            fixture.ui(() -> holder.body.measureNative());
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                equal(nativeCalls[0] + 1, holder.body.nativeMeasureCalls,
+                        "later progress measurements do not replay the consumed native listener");
+                check(!holder.body.hasPendingFold(), "later progress measurements keep auto fold cancelled");
+            });
+            response.release.countDown();
+            String expected = source + "\n" + translated;
+            fixture.await("the delayed translation reaches the folded pin", () ->
+                    incomingText(holder.body.getOriginText()).equals(expected) && hasCopyIcon(holder.body.getOriginText()));
+            fixture.ui(() -> {
+                holder.body.measureNative();
+                holder.body.assertExpanded(expected);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                check(!holder.body.hasPendingFold(), "completed translation cancels the native delayed fold");
+                holder.body.manualFold(true);
+                String alternate = "#6A4E9B".equals(previousColor) ? "#3B7857" : "#6A4E9B";
+                AiTranslationSettings.setTranslationColor(alternate);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                holder.body.assertManualFold(true, "manual collapse during an active translation");
+                check(!holder.body.hasPendingFold(), "manual collapse does not retain a delayed fold");
+                LiveTranslation.unbindIncoming(holder.body);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                holder.body.measureNative();
+                holder.body.assertManualFold(true, "cleanup after manual collapse");
+                equal(source, holder.body.getOriginText().toString(), "cleanup restores the pinned origin");
+            });
+        } finally {
+            response.release.countDown();
+            fixture.ui(() -> {
+                holder.body.clearFoldTasks();
+                AiTranslationSettings.setTranslationColor(previousColor);
+                activity.content.removeView(holder.body);
+            });
+        }
+    }
+
+    void incomingPinnedCommentAfterReusedExpandedHolderRemainsVisible() throws Exception {
+        String source = "A newly folded pinned request replaces an expanded item in the same holder.";
+        String translated = "同一条 view holder 换成折叠置顶后，译文仍应完整展开。";
+        Message previous = new Message("The expanded item that previously owned this recycled holder.");
+        Message current = new Message(source);
+        Response response = server.expect(source, translated, false);
+        PinHolder holder = fixture.uiValue(() -> new PinHolder(previous));
+        int[] nativeCalls = new int[1];
+        int[] nativeUiUpdates = new int[1];
+        try {
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                AiTranslationSettings.setAnimatedTranslationEnabled(false);
+                holder.show(current);
+                holder.body.reuseExpandedHolderForFoldedPin();
+                holder.body.autoFoldEnabled = true;
+                nativeCalls[0] = holder.body.nativeMeasureCalls;
+                nativeUiUpdates[0] = holder.body.nativeFoldUiUpdates;
+                holder.bind();
+            });
+            String expected = source + "\n" + translated;
+            fixture.await("the recycled holder shows the new folded pin translation", () ->
+                    incomingText(holder.body.getOriginText()).equals(expected)
+                            && hasCopyIcon(holder.body.getOriginText()));
+            fixture.ui(() -> holder.body.measureNative());
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                check(holder.body.getAutoExpand(),
+                        "a stale folded flag on a reused holder cannot collapse the translated pin");
+                equal(expected, incomingText(holder.body.getOriginText()),
+                        "the new folded pin keeps its complete translation");
+                equal(nativeCalls[0] + 1, holder.body.nativeMeasureCalls,
+                        "the reused holder runs its new native one-shot listener once");
+                equal(nativeUiUpdates[0] + 1, holder.body.nativeFoldUiUpdates,
+                        "the new binding updates the native fold control despite the stale flag");
+                check(!holder.body.hasPendingFold(), "the recycled holder's native fold timer is cancelled");
+                check(holder.body.foldModel.LIZJ,
+                        "the recycled pin retains its original model fold state");
+                LiveTranslation.unbindIncoming(holder.body);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                holder.body.measureNative();
+                check(!holder.body.getAutoExpand(), "cleanup restores the recycled holder's folded mode");
+                equal(PinBody.FOLDED_TEXT + " · Pinned", holder.body.getText().toString(),
+                        "cleanup restores the new item's folded preview");
+                equal(source, holder.body.getOriginText().toString(),
+                        "cleanup restores the new pin rather than the previous holder item");
+            });
+        } finally {
+            response.release.countDown();
+            fixture.ui(() -> {
+                holder.body.clearFoldTasks();
+                activity.content.removeView(holder.body);
+            });
+        }
+    }
+
+    void incomingPinnedCommentFoldedManualIconRemainsVisible() throws Exception {
+        String source = "A folded pinned request still exposes its translate action.";
+        String translated = "折叠的置顶评论仍显示翻译入口。";
+        boolean previousReceive = fixture.uiValue(AiTranslationSettings::receiveEnabled);
+        Message chat = new Message(source);
+        Response response = server.expect(source, translated, false);
+        int[] nativeCalls = new int[1];
+        PinHolder holder = fixture.uiValue(() -> {
+            PinHolder created = new PinHolder(chat);
+            AiTranslationSettings.setReceiveEnabled(false);
+            created.body.foldedLines = 1;
+            created.body.autoCollapse();
+            created.body.autoFoldEnabled = true;
+            nativeCalls[0] = created.body.nativeMeasureCalls;
+            created.bind();
+            return created;
+        });
+        try {
+            fixture.await("a folded pin exposes its inline translate icon", () -> {
+                CharSequence preview = holder.body.getText();
+                return preview instanceof Spanned && preview.toString().startsWith(PinBody.FOLDED_TEXT)
+                        && ((Spanned) preview).getSpans(0, preview.length(), TranslationIcon.Translate.class).length == 1;
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                equal(source, holder.body.getOriginText().toString(), "the idle icon preserves the full origin");
+                equal(nativeCalls[0] + 1, holder.body.nativeMeasureCalls, "the icon does not replay native measurement");
+                check(!holder.body.nativeFoldArrowExpanded && !holder.body.getAutoExpand(),
+                        "the icon leaves the card and arrow folded until tapped");
+                equal(0, response.requests.get(), "displaying the icon does not start a translation");
+                holder.body.setSuffix(" · New arrow");
+                holder.body.LJJZZIII();
+            });
+            fixture.await("the action follows a replacement arrow", () ->
+                    holder.body.getText().toString().endsWith(TranslationIcon.SUFFIX + " · New arrow"));
+            fixture.ui(() -> {
+                Spanned preview = (Spanned) holder.body.getText();
+                TranslationIcon[] targets = preview.getSpans(0, preview.length(), TranslationIcon.Translate.class);
+                equal(1, targets.length, "the visible preview has exactly one translate icon");
+                fixture.dispatchCommentGesture(holder.body, preview.getSpanStart(targets[0]), true,
+                        "folded pin accepts its inline translate tap");
+            });
+            String expected = source + "\n" + translated;
+            fixture.await("the folded pin translates from its inline action", () ->
+                    incomingText(holder.body.getOriginText()).equals(expected)
+                            && hasCopyIcon(holder.body.getOriginText()));
+            fixture.ui(() -> {
+                holder.body.measureNative();
+                holder.body.assertExpanded(expected);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                check(!holder.body.hasPendingFold(), "manual translation keeps the result visible");
+                LiveTranslation.unbindIncoming(holder.body);
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                holder.body.measureNative();
+                equal(nativeCalls[0] + 3, holder.body.nativeMeasureCalls,
+                        "cleanup restores the captured listener for the folded card");
+                check(!holder.body.nativeFoldArrowExpanded,
+                        "manual cleanup restores the native collapsed-arrow icon");
+                check(!holder.body.getAutoExpand(), "cleanup restores the folded pin");
+                equal(PinBody.FOLDED_TEXT + " · New arrow", holder.body.getText().toString(),
+                        "cleanup restores the folded preview and the latest native arrow");
+                equal(source, holder.body.getOriginText().toString(), "cleanup restores the manual pin origin");
+            });
+        } finally {
+            response.release.countDown();
+            fixture.ui(() -> {
+                holder.body.clearFoldTasks();
+                AiTranslationSettings.setReceiveEnabled(previousReceive);
+                activity.content.removeView(holder.body);
+            });
+        }
+    }
+
+    void incomingPinnedCommentAcceptsEitherMessageType() throws Exception {
+        AlternateMessage alternate = new AlternateMessage("Pinned model from the alternate adapter.");
+        PinHolder holder = fixture.uiValue(() -> new PinHolder((Object) alternate, alternate.content));
+        try {
+            fixture.ui(() -> {
+                check(LivePinnedComment.from(holder, holder.LLJJJ, Message.class) == null,
+                        "a pin is not incorrectly accepted as the first unrelated model type");
+                LivePinnedComment binding = holder.resolve(Message.class, AlternateMessage.class);
+                check(binding != null && binding.message() == alternate,
+                        "a pinned holder accepts the second discovered ChatMessage type");
+                equal(alternate.content, LiveTranslationHooks.content(binding.message()),
+                        "the accepted alternate model exposes content for translation binding");
+            });
+        } finally {
+            fixture.ui(() -> activity.content.removeView(holder.body));
+        }
+    }
+
     // The 47.7.3 pinned chat holder can replace the card without a preceding hide callback.
-    private static final class PinModel { boolean LJFF, LJIIJJI; }
+    private static final class PinModel {
+        boolean LIZJ = true, LJFF, LJIIJJI;
+        PinContent LJIIJ;
+    }
+
+    private static final class PinContent {
+        final Message LJIL;
+        final String rendered;
+        PinContent(Message chat, String text) { LJIL = chat; rendered = text; }
+        public CharSequence getContent() { return rendered; }
+    }
+
+    private static final class AlternateMessage {
+        final String content;
+        final LiveTranslationInstrumentation.BaseMessage baseMessage =
+                new LiveTranslationInstrumentation.BaseMessage(1L, 100001L);
+        AlternateMessage(String content) { this.content = content; }
+    }
 
     private final class PinHolder {
         final PinBody body = new PinBody(activity);
         TextView currentBody = body;
         PinModel LLJJJ;
-        Message LLJLIL;
+        PinContent LLJL;
+        Object LLJLIL;
 
         PinHolder(Message chat) { this(chat, 152); }
 
@@ -648,38 +1170,104 @@ final class LiveTranslationIncomingChecks {
             activity.content.addView(body, params);
         }
 
+        PinHolder(Object chat, String content) {
+            show(chat, content);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+            params.topMargin = fixture.dp(152);
+            activity.content.addView(body, params);
+        }
+
         public TextView V5() { return currentBody; }
+        public Runnable Y5() { return body.foldTask; }
+        public Handler a6() { return body.foldHandler; }
 
         void show(Message chat) {
+            show(chat, chat.content);
+        }
+
+        void show(Object chat, String content) {
             LLJJJ = new PinModel();
             LLJLIL = chat;
-            body.setOriginText(chat.content);
+            body.foldModel = LLJJJ;
+            body.setOriginText(content);
             body.setAutoExpand(true);
             body.expand();
         }
 
         void bind() {
-            LivePinnedComment pin = LivePinnedComment.from(this, LLJJJ, Message.class);
+            LivePinnedComment pin = resolve(Message.class, AlternateMessage.class);
             check(pin != null && pin.view() == body && pin.message() == LLJLIL, "pin resolves body and original chat");
             LiveTranslation.bindIncoming(pin.view(), pin.message(), LiveTranslationHooks.content(pin.message()),
-                    LLJLIL.baseMessage.roomId, pin);
+                    LiveTranslation.currentRoomId(), pin);
+        }
+
+        LivePinnedComment resolve(Class<?>... chatTypes) {
+            return LivePinnedComment.from(this, LLJJJ, chatTypes);
         }
     }
 
     private static final class PinBody extends TextView {
         private static final String FOLDED_TEXT = "Please send…";
+        interface MeasureListener { void invoke(); }
+
         private CharSequence origin;
         private boolean autoExpand;
+        private int foldedLines = 2;
+        public final int LLLLLILLIL;
         private boolean needsMeasurement = true;
         // Native 13xV resets its folded state during measurement when origin changes.
         public boolean LLLL = true;
         public boolean LLLLLLL = true;
+        boolean autoFoldEnabled;
+        PinModel foldModel;
+        int nativeMeasureCalls;
+        int nativeFoldUiUpdates;
+        boolean nativeFoldArrowExpanded;
+        final Handler foldHandler = new Handler(Looper.getMainLooper());
+        final Runnable foldTask = () -> {
+            if (!PinBody.this.LLLLLLL) autoCollapse();
+        };
+        final Runnable measureTask = () -> {
+            if (foldModel != null) foldModel.LIZJ = LLLLLLL;
+            if (getCanFold()) {
+                nativeFoldUiUpdates++;
+                nativeFoldArrowExpanded = !LLLLLLL;
+            }
+            if (autoFoldEnabled && getCanFold() && !PinBody.this.LLLLLLL) {
+                foldHandler.postDelayed(foldTask, 1800);
+            }
+        };
+        private MeasureListener measureListener;
         boolean failNextOriginUpdate;
 
-        PinBody(Activity activity) { super(activity); }
+        PinBody(Activity activity) {
+            super(activity);
+            LLLLLILLIL = 5;
+            armMeasureListener();
+        }
+
+        void armMeasureListener() {
+            measureListener = () -> {
+                nativeMeasureCalls++;
+                // Mirrors 13tZ.T5: the measured listener clears itself before posting
+                // ARunnableS50 on the next UI turn, which then starts the 1800ms timer.
+                setMeasureListener(null);
+                post(measureTask);
+            };
+        }
         public CharSequence getOriginText() { return origin; }
-        public CharSequence getSuffix() { return " · Pinned"; }
-        public boolean getCanFold() { return true; } // This fixture is a foldable song-request card.
+        private CharSequence suffix = " · Pinned";
+        public CharSequence getSuffix() { return suffix; }
+        public void setSuffix(CharSequence value) { suffix = value; requestLayout(); }
+        public int getFoldedLines() { return foldedLines; }
+        public void setMaxFoldedLinesWithoutRefresh(int value) { foldedLines = value; }
+        public MeasureListener getMeasureListener() { return measureListener; }
+        public void setMeasureListener(MeasureListener value) { measureListener = value; }
+        public boolean getCanFold() {
+            if (origin == null) return false;
+            String text = origin.toString();
+            return text.split("\\n", -1).length > foldedLines || text.length() > foldedLines * 24;
+        }
         public void setOriginText(CharSequence value) {
             if (failNextOriginUpdate) {
                 failNextOriginUpdate = false;
@@ -695,21 +1283,74 @@ final class LiveTranslationIncomingChecks {
         }
         public boolean getAutoExpand() { return autoExpand; }
         public void setAutoExpand(boolean value) { autoExpand = value; }
-        void expand() { setText(android.text.TextUtils.concat(origin, getSuffix())); }
+        void expand() {
+            CharSequence visible = origin;
+            int lines = 1;
+            for (int i = 0; i < origin.length(); i++) {
+                if (origin.charAt(i) == '\n' && ++lines > LLLLLILLIL) {
+                    visible = origin.subSequence(0, i);
+                    break;
+                }
+            }
+            setText(android.text.TextUtils.concat(visible, getSuffix()));
+        }
+
+        public void LJJZZIII() {
+            if (LLLLLLL) showPreview();
+            else expand();
+        }
+
+        void showPreview() {
+            setText(android.text.TextUtils.concat(FOLDED_TEXT, getSuffix()));
+        }
 
         void manualFold(boolean folded) {
             autoExpand = false;
             LLLL = false;
             LLLLLLL = folded;
+            nativeFoldArrowExpanded = !folded;
+            if (foldModel != null) foldModel.LIZJ = folded;
             needsMeasurement = true;
             requestLayout();
         }
 
+        void autoCollapse() {
+            autoExpand = false;
+            LLLL = false;
+            LLLLLLL = true;
+            nativeFoldArrowExpanded = false;
+            if (foldModel != null) foldModel.LIZJ = true;
+            needsMeasurement = true;
+            requestLayout();
+        }
+
+        void reuseExpandedHolderForFoldedPin() {
+            // 47.7.3 d6 sets initialize and autoExpand for a new item, but can retain the
+            // previous expanded card's stale folded flag until its first measurement.
+            autoExpand = false;
+            LLLL = true;
+            LLLLLLL = false;
+            if (foldModel != null) foldModel.LIZJ = true;
+            nativeFoldUiUpdates = 0;
+            armMeasureListener();
+            needsMeasurement = true;
+            requestLayout();
+        }
+
+        boolean hasPendingFold() {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && foldHandler.hasCallbacks(foldTask);
+        }
+
+        void clearFoldTasks() {
+            foldHandler.removeCallbacksAndMessages(null);
+        }
+
         @Override protected void onMeasure(int width, int height) {
             if (needsMeasurement && origin != null) {
+                if (measureListener != null) measureListener.invoke();
                 if (LLLL) LLLLLLL = getCanFold();
                 if (autoExpand) LLLLLLL = false;
-                if (LLLLLLL) setText(FOLDED_TEXT);
+                if (LLLLLLL) showPreview();
                 else expand();
                 needsMeasurement = false;
             }
@@ -726,17 +1367,26 @@ final class LiveTranslationIncomingChecks {
             measureNative();
             equal(folded, LLLLLLL, stage + " preserves the user's fold state");
             check(!LLLL && !autoExpand, stage + " keeps the manual native state");
-            equal(folded ? FOLDED_TEXT : origin.toString() + getSuffix(), getText().toString(),
+            equal((folded ? FOLDED_TEXT : origin.toString()) + getSuffix(), getText().toString(),
                     stage + " renders the selected native fold state");
         }
 
         void assertExpanded(String expected) {
             measureNative();
             equal(expected, incomingText(origin), "pin retains one complete translation");
+            assertIcons((Spanned) origin, TranslationIcon.Retranslate.class, TranslationCopyIcon.class);
             equal(origin.toString() + getSuffix(), getText().toString(), "native pin suffix follows the translation");
             Spanned text = (Spanned) getText();
             equal(1, text.getSpans(0, text.length(), TranslationCopyIcon.class).length, "expanded pin keeps its copy icon");
             check(autoExpand, "rendering preserves native auto-expand");
+        }
+
+        void assertExpandedStatus(String expected, String stage) {
+            measureNative();
+            equal(expected, incomingText(origin), stage + " pin retains the complete status");
+            equal(origin.toString() + getSuffix(), getText().toString(),
+                    stage + " keeps the status visible instead of the folded preview");
+            check(autoExpand, stage + " temporarily expands a folded pin while status text is visible");
         }
     }
 

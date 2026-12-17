@@ -5,7 +5,6 @@ import android.app.Application;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.ContextWrapper;
-import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -42,6 +41,7 @@ final class LiveTranslationHooks {
     };
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Set<Method> INSTALLED = new HashSet<>();
+    private static final Set<String> PINNED_DIAGNOSTICS = new HashSet<>();
     private static final ThreadLocal<Boolean> DISCOVERING = new ThreadLocal<>();
     private static final Set<ClassLoader> LOADERS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Map<TextView, Bound> VISIBLE = new WeakHashMap<>();
@@ -51,9 +51,6 @@ final class LiveTranslationHooks {
     private static boolean installed;
     private static boolean roomResumed;
     private static WeakReference<Object> roomFragment = new WeakReference<>(null);
-    private static WeakReference<LiveRoomControls> roomControls = new WeakReference<>(null);
-    private static long controlsRoomId;
-    private static WeakReference<Activity> controlsOwner = new WeakReference<>(null);
 
     private LiveTranslationHooks() { }
 
@@ -97,7 +94,6 @@ final class LiveTranslationHooks {
             @Override public void onActivityPaused(Activity activity) {
                 if (active.get() == activity) {
                     roomResumed = false;
-                    removeRoomControls();
                     LiveTranslation.stopRuntime();
                 }
             }
@@ -135,8 +131,9 @@ final class LiveTranslationHooks {
         try {
             // Pin UI can arrive after the ordinary chat adapter was cached as ready.
             for (String name : MESSAGES) {
-                Class<?> chat = Hooks.findClass(name, loader);
-                if (chat != null) installPinnedComments(loader, chat);
+                if (Hooks.findClass(name, loader) == null) continue;
+                installPinnedComments(loader);
+                break;
             }
             if (!LOADERS.contains(loader)) discoverAnchors(loader);
         }
@@ -283,36 +280,84 @@ final class LiveTranslationHooks {
     }
 
     /** 47.7.3: only the standard pinned-chat holder, not gift, star or commerce cards. */
-    private static void installPinnedComments(ClassLoader loader, Class<?> chat) {
+    private static void installPinnedComments(ClassLoader loader) {
         try {
-            Class<?> holder = Class.forName(PIN_HOLDER, false, loader);
-            Class<?> pinType = Class.forName("X.13qB", false, loader);
+            Class<?> holder = Hooks.findClass(PIN_HOLDER, loader);
+            if (holder == null) {
+                pinnedDiagnostic(loader, "holder " + PIN_HOLDER + " not found");
+                return;
+            }
+            Class<?> pinType = Hooks.findClass("X.13qB", loader);
+            if (pinType == null) {
+                pinnedDiagnostic(loader, "pin model X.13qB not found");
+                return;
+            }
             Method bind = pinnedBinder(holder, pinType);
             Method hide = Reflect.method(holder, "onHide");
-            if (bind.getReturnType() != void.class || hide == null || Reflect.method(holder, "V5") == null) return;
+            if (bind.getReturnType() != void.class) {
+                pinnedDiagnostic(loader, "binder " + PIN_HOLDER + "#d6 has an unexpected return type");
+                return;
+            }
+            if (hide == null || Reflect.method(holder, "V5") == null) {
+                pinnedDiagnostic(loader, "holder " + PIN_HOLDER + " is missing onHide() or V5()");
+                return;
+            }
             if (INSTALLED.add(bind) && !Hooks.tryHook(bind, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call call) {
                     if (call.hasThrowable() || Looper.myLooper() != Looper.getMainLooper()) return;
-                    LivePinnedComment pin = LivePinnedComment.from(call.thisObject, call.args[0], chat);
+                    Object pinModel = call.args.length == 0 ? null : call.args[0];
+                    Class<?>[] chatTypes = pinnedChatTypes(loader);
+                    LivePinnedComment pin = LivePinnedComment.from(call.thisObject, pinModel, chatTypes);
                     Object model = pin == null ? null : pin.message();
                     String original = content(model);
                     if (pin == null || !LiveTranslationPolicy.translatable(original)) {
+                        Object currentModel = Reflect.get(call.thisObject, "LLJLIL");
+                        if (pinModel != null && currentModel != null) {
+                            String reason = LivePinnedComment.supportsMessage(currentModel, chatTypes)
+                                    ? "current message matches a supported type, but its native body could not be bound"
+                                    : "current message type is not one of the discovered ChatMessage classes";
+                            pinnedDiagnostic(loader, reason + " (" + currentModel.getClass().getName() + ")");
+                        }
                         unbindPin(call.thisObject);
                         return;
                     }
                     bindRow(pin.view(), model, original, pin);
                 }
-            })) INSTALLED.remove(bind);
+            })) {
+                INSTALLED.remove(bind);
+                pinnedDiagnostic(loader, "could not hook " + PIN_HOLDER + "#d6");
+            } else if (INSTALLED.contains(bind)) {
+                pinnedDiagnostic(loader, "hooked " + PIN_HOLDER + "#d6");
+            }
             if (INSTALLED.add(hide) && !Hooks.tryHook(hide, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call call) {
                     if (holder.isInstance(call.thisObject) && Looper.myLooper() == Looper.getMainLooper()) {
                         unbindPin(call.thisObject);
                     }
                 }
-            })) INSTALLED.remove(hide);
-        } catch (ReflectiveOperationException | LinkageError | SecurityException ignored) {
-            // A different pinned layout must not disable normal chat.
+            })) {
+                INSTALLED.remove(hide);
+                pinnedDiagnostic(loader, "could not hook " + PIN_HOLDER + "#onHide");
+            }
+        } catch (ReflectiveOperationException | LinkageError | SecurityException incompatible) {
+            pinnedDiagnostic(loader, "pinned adapter lookup failed: " + incompatible.getClass().getSimpleName()
+                    + (incompatible.getMessage() == null ? "" : " (" + incompatible.getMessage() + ")"));
         }
+    }
+
+    /** Resolve supported models for the hook's loader at bind time, not when its hook is first installed. */
+    private static Class<?>[] pinnedChatTypes(ClassLoader loader) {
+        ArrayList<Class<?>> types = new ArrayList<>();
+        for (String name : MESSAGES) {
+            Class<?> type = Hooks.findClass(name, loader);
+            if (type != null && !types.contains(type)) types.add(type);
+        }
+        return types.toArray(new Class<?>[0]);
+    }
+
+    private static synchronized void pinnedDiagnostic(ClassLoader loader, String message) {
+        String key = System.identityHashCode(loader) + ":" + message;
+        if (PINNED_DIAGNOSTICS.add(key)) RuntimeLog.log("LIVE pinned comment: " + message);
     }
 
     // Isolate the exact binary-name lookup from Lint's Java-type inference for obfuscated classes.
@@ -470,7 +515,6 @@ final class LiveTranslationHooks {
 
     private static void releaseRoomOwner() {
         // Prebound rows may belong to the next room. Wait for a confirmed ID before binding.
-        removeRoomControls();
         roomFragment.clear();
         LiveTranslation.stopRuntime();
     }
@@ -504,7 +548,6 @@ final class LiveTranslationHooks {
 
     static void refreshVisible() {
         if (!installed || !roomResumed) return;
-        refreshRoomControls();
         for (Map.Entry<TextView, Bound> entry : new ArrayList<>(VISIBLE.entrySet())) {
             TextView text = entry.getKey();
             Bound bound = entry.getValue();
@@ -521,85 +564,12 @@ final class LiveTranslationHooks {
         }
     }
 
-    private static void refreshRoomControls() {
-        Activity owner = active.get();
-        long room = LiveTranslation.currentRoomId();
-        if (!roomResumed || owner == null || room <= 0) {
-            removeRoomControls();
-            return;
-        }
-        if (roomControls.get() != null && controlsOwner.get() == owner && controlsRoomId == room) return;
-        removeRoomControls();
-        WeakReference<Activity> reference = new WeakReference<>(owner);
-        LiveRoomControls controls = LiveRoomControls.attach(owner, new LiveRoomControls.Actions() {
-            @Override public boolean current() {
-                return roomResumed && reference.get() != null && active.get() == reference.get()
-                        && LiveTranslation.currentRoomId() == room;
-            }
-            @Override public boolean paused() { return LiveTranslation.incomingPaused(); }
-            @Override public boolean automaticEnabled() { return AiTranslationSettings.receiveEnabled(); }
-            @Override public void pause(boolean value) {
-                if (current()) LiveTranslation.setIncomingPaused(value);
-            }
-            @Override public List<LiveRoomControls.Comment> comments() {
-                return current() ? visibleComments(room) : Collections.emptyList();
-            }
-        });
-        roomControls = new WeakReference<>(controls);
-        if (controls != null) {
-            controlsOwner = reference;
-            controlsRoomId = room;
-        }
-    }
-
-    private static List<LiveRoomControls.Comment> visibleComments(long room) {
-        List<Map.Entry<TextView, Bound>> entries = new ArrayList<>(VISIBLE.entrySet());
-        // Use screen order, rather than WeakHashMap order, while keeping each row's original
-        // binding. A translated nickname or another identical comment is not a match key.
-        entries.sort((left, right) -> Integer.compare(top(left.getKey()), top(right.getKey())));
-        List<LiveRoomControls.Comment> comments = new ArrayList<>();
-        Set<Object> selected = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-        for (Map.Entry<TextView, Bound> entry : entries) {
-            TextView text = entry.getKey();
-            Bound bound = entry.getValue();
-            Object model = bound.model.get();
-            if (!currentSelection(text, bound, model, room) || !selected.add(model)) continue;
-            WeakReference<TextView> reference = new WeakReference<>(text);
-            boolean translated = LiveTranslation.hasAcceptedTranslation(text);
-            comments.add(new LiveRoomControls.Comment(bound.original, translated,
-                    () -> currentSelection(reference.get(), bound, bound.model.get(), room),
-                    () -> {
-                        TextView current = reference.get();
-                        Object message = bound.model.get();
-                        if (currentSelection(current, bound, message, room)) {
-                            LiveTranslation.translateComment(current, message, bound.original, room, bound.pin,
-                                    LiveTranslation.hasAcceptedTranslation(current));
-                        }
-                    }));
-        }
-        return comments;
-    }
-
-    private static int top(TextView view) {
-        Rect rect = new Rect();
-        return view != null && view.getGlobalVisibleRect(rect) ? rect.top : Integer.MAX_VALUE;
-    }
-
-    private static boolean currentSelection(TextView text, Bound bound, Object model, long room) {
-        Rect rect = new Rect();
-        return text != null && model != null && VISIBLE.get(text) == bound && inLiveRoom(text)
-                && room > 0 && LiveTranslation.currentRoomId() == room && belongsToCurrentRoom(model)
-                && text.isAttachedToWindow() && text.isShown() && text.getGlobalVisibleRect(rect)
-                && LiveTranslationPolicy.translatable(bound.original) && bound.original.equals(content(model))
+    static boolean currentSelection(TextView text, Object model, String original) {
+        if (model == null || !original.equals(content(model)) || !belongsToCurrentRoom(model)) return false;
+        Bound bound = VISIBLE.get(text);
+        if (bound == null) return !installed;
+        return bound.model.get() == model && bound.original.equals(original) && inLiveRoom(text)
                 && (bound.pin == null || bound.pin.current());
-    }
-
-    private static void removeRoomControls() {
-        LiveRoomControls controls = roomControls.get();
-        if (controls != null) controls.remove();
-        roomControls.clear();
-        controlsOwner.clear();
-        controlsRoomId = 0;
     }
 
     static Object chatModel(Object[] args, Object owner, Class<?> type) {

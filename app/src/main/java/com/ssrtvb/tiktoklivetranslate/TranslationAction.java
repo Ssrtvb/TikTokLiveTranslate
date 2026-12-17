@@ -13,32 +13,38 @@ import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
 
-/** One inline translation action; native links, keys and view flags keep their behavior. */
+/** Routes inline taps without replacing native links, keys or view flags. */
 final class TranslationAction implements MovementMethod {
     private final WeakReference<TextView> view;
-    private final Object target;
-    private final Runnable activate;
+    private final Object[] targets;
+    private final Runnable[] activates;
     private final Path selectionPath = new Path();
     private final Region selectionRegion = new Region();
     private final Region lineRegion = new Region();
     private MovementMethod delegate;
     private boolean clickable, longClickable, focusable, focusableInTouchMode;
     private Spanned pressedText;
+    private int pressedIndex = -1;
     private boolean cancelled;
     private float downX, downY;
     private long downTime;
     private int slop;
 
     static TranslationAction attach(TextView view, Object target, Runnable activate) {
-        TranslationAction action = new TranslationAction(view, target, activate);
+        return attach(view, new Object[]{target}, new Runnable[]{activate});
+    }
+
+    static TranslationAction attach(TextView view, Object[] targets, Runnable[] activates) {
+        TranslationAction action = new TranslationAction(view, targets, activates);
         action.ensureInstalled();
         return action;
     }
 
-    private TranslationAction(TextView view, Object target, Runnable activate) {
+    private TranslationAction(TextView view, Object[] targets, Runnable[] activates) {
+        if (targets.length != activates.length) throw new IllegalArgumentException("Missing action for span");
         this.view = new WeakReference<>(view);
-        this.target = target;
-        this.activate = activate;
+        this.targets = targets;
+        this.activates = activates;
     }
 
     /** A native partial refresh can replace its handler while retaining our decorated text. */
@@ -73,12 +79,16 @@ final class TranslationAction implements MovementMethod {
         text.setFocusable(focusable);
     }
 
-    void cancelGesture() { pressedText = null; }
+    void cancelGesture() {
+        pressedText = null;
+        pressedIndex = -1;
+    }
 
     @Override public boolean onTouchEvent(TextView widget, Spannable text, MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            pressedText = event.getPointerCount() == 1 && hits(widget, text, event.getX(), event.getY()) ? text : null;
+            pressedIndex = event.getPointerCount() == 1 ? hitIndex(widget, text, event.getX(), event.getY()) : -1;
+            pressedText = pressedIndex < 0 ? null : text;
             if (pressedText != null) {
                 cancelled = false;
                 downX = event.getX();
@@ -101,6 +111,7 @@ final class TranslationAction implements MovementMethod {
                     || leftTapArea(widget, text, event);
         }
         if (action == MotionEvent.ACTION_UP) {
+            Runnable activate = activates[pressedIndex];
             cancelGesture();
             // TextView calls View.onTouchEvent first. Cancel its posted click so this
             // action cannot also open the native reply UI on a clickable row.
@@ -114,16 +125,17 @@ final class TranslationAction implements MovementMethod {
     }
 
     private boolean leftTapArea(TextView widget, Spanned text, MotionEvent event) {
-        // Even a sub-slop trip off the icon can be hidden in a batched MOVE.
-        // Retry only needs to hit its label at the two endpoints.
-        boolean copy = target instanceof TranslationCopyIcon;
+        // Moving between adjacent icons and back can fit within touch slop in a
+        // single batched MOVE. The text retry link only checks the endpoints.
+        Object target = targets[pressedIndex];
+        boolean icon = target instanceof TranslationIcon;
         for (int i = 0; i < event.getHistorySize(); i++) {
             float x = event.getHistoricalX(i), y = event.getHistoricalY(i);
-            if (outsideSlop(x, y) || (copy && !hits(widget, text, x, y))) return true;
+            if (outsideSlop(x, y) || (icon && !hits(widget, text, target, x, y))) return true;
         }
         float x = event.getX(), y = event.getY();
-        return outsideSlop(x, y) || ((copy || event.getActionMasked() == MotionEvent.ACTION_UP)
-                && !hits(widget, text, x, y));
+        return outsideSlop(x, y) || ((icon || event.getActionMasked() == MotionEvent.ACTION_UP)
+                && !hits(widget, text, target, x, y));
     }
 
     private boolean outsideSlop(float x, float y) {
@@ -131,7 +143,14 @@ final class TranslationAction implements MovementMethod {
         return dx * dx + dy * dy > slop * slop;
     }
 
-    private boolean hits(TextView view, Spanned text, float touchX, float touchY) {
+    private int hitIndex(TextView view, Spanned text, float touchX, float touchY) {
+        for (int i = 0; i < targets.length; i++) {
+            if (hits(view, text, targets[i], touchX, touchY)) return i;
+        }
+        return -1;
+    }
+
+    private boolean hits(TextView view, Spanned text, Object target, float touchX, float touchY) {
         Layout layout = view.getLayout();
         int start = text.getSpanStart(target), end = text.getSpanEnd(target);
         if (layout == null || start < 0 || end <= start || end > layout.getText().length()) return false;

@@ -66,11 +66,11 @@ final class LiveTranslationHistoryChecks {
         }
     }
 
-    void incomingHistoryModeChangeWhilePausedKeepsCurrentRoom() throws Exception {
+    void incomingHistoryModeChangeAfterRuntimeStopKeepsCurrentRoom() throws Exception {
         String sourceA = "Previously visited room A should leave history when retention changes.";
-        String sourceB = "Paused room B keeps its successful history while retention changes.";
+        String sourceB = "Stopped room B keeps its successful history while retention changes.";
         String translatedA = "过去访问的甲房间在下次切换时重新请求。";
-        String translatedB = "当前暂停的乙房间仍保留完整成功译文。";
+        String translatedB = "当前停止运行的乙房间仍保留完整成功译文。";
         Message modelA = new Message(sourceA, 73, 5004);
         Message modelB = new Message(sourceB, 74, 5005);
         Response responseA = server.expect(sourceA, translatedA, false);
@@ -86,16 +86,16 @@ final class LiveTranslationHistoryChecks {
             fixture.await("room A completes before the visit to B", () -> fixture.incomingBody(sourceA).equals(translatedA));
             fixture.ui(() -> LiveTranslation.selectRoom(74L));
             fixture.bindPendingIncoming(modelB);
-            fixture.await("room B completes before pause", () -> fixture.incomingBody(sourceB).equals(translatedB));
+            fixture.await("room B completes before runtime stop", () -> fixture.incomingBody(sourceB).equals(translatedB));
             fixture.ui(() -> {
                 LiveTranslation.stopRuntime();
-                equal(0L, LiveTranslation.currentRoomId(), "pause releases active room ownership");
+                equal(0L, LiveTranslation.currentRoomId(), "runtime stop releases active room ownership");
                 AiTranslationSettings.setDisplayRetentionMode(AiTranslationSettings.DISPLAY_RETENTION_CLEAR_ON_EXIT);
                 LiveTranslation.selectRoom(74L);
                 Message rebound = modelB.reconstructed();
                 fixture.setIncomingText(rebound);
                 LiveTranslation.bindIncoming(activity.comment, rebound, sourceB, 74L);
-                equal(translatedB, fixture.incomingBody(sourceB), "changing mode while paused retains the last confirmed current room");
+                equal(translatedB, fixture.incomingBody(sourceB), "changing mode after runtime stop retains the last confirmed current room");
             });
             fixture.dispatcherBarrier();
             equal(1, responseB.requests.get(), "current room B is restored without another HTTP request");

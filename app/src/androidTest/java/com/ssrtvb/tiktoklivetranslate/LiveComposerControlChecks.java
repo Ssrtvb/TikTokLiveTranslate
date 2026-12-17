@@ -7,6 +7,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextPaint;
 import android.text.style.CharacterStyle;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -56,7 +57,7 @@ final class LiveComposerControlChecks {
             });
             NativeComposer current = open(source, null, false);
             nativeInput = current;
-            String target = fixture.uiValue(LiveComposer::targetLanguage);
+            String target = fixture.uiValue(AiTranslationSettings::sendLanguage);
             fixture.ui(() -> check(current.composer().translate.performClick(), "toolbar translates with the selected outgoing model"));
             awaitTranslation(current, translated);
             fixture.ui(() -> {
@@ -83,17 +84,18 @@ final class LiveComposerControlChecks {
         }
     }
 
-    void composerLanguageChoiceStaysInRoom() throws Exception {
-        String source = "快捷语言只用于这个直播间。";
-        String translated = "この配信の送信言語を選びます。";
-        String savedDefault = fixture.uiValue(AiTranslationSettings::sendLanguage);
+    void composerSharesOutgoingLanguageWithSettings() throws Exception {
+        String source = "我选择了日语。";
+        String translated = "日本語を選びました。";
+        String previousLanguage = AiTranslationSettings.sendLanguage();
+        String incoming = AiTranslationSettings.receiveLanguage();
         Response response = fixture.server.expect(source, translated, false);
         NativeComposer nativeInput = open(source, null, false);
         try {
             chooseLanguage(nativeInput, "日本語");
             fixture.ui(() -> {
-                equal("ja", LiveComposer.targetLanguage(), "language row selects the current room target");
-                equal(savedDefault, AiTranslationSettings.sendLanguage(), "room shortcut preserves the saved default");
+                equal("ja", AiTranslationSettings.sendLanguage(), "the composer saves the outgoing language");
+                equal(incoming, AiTranslationSettings.receiveLanguage(), "incoming language is independent");
                 check(nativeInput.composer().toolbar.language.getContentDescription().toString().contains("日本語"),
                         "language control announces the chosen target");
                 check(nativeInput.composer().translate.performClick(), "native toolbar starts the translation");
@@ -107,18 +109,41 @@ final class LiveComposerControlChecks {
             });
             String saved = closeNative(nativeInput);
             reopenSame(nativeInput, saved);
-            fixture.ui(() -> equal("ja", LiveComposer.targetLanguage(), "composer close keeps the room language"));
-            chooseLanguage(nativeInput, label("默认", "Default") + " · " + TranslationLanguages.name(savedDefault));
-            fixture.ui(() -> equal(savedDefault, LiveComposer.targetLanguage(), "default row returns to the saved target"));
-            chooseLanguage(nativeInput, "日本語");
             fixture.ui(() -> {
-                LiveTranslation.selectRoom(2L);
-                equal(savedDefault, LiveComposer.targetLanguage(), "a new room starts with the saved target");
-                LiveTranslation.selectRoom(1L);
-                equal(savedDefault, LiveComposer.targetLanguage(), "returning to the old room does not revive its temporary choice");
-                equal(savedDefault, AiTranslationSettings.sendLanguage(), "room transitions never rewrite the saved target");
+                TextView language = nativeInput.composer().toolbar.language;
+                equal("日本語", language.getText().toString(), "reopened composer shows the saved language");
+                AiTranslationSettings.setSendLanguage("it");
+                equal("it", language.getText().toString(), "custom settings update the open composer");
+                equal(translated, nativeInput.edit.getText().toString(), "changing language preserves the draft");
+                language.performClick();
+                Dialog dialog = languageDialog(nativeInput.composer());
+                View decor = dialog.getWindow().getDecorView();
+                findChoice(decor, label("自定义", "Custom")).performClick();
+                EditText code = (EditText) findText(decor, "it");
+                View save = findChoice(decor, label("保存", "Save"));
+                code.setText("!");
+                save.performClick();
+                check(dialog.isShowing() && code.getError() != null, "invalid language code keeps the editor open");
+                equal("it", AiTranslationSettings.sendLanguage(), "invalid code cannot replace the saved target");
+                code.setText("nl");
+                save.performClick();
+                check(!dialog.isShowing(), "saving a custom code closes the sheet");
+                equal("nl", language.getText().toString(), "the composer shows the custom code immediately");
+                equal("nl", AiTranslationSettings.sendLanguage(), "custom choice is stored in settings");
             });
-        } finally { dispose(nativeInput); }
+            chooseLanguage(nativeInput, "English");
+            fixture.ui(() -> {
+                equal("en", AiTranslationSettings.sendLanguage(), "preset replaces the custom language");
+                LiveTranslation.selectRoom(2L);
+                equal("en", AiTranslationSettings.sendLanguage(), "switching rooms keeps the selected language");
+            });
+        } finally {
+            dispose(nativeInput);
+            fixture.ui(() -> {
+                AiTranslationSettings.setSendLanguage(previousLanguage);
+                LiveTranslation.selectRoom(1L);
+            });
+        }
     }
 
     void composerRestoreSurvivesNativeReopen() throws Exception {
@@ -312,11 +337,39 @@ final class LiveComposerControlChecks {
         });
         fixture.ui(() -> {
             Dialog dialog = languageDialog(target.composer());
-            View row = findChoice(dialog.getWindow().getDecorView(), name);
+            View decor = dialog.getWindow().getDecorView();
+            View row = findChoice(decor, name);
+            check(findText(decor, label("目标语言", "Target language")) != null,
+                    "language picker uses the settings title");
+            check(row instanceof ViewGroup && row.isClickable() && row.isFocusable(),
+                    "language choice is a full row action");
+            equal(fixture.dp(54), row.getMinimumHeight(), "language choice uses the settings row height");
+            String currentName = TranslationLanguages.name(AiTranslationSettings.sendLanguage());
+            String custom = label("自定义", "Custom");
+            check(findChoice(decor, custom) != null, "the settings custom language entry is available in the composer");
+            View selected = findChoice(decor, TranslationLanguages.isPreset(AiTranslationSettings.sendLanguage())
+                    ? currentName : custom);
+            check(selected != null && selected.isSelected(), "picker marks the saved outgoing language");
+            check(findChoice(decor, label("默认", "Default") + " · " + currentName) == null,
+                    "picker offers each language once");
+            TextView language = target.composer().toolbar.language;
+            equal(currentName, language.getText().toString(),
+                    "toolbar shows only the active target name");
+            check(!language.getText().toString().contains("▾"), "language entry has no disclosure arrow");
+            check(language.getGravity() == Gravity.CENTER, "language entry text is horizontally centered");
+            check(!language.getIncludeFontPadding(), "language entry centers its visible glyphs");
+            equal(language.getPaddingLeft(), language.getPaddingRight(), "language entry has symmetric horizontal padding");
+            check(language.getPaddingLeft() > 0, "language entry keeps clear space from its edges");
+            equal(fixture.dp(56), language.getMinWidth(), "short language names keep a compact touch target");
+            equal(fixture.dp(160), language.getMaxWidth(), "language entry bounds longer translated names");
             check(row.performClick(), "language picker handles the chosen language");
             check(!dialog.isShowing(), "choosing a target dismisses the language picker");
         });
         fixture.await("native draft regains focus after choosing its language", target.edit::hasFocus);
+        fixture.ui(() -> {
+            equal(name, target.composer().toolbar.language.getText().toString(),
+                    "toolbar shows the chosen outgoing language");
+        });
     }
 
     private Dialog languageDialog(LiveComposer composer) {
@@ -328,11 +381,19 @@ final class LiveComposerControlChecks {
     }
 
     private View findChoice(View view, String name) {
-        if (name.contentEquals(view.getContentDescription() == null ? "" : view.getContentDescription())) return view;
+        View row = findText(view, name);
+        while (row != null && !row.isClickable()) {
+            row = row.getParent() instanceof View ? (View) row.getParent() : null;
+        }
+        return row;
+    }
+
+    private TextView findText(View view, String value) {
+        if (view instanceof TextView && value.contentEquals(((TextView) view).getText())) return (TextView) view;
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int index = 0; index < group.getChildCount(); index++) {
-                View result = findChoice(group.getChildAt(index), name);
+                TextView result = findText(group.getChildAt(index), value);
                 if (result != null) return result;
             }
         }

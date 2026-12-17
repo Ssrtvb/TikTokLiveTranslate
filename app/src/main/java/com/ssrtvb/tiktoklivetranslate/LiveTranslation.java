@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.Layout;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ClickableSpan;
@@ -54,7 +55,6 @@ final class LiveTranslation {
     static volatile long epoch;
     private static boolean clearHistoryOnExit;
     private static boolean trimmingHistory;
-    private static boolean paused;
 
     private LiveTranslation() { }
 
@@ -84,7 +84,7 @@ final class LiveTranslation {
         return (profile == null ? "" : profile.fingerprint()) + ':'
                 + (sending == null ? "" : sending.fingerprint()) + ':'
                 + AiTranslationSettings.receiveEnabled() + ':' + AiTranslationSettings.sendEnabled() + ':'
-                + AiTranslationSettings.receiveLanguage() + ':' + AiTranslationSettings.sendLanguage() + ':'
+                + AiTranslationSettings.receiveLanguage() + ':'
                 + AiTranslationSettings.excludedReceiveLanguages() + ':' + AiTranslationSettings.requestOptions().fingerprint();
     }
 
@@ -101,9 +101,9 @@ final class LiveTranslation {
             for (Incoming row : rows()) row.remove();
             ROWS.clear();
             HISTORY.clear();
-            LiveComposer.settingsChanged();
-            for (LiveComposer composer : composers()) composer.cancel();
         }
+        // Draft keys already include their target. Changing it only invalidates pending drafts.
+        for (LiveComposer composer : composers()) composer.settingsChanged(changed);
         // Invalidate old configuration work before changing the limit can start queued requests.
         REQUESTS.setConcurrency(AiTranslationSettings.concurrency());
         HISTORY.setLimit(AiTranslationSettings.displayRecordLimit());
@@ -120,17 +120,16 @@ final class LiveTranslation {
             }
             row.refreshAppearance();
         }
-        for (LiveComposer composer : composers()) composer.refresh();
     }
 
-    private static boolean configured(AiTranslationSettings.Profile profile, String target, boolean outgoing) {
+    static boolean configured(AiTranslationSettings.Profile profile, String target, boolean outgoing) {
         return configured(profile, target, outgoing, false);
     }
 
     private static boolean configured(AiTranslationSettings.Profile profile, String target, boolean outgoing, boolean manual) {
         AiTranslationSettings.Profile active = AiTranslationSettings.active(outgoing);
         return profile != null && active != null && profile.fingerprint().equals(active.fingerprint())
-                && (outgoing ? AiTranslationSettings.sendEnabled() : manual || AiTranslationSettings.receiveEnabled() && !paused)
+                && (outgoing ? AiTranslationSettings.sendEnabled() : manual || AiTranslationSettings.receiveEnabled())
                 && target.equals(outgoing ? AiTranslationSettings.sendLanguage() : AiTranslationSettings.receiveLanguage());
     }
 
@@ -285,7 +284,7 @@ final class LiveTranslation {
     private static void bindIncoming(TextView text, Object message, String original, boolean ownComment,
             long currentRoomId, LivePinnedComment pin) {
         if (Looper.myLooper() != Looper.getMainLooper() || text == null) return;
-        if (ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()
+        if (message == null || original == null
                 || pin != null && (!pin.current() || pin.view() != text || pin.message() != message)) {
             unbindIncoming(text);
             return;
@@ -312,15 +311,19 @@ final class LiveTranslation {
             ROWS.remove(text);
         }
         AiTranslationSettings.Profile profile = AiTranslationSettings.active(false);
-        if (!AiTranslationSettings.receiveEnabled() || profile == null || !profile.ready()) return;
+        if (profile == null || !profile.ready()) return;
         CharSequence rendered = pin == null ? text.getText() : pin.origin();
-        if (rendered == null || !rendered.toString().contains(original)) return;
+        if (rendered == null) return;
+        if (!matchesBody(rendered, original, pin)) return;
         LiveEmojiSpans emoji = LiveEmojiSpans.capture(rendered, text.getResources());
-        if (!LiveTranslationPolicy.translatable(original)
-                || LiveTranslationLanguagePolicy.isExcluded(original, AiTranslationSettings.excludedReceiveLanguages())) return;
+        if (!LiveTranslationPolicy.translatable(original)) return;
         Incoming row = new Incoming(text, message, original, rendered, profile, epoch, ownComment, emoji, currentRoomId, pin);
         ROWS.put(text, new WeakReference<>(row));
         row.observe();
+    }
+
+    private static boolean matchesBody(CharSequence rendered, String original, LivePinnedComment pin) {
+        return pin == null ? rendered.toString().contains(original) : pin.matches(rendered, original);
     }
 
     /** Called by the LIVE composer lifecycle hook; one toolbar per native input. */
@@ -342,16 +345,6 @@ final class LiveTranslation {
         return saved == null ? null : saved.get();
     }
 
-    static boolean incomingPaused() { return paused; }
-
-    static void setIncomingPaused(boolean value) {
-        if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(() -> setIncomingPaused(value)); return; }
-        if (paused == value) return;
-        paused = value;
-        for (Incoming row : rows()) row.automaticStateChanged();
-        if (!paused) LiveTranslationHooks.refreshVisible();
-    }
-
     static boolean hasAcceptedTranslation(TextView text) {
         WeakReference<Incoming> reference = ROWS.get(text);
         Incoming row = reference == null ? null : reference.get();
@@ -366,25 +359,32 @@ final class LiveTranslation {
                 || !LiveTranslationPolicy.translatable(original)) return;
         WeakReference<Incoming> reference = ROWS.get(text);
         Incoming row = reference == null ? null : reference.get();
-        if (row != null && (!row.current() || row.message.get() != message || !row.original.equals(original))) return;
         if (row == null) {
             AiTranslationSettings.Profile profile = AiTranslationSettings.active(false);
             if (profile == null || !profile.ready()) {
-                toast(text.getContext(), label(text.getContext(), "请先配置接收翻译模型", "Configure an incoming translation model first"));
+                toast(text.getContext(), label(text.getContext(), "请先配置接收翻译模型",
+                        "Configure an incoming translation model first"));
                 return;
             }
             if (pin != null && (!pin.current() || pin.view() != text || pin.message() != message)) return;
             CharSequence rendered = pin == null ? text.getText() : pin.origin();
-            if (rendered == null || !rendered.toString().contains(original)) return;
+            if (rendered == null) return;
+            if (!matchesBody(rendered, original, pin)) return;
             row = new Incoming(text, message, original, rendered, profile, epoch, LiveCommentIdentity.isOwn(message),
                     LiveEmojiSpans.capture(rendered, text.getResources()), room, pin);
             row.manual = true;
-            ROWS.put(text, new WeakReference<>(row));
             row.forceRefresh = forceRefresh;
             row.attempted = forceRefresh;
+            ROWS.put(text, new WeakReference<>(row));
             row.observe();
             if (forceRefresh) row.translateManually(true);
-        } else row.translateManually(forceRefresh);
+            else row.translateManually(false);
+            return;
+        }
+        if (!row.current() || row.message.get() != message || !row.original.equals(original)
+                || row.pin != pin || row.displayRoom > 0 && row.displayRoom != room
+                || !LiveTranslationHooks.currentSelection(text, message, original)) return;
+        row.translateManually(forceRefresh);
     }
 
     static long retryDelayMillis(int retry) { return Math.min(4000L, 500L << Math.min(3, Math.max(0, retry - 1))); }
@@ -397,7 +397,6 @@ final class LiveTranslation {
         if (next <= 0) { stopRuntime(); return; }
         if (currentRoomId() == next) return;
         if (ROOM_HISTORY.lastRoomId() != next) {
-            paused = false;
             LiveComposer.clearRoomState();
         }
         stopRuntime();
@@ -406,7 +405,6 @@ final class LiveTranslation {
 
     static void leaveRoom() {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::leaveRoom); return; }
-        paused = false;
         LiveComposer.clearRoomState();
         clearDisplayHistory();
         ROOM_HISTORY.finishRoom();
@@ -414,7 +412,6 @@ final class LiveTranslation {
 
     static void finishRoom() {
         if (Looper.myLooper() != Looper.getMainLooper()) { MAIN.post(LiveTranslation::finishRoom); return; }
-        paused = false;
         LiveComposer.clearRoomState();
         stopRuntime();
         ROOM_HISTORY.finishRoom();
@@ -470,6 +467,7 @@ final class LiveTranslation {
         final String target;
         final long generation;
         final boolean ownComment;
+        final boolean automatic;
         final String displayConfiguration;
         final long displayRoom;
         TranslationHistory.Entry displayEntry;
@@ -521,9 +519,11 @@ final class LiveTranslation {
             this.target = AiTranslationSettings.receiveLanguage();
             this.generation = generation;
             this.ownComment = ownComment;
+            this.automatic = AiTranslationSettings.receiveEnabled()
+                    && (!ownComment || AiTranslationSettings.translateOwnCommentsEnabled())
+                    && !LiveTranslationLanguagePolicy.isExcluded(original, AiTranslationSettings.excludedReceiveLanguages());
             this.displayConfiguration = requestConfiguration(profile, target);
             this.displayRoom = currentRoomId;
-            this.displayEntry = HISTORY.entry(message, currentRoomId, displayConfiguration, original);
             this.animated = AiTranslationSettings.animatedTranslationEnabled();
             this.afterComplete = AiTranslationSettings.revealAfterComplete();
         }
@@ -554,7 +554,7 @@ final class LiveTranslation {
         boolean current() {
             TextView text = view.get();
             if (removed || generation != epoch || displayAttached && !displayEntry.valid() || message.get() == null || text == null
-                    || !manual && ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()) return false;
+                    || !manual && automatic && ownComment && !AiTranslationSettings.translateOwnCommentsEnabled()) return false;
             if (pin != null) {
                 if (!pin.current()) return false;
                 CharSequence origin = pin.origin();
@@ -586,8 +586,12 @@ final class LiveTranslation {
         @Override public boolean onPreDraw() {
             if (!current()) { remove(); return true; }
             TextView text = view.get();
+            if (displayed != null) {
+                if (pin != null) pin.afterLayout(text, displayed);
+                else ensureTrailingIconVisible(text);
+            }
             visible = LiveTranslation.visible(text, false, visibleBounds);
-            if (visible && !displayAttached) {
+            if (visible && !displayAttached && (manual || automatic)) {
                 Object model = message.get();
                 if (model == null) { remove(); return true; }
                 // An invisible row can outlive its evicted history record. Rejoin the
@@ -610,7 +614,7 @@ final class LiveTranslation {
                     else showTranslation(accepted);
                 }
             }
-            if (visible && !attempted && configured(profile, target, false, manual)) {
+            if (visible && displayAttached && !attempted && configured(profile, target, false, manual)) {
                 if (!manual) {
                     if (shareTerminalFailure()) return true;
                     if (joinScheduledRetry()) return true;
@@ -638,12 +642,14 @@ final class LiveTranslation {
                 else submitted.cancel();
             } else if (!visible) {
                 suspend();
+            } else if (displayed == null && !waiting) {
+                showTranslate();
             }
             return true;
         }
 
         void translateManually(boolean force) {
-            if (!current() || !LiveTranslation.visible(view.get(), false) || waiting && !force) return;
+            if (!current() || !LiveTranslation.visible(view.get(), false) || waiting && (!force || forceRefresh)) return;
             if (force) {
                 for (Incoming row : matchingRows()) {
                     row.cancelWork();
@@ -669,19 +675,6 @@ final class LiveTranslation {
             }
             attempted = false;
             onPreDraw();
-        }
-
-        void automaticStateChanged() {
-            if (manual) return;
-            if (paused) {
-                cancelWork();
-                String accepted = displayEntry == null ? null : displayEntry.acceptedText();
-                attempted = accepted != null;
-                if (accepted != null && !original.equals(accepted)) {
-                    translatedValue = accepted;
-                    showAccepted();
-                } else clearDisplay();
-            } else onPreDraw();
         }
 
         void cancelRetry() {
@@ -739,7 +732,6 @@ final class LiveTranslation {
                         if (row.removed || row.retryTicket != row.requestRevision) continue;
                         if (!row.current()) { row.remove(); continue; }
                         if (!LiveTranslation.visible(row.view.get(), false)) { row.suspend(); continue; }
-                        if (paused) { row.automaticStateChanged(); continue; }
                         if (!configured(row.profile, row.target, false)) { row.remove(); continue; }
                         if (!AiTranslationSettings.autoRetryEnabled() || row.retries > AiTranslationSettings.autoRetryCount()) {
                             row.showFailure(incomingFailure(row.view.get().getContext(), failure), row.requestRevision);
@@ -909,7 +901,6 @@ final class LiveTranslation {
         void drawFrame(long now) {
             if (!current() || !configured(profile, target, false, true)) { remove(); return; }
             if (!LiveTranslation.visible(view.get(), false)) { suspend(); return; }
-            if (!manual && paused) return;
             takeProgress();
             if (!animated) {
                 if (translatedValue != null) showAccepted();
@@ -1014,20 +1005,67 @@ final class LiveTranslation {
             show(value, color, false);
         }
 
+        void showTranslate() {
+            TextView text = view.get();
+            if (text == null || displayed != null || removed) return;
+            TranslationIcon icon = new TranslationIcon.Translate(text.getCurrentTextColor(),
+                    label(text.getContext(), "翻译这条评论", "Translate this comment"));
+            if (pin != null && pin.showAction(text, icon)) {
+                displayed = pin.origin();
+            } else {
+                SpannableStringBuilder result = new SpannableStringBuilder(rendered);
+                icon.appendTo(result);
+                if (!render(text, result)) return;
+            }
+            installAction(text, icon, () -> requestManual(
+                    displayEntry != null && displayEntry.acceptedText() != null));
+        }
+
+        void ensureTrailingIconVisible(TextView text) {
+            CharSequence value = text.getText();
+            int current = text.getMaxLines();
+            Layout layout = text.getLayout();
+            if (layout == null || current <= 0 || current >= value.length()
+                    || layout.getLineCount() < current || !(value instanceof Spanned)) return;
+            int icon = value.length() - 1;
+            if (value.charAt(icon) != '\ufffc'
+                    || ((Spanned) value).getSpans(icon, icon + 1, TranslationIcon.class).length == 0) return;
+            int line = layout.getLineForOffset(icon);
+            if (line < current) {
+                int hidden = layout.getLineStart(line) + layout.getEllipsisStart(line);
+                if (icon < hidden || icon >= hidden + layout.getEllipsisCount(line)) return;
+            }
+            // A partial bind can replace the host's limit. Remember the latest native
+            // value and use the measured line count when the layout already has it.
+            if (current != appliedMaxLines) originalMaxLines = current;
+            appliedMaxLines = Math.max(current + 3, line + 1);
+            text.setMaxLines(appliedMaxLines);
+        }
+
+        void expandForTranslation(TextView text) {
+            if (originalMaxLines != -1 || pin != null) return;
+            int current = text.getMaxLines();
+            if (current <= 0 || current >= Integer.MAX_VALUE - 3) return;
+            originalMaxLines = current;
+            appliedMaxLines = current + 3;
+            text.setMaxLines(appliedMaxLines);
+        }
+
+        void requestManual(boolean force) {
+            if (!current() || waiting) return;
+            translateComment(view.get(), message.get(), original,
+                    displayRoom > 0 ? displayRoom : currentRoomId(), pin, force);
+        }
+
         void show(String value, int color, boolean complete) {
             TextView text = view.get();
             if (text == null) return;
             if (displayed != null && displayedColor == color
                     && displayedSize == AiTranslationSettings.translationTextSizePercent()
-                    && displayed.toString().equals(rendered + "\n" + value + (complete ? TranslationCopyIcon.SUFFIX : ""))) return;
+                    && displayed.toString().equals(rendered + "\n" + value
+                            + (complete ? TranslationIcon.SUFFIX + TranslationIcon.SUFFIX : ""))) return;
             restoreAction();
-            if (displayed == null && pin == null) {
-                originalMaxLines = text.getMaxLines();
-                if (originalMaxLines > 0 && originalMaxLines < Integer.MAX_VALUE - 3) {
-                    appliedMaxLines = originalMaxLines + 3;
-                    text.setMaxLines(appliedMaxLines);
-                }
-            }
+            expandForTranslation(text);
             // Measure only the text currently shown. Reserving three full lines here
             // leaves an empty block below short pending or animated translations.
             int start = rendered.length() + 1;
@@ -1035,22 +1073,24 @@ final class LiveTranslation {
             displayedSize = AiTranslationSettings.translationTextSizePercent();
             result.setSpan(new RelativeSizeSpan(displayedSize / 100f), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             result.setSpan(new ForegroundColorSpan(color), start, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            TranslationCopyIcon icon = null;
-            if (complete) {
-                icon = new TranslationCopyIcon(color, label(text.getContext(), "复制译文", "Copy translation"));
-                result.append(TranslationCopyIcon.SUFFIX);
-                result.setSpan(icon, result.length() - 1, result.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            }
             displayedColor = color;
-            if (!render(text, result)) return;
-            if (icon != null) installAction(text, icon, () -> copyTranslation(value));
+            if (complete) {
+                TranslationIcon retry = new TranslationIcon.Retranslate(color, label(text.getContext(), "重译", "Retranslate"));
+                TranslationIcon copy = new TranslationCopyIcon(color, label(text.getContext(), "复制译文", "Copy translation"));
+                retry.appendTo(result);
+                copy.appendTo(result);
+                if (!render(text, result)) return;
+                translationAction = TranslationAction.attach(text, new Object[]{retry, copy},
+                        new Runnable[]{() -> requestManual(true), () -> copyTranslation(value)});
+            } else render(text, result);
         }
 
         void copyTranslation(String value) {
             TextView text = view.get();
             if ((waiting && !forceRefresh) || revealing || retryable || !displayAttached || !current()
                     || !value.equals(translatedValue) || !value.equals(displayEntry.acceptedText())
-                    || !configured(profile, target, false, true) || !LiveTranslation.visible(text, false)) return;
+                    || !configured(profile, target, false, true) || !LiveTranslation.visible(text, false)
+                    || !LiveTranslationHooks.currentSelection(text, message.get(), original)) return;
             Context context = text.getContext();
             try {
                 ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
@@ -1114,10 +1154,8 @@ final class LiveTranslation {
             if (text != null && displayed != null) {
                 int restored = LiveTranslationPolicy.restoreMaxLines(text.getMaxLines(), appliedMaxLines, originalMaxLines);
                 if (restored != text.getMaxLines()) text.setMaxLines(restored);
-                if (showingTranslation(text)) {
-                    if (pin != null) pin.render(rendered);
-                    else text.setText(rendered);
-                }
+                if (pin != null) pin.clear(rendered, showingTranslation(text));
+                else if (showingTranslation(text)) text.setText(rendered);
             }
             displayed = null;
             translatedValue = null;

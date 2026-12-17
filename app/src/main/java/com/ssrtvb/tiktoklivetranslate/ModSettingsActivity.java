@@ -54,6 +54,7 @@ public final class ModSettingsActivity extends Activity {
 
     private final ArrayDeque<View> pages = new ArrayDeque<>();
     private Palette palette;
+    private TranslationUi ui;
     private Locale locale;
     private FrameLayout stack;
     private Object backCallback;
@@ -90,6 +91,7 @@ public final class ModSettingsActivity extends Activity {
                 : (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         palette = Palette.settings(dark, false, 0);
+        ui = new TranslationUi();
         setupWindow();
 
         root = new FrameLayout(this);
@@ -348,7 +350,7 @@ public final class ModSettingsActivity extends Activity {
         return page.root;
     }
 
-    TranslationUi translationUi() { return new TranslationUi(); }
+    TranslationUi translationUi() { return ui; }
 
     private String t(String chinese, String english) {
         return "zh".equals(locale.getLanguage()) ? chinese : english;
@@ -553,24 +555,18 @@ public final class ModSettingsActivity extends Activity {
 
     private interface Insettable { void apply(int top, int bottom); }
 
-    final class TranslationUi {
+    final class TranslationUi extends SettingsSheet {
+        TranslationUi() { super(ModSettingsActivity.this, ModSettingsActivity.this.palette, locale); }
+
+        @Override int verticalInsets() { return topInset + bottomInset; }
         LinearLayout card(LinearLayout parent) { return ModSettingsActivity.this.card(parent); }
         void header(LinearLayout parent, String title) { ModSettingsActivity.this.header(parent, title); }
         TextView navigation(LinearLayout parent, String title, String value, View.OnClickListener click) {
             return ModSettingsActivity.this.navigation(parent, title, value, click);
         }
-        LinearLayout row(LinearLayout parent) { return ModSettingsActivity.this.row(parent); }
-        LinearLayout texts(LinearLayout row, String title, String description) {
-            return ModSettingsActivity.this.texts(row, title, description);
-        }
-        GradientDrawable radio(boolean selected) { return ModSettingsActivity.this.radio(selected); }
         EditText searchBox(LinearLayout parent) { return ModSettingsActivity.this.searchBox(parent); }
-        void sheetHeader(LinearLayout content, String title, String description) {
-            ModSettingsActivity.this.sheetHeader(content, title, description);
-        }
-        void openSheet(View content) { ModSettingsActivity.this.openSheet(content); }
-        void closeSheet() { ModSettingsActivity.this.closeSheet(); }
-        View capped(View body) { return ModSettingsActivity.this.capped(body); }
+        @Override void openSheet(View content) { ModSettingsActivity.this.openSheet(content); }
+        @Override void closeSheet() { ModSettingsActivity.this.closeSheet(); }
 
         void openPage(String title, View content) {
             hideKeyboard(root);
@@ -682,20 +678,6 @@ public final class ModSettingsActivity extends Activity {
         return search;
     }
 
-    private GradientDrawable radio(boolean on) {
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setSize(dp(22), dp(22));
-        if (on) {
-            circle.setColor(palette.background);
-            circle.setStroke(dp(6.5f), palette.trackOn);
-        } else {
-            circle.setColor(0);
-            circle.setStroke(dp(2), palette.textTertiary);
-        }
-        return circle;
-    }
-
     private void openSheet(View content) {
         boolean replacing = sheet != null;
         if (replacing) {
@@ -706,23 +688,7 @@ public final class ModSettingsActivity extends Activity {
         View dim = new View(this);
         dim.setBackgroundColor(0x99000000);
         layer.addView(dim, new FrameLayout.LayoutParams(-1, -1));
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(palette.card);
-        float radius = dp(24);
-        shape.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
-        panel.setBackground(shape);
-        panel.setClickable(true);
-        panel.setPadding(0, dp(10), 0, dp(12) + bottomInset);
-        View grab = new View(this);
-        grab.setBackground(rounded(palette.textTertiary, dp(2)));
-        grab.setAlpha(0.6f);
-        LinearLayout.LayoutParams grabParams = new LinearLayout.LayoutParams(dp(36), dp(4));
-        grabParams.gravity = Gravity.CENTER_HORIZONTAL;
-        grabParams.bottomMargin = dp(10);
-        panel.addView(grab, grabParams);
-        panel.addView(content);
+        LinearLayout panel = ui.panel(content, bottomInset);
         layer.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         dim.setOnClickListener(Safe.click("settings", view -> closeSheet()));
         root.addView(layer, new FrameLayout.LayoutParams(-1, -1));
@@ -786,38 +752,6 @@ public final class ModSettingsActivity extends Activity {
         return content;
     }
 
-    private void sheetHeader(LinearLayout content, String title, String description) {
-        TextView heading = new TextView(this);
-        heading.setText(title);
-        heading.setTextColor(palette.textPrimary);
-        heading.setTextSize(18);
-        heading.setTypeface(Fonts.bold(this));
-        heading.setPadding(dp(18), 0, dp(18), 0);
-        content.addView(heading);
-        TextView line = new TextView(this);
-        line.setText(description);
-        line.setTextColor(palette.textSecondary);
-        line.setTextSize(13.5f);
-        line.setTypeface(Fonts.regular(this));
-        line.setPadding(dp(18), dp(4), dp(18), dp(12));
-        content.addView(line);
-    }
-
-    private View capped(View body) {
-        ScrollView scroll = new ScrollView(this) {
-            @Override protected void onMeasure(int width, int height) {
-                int cap = (int) (getResources().getDisplayMetrics().heightPixels * 0.5f);
-                int screen = getResources().getDisplayMetrics().heightPixels;
-                cap = Math.min(cap, Math.max(dp(64), screen - topInset - bottomInset - dp(240)));
-                super.onMeasure(width, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST));
-            }
-        };
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
-        return scroll;
-    }
-
     private void header(LinearLayout parent, String title) {
         TextView header = new TextView(this);
         header.setText(title);
@@ -846,8 +780,8 @@ public final class ModSettingsActivity extends Activity {
     }
 
     private TextView navigation(LinearLayout card, String title, String value, View.OnClickListener click) {
-        LinearLayout row = row(card);
-        texts(row, title, null);
+        LinearLayout row = ui.row(card);
+        ui.texts(row, title, null);
         TextView end = new TextView(this);
         end.setTextColor(palette.textSecondary);
         end.setTextSize(16);
@@ -873,47 +807,7 @@ public final class ModSettingsActivity extends Activity {
         return end;
     }
 
-    private LinearLayout row(LinearLayout card) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(54));
-        row.setPadding(dp(18), dp(11), dp(16), dp(11));
-        row.setClipToPadding(false);
-        // The card clips the press wash to its rounded corners.
-        row.setBackground(new RippleDrawable(ColorStateList.valueOf(palette.pressed), null,
-                new ColorDrawable(0xFFFFFFFF)));
-        row.setClickable(true);
-        row.setFocusable(true);
-        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
-        return row;
-    }
-
-    private LinearLayout texts(LinearLayout row, String title, String description) {
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        TextView titleView = new TextView(this);
-        titleView.setText(title);
-        titleView.setTextColor(palette.textPrimary);
-        titleView.setTextSize(16);
-        titleView.setTypeface(Fonts.semibold(this));
-        texts.addView(titleView);
-        if (description != null) {
-            TextView descriptionView = new TextView(this);
-            descriptionView.setText(description);
-            descriptionView.setTextColor(palette.textSecondary);
-            descriptionView.setTextSize(13.5f);
-            descriptionView.setLineSpacing(0, 1.08f);
-            descriptionView.setTypeface(Fonts.regular(this));
-            descriptionView.setPadding(0, dp(2), 0, 0);
-            texts.addView(descriptionView);
-        }
-        texts.setContentDescription(description == null ? title : title + ". " + description);
-        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
-        return texts;
-    }
-
-    private GradientDrawable rounded(int color, int radius) {
+    static GradientDrawable rounded(int color, int radius) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
         drawable.setCornerRadius(radius);

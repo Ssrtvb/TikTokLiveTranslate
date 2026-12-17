@@ -32,6 +32,7 @@ final class ComposerToolbar extends LinearLayout {
     final TextView translate;
     final TextView undo;
     final TextView language;
+    private final View divider;
     private final LineIcon translationIcon;
     private final LineIcon undoIcon;
     private final LineIcon progressIcon;
@@ -54,8 +55,17 @@ final class ComposerToolbar extends LinearLayout {
         translate = button();
         undo = button();
         language = button();
+        divider = new View(context);
+        language.setTextSize(12);
+        language.setIncludeFontPadding(false);
+        language.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        language.setMinWidth(dp(56));
+        language.setMaxWidth(dp(160));
         addView(translate, new LayoutParams(dp(88), dp(44)));
         addView(undo, new LayoutParams(-2, dp(44)));
+        LayoutParams dividerParams = new LayoutParams(dp(1), dp(20));
+        dividerParams.setMargins(dp(2), 0, dp(2), 0);
+        addView(divider, dividerParams);
         addView(language, new LayoutParams(-2, dp(44)));
         undo.setVisibility(GONE);
         update(null, false);
@@ -98,10 +108,12 @@ final class ComposerToolbar extends LinearLayout {
                     rounded(Color.WHITE))));
             translate.setPadding(dp(10), 0, dp(10), 0);
             undo.setPadding(dp(10), 0, dp(10), 0);
+            language.setPadding(dp(10), 0, dp(10), 0);
             translate.setTextColor(new ColorStateList(new int[][]{
                     new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{secondary, primary}));
             undo.setTextColor(secondary);
             language.setTextColor(primary);
+            divider.setBackgroundColor(dark ? 0x24ffffff : 0x18000000);
             translationIcon.color(primary);
             undoIcon.color(secondary);
             progressIcon.color(secondary);
@@ -119,12 +131,11 @@ final class ComposerToolbar extends LinearLayout {
     }
 
     void setLanguage(String target) {
-        String compact = "zh-Hans".equals(target) ? "简" : "zh-Hant".equals(target) ? "繁"
-                : target.toUpperCase(java.util.Locale.ROOT);
-        String text = compact + " ▾";
-        if (!text.contentEquals(language.getText())) language.setText(text);
-        language.setContentDescription(LiveTranslation.label(getContext(), "翻译语言：", "Translation language: ")
-                + TranslationLanguages.name(target));
+        Context context = getContext();
+        String name = TranslationLanguages.name(target);
+        if (!name.contentEquals(language.getText())) language.setText(name);
+        language.setContentDescription(LiveTranslation.label(context, "发送目标语言：", "Outgoing translation language: ")
+                + name);
     }
 
     boolean isDark() { return dark; }

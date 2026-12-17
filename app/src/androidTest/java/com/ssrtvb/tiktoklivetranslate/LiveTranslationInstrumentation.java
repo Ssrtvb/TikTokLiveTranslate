@@ -136,7 +136,6 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             LiveTranslationHistoryChecks historyChecks = new LiveTranslationHistoryChecks(this);
             LiveTranslationComposerChecks composerChecks = new LiveTranslationComposerChecks(this);
             LiveTranslationControlChecks controlChecks = new LiveTranslationControlChecks(this);
-            LiveRoomControlsChecks roomChecks = new LiveRoomControlsChecks(this);
             LiveComposerControlChecks draftControlChecks = new LiveComposerControlChecks(this);
             scenario("incomingCustomEmojiPreservesOriginalAndTranslatedImage", this::incomingCustomEmojiPreservesOriginalAndTranslatedImage);
             scenario("composerCustomEmojiPreservesEditableAndImage", this::composerCustomEmojiPreservesEditableAndImage);
@@ -158,11 +157,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingAcceptedHiddenAnimationIsConsumed", this::incomingAcceptedHiddenAnimation);
                 scenario("incomingNoIdUsesModelIdentityWithoutCrossMessageConsumption", this::incomingNoIdIdentity);
                 scenario("incomingDisplayHistorySurvivesAppearanceButNotConfiguration", this::incomingDisplayConfiguration);
-                scenario("incomingDisplayHistorySurvivesPauseAndClearsOnExit", () -> incomingDisplayHistoryLifecycle(true));
+                scenario("incomingDisplayHistorySurvivesBackgroundAndClearsOnExit", () -> incomingDisplayHistoryLifecycle(true));
                 scenario("incomingDisplayHistorySurvivesExitInProcessMode", () -> incomingDisplayHistoryLifecycle(false));
                 scenario("incomingHistoryLimitEvictsRecordsWithSharedResults", this::incomingDisplayHistoryLimit);
                 scenario("incomingProcessHistoryKeepsEachRoomTranslation", historyChecks::incomingProcessHistoryKeepsEachRoomTranslation);
-                scenario("incomingHistoryModeChangeWhilePausedKeepsCurrentRoom", historyChecks::incomingHistoryModeChangeWhilePausedKeepsCurrentRoom);
+                scenario("incomingHistoryModeChangeAfterRuntimeStopKeepsCurrentRoom", historyChecks::incomingHistoryModeChangeAfterRuntimeStopKeepsCurrentRoom);
                 scenario("incomingUnknownRoomDoesNotRetainDetachedSuccess", historyChecks::incomingUnknownRoomDoesNotRetainDetachedSuccess);
                 scenario("incomingSharedMessageRetryUpdatesEveryView", () -> incomingSharedMessageRetry(false));
                 scenario("incomingSharedMessageRetryIdenticalResultClearsEveryFailure", () -> incomingSharedMessageRetry(true));
@@ -205,7 +204,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingRecycledTextRejectsPendingResult", this::incomingRecycledTextRejectsPendingResult);
                 scenario("incomingCleanupPreservesNativeMaxLinesChange", this::incomingPreservesNativeMaxLinesChange);
                 scenario("composerTranslationAndUndo", this::composerTranslationAndUndo);
-                scenario("composerLanguageChoiceStaysInRoom", draftControlChecks::composerLanguageChoiceStaysInRoom);
+                scenario("composerSharesOutgoingLanguageWithSettings", draftControlChecks::composerSharesOutgoingLanguageWithSettings);
                 scenario("composerUsesIndependentOutgoingModel", draftControlChecks::composerUsesIndependentOutgoingModel);
                 scenario("composerRestoreSurvivesNativeReopen", draftControlChecks::composerRestoreSurvivesNativeReopen);
                 scenario("composerRestoreRejectsChangedDraftIdentity", draftControlChecks::composerRestoreRejectsChangedDraftIdentity);
@@ -237,10 +236,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("manualCommentTranslatesWithAutomaticDisabled", controlChecks::manualCommentTranslatesWithAutomaticDisabled);
                 scenario("incomingForceRefreshWaitsForFreshSuccess", controlChecks::incomingForceRefreshWaitsForFreshSuccess);
                 scenario("incomingFailedForceRefreshPreservesAcceptedHistory", controlChecks::incomingFailedForceRefreshPreservesAcceptedHistory);
-                scenario("incomingPauseCancelsAutomaticButAllowsManual", controlChecks::incomingPauseCancelsAutomaticButAllowsManual);
-                scenario("incomingPauseFinishesAcceptedReveal", controlChecks::incomingPauseFinishesAcceptedReveal);
                 scenario("incomingForceRefreshSupersedesOlderSharedRequest", controlChecks::incomingForceRefreshSupersedesOlderSharedRequest);
-                scenario("incomingResumeRestartsAutomaticTranslation", controlChecks::incomingResumeRestartsAutomaticTranslation);
                 scenario("incomingAutoRetryOneRecoversAfterServerFailure", controlChecks::incomingAutoRetryOneRecoversAfterServerFailure);
                 scenario("incomingAutoRetryAppearanceChangeKeepsScheduledAttempt", controlChecks::incomingAutoRetryAppearanceChangeKeepsScheduledAttempt);
                 scenario("incomingAutoRetryLateDuplicateKeepsExhaustedBudget", controlChecks::incomingAutoRetryLateDuplicateKeepsExhaustedBudget);
@@ -254,17 +250,23 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingAutoRetryHiddenCancelsScheduledAttempt", controlChecks::incomingAutoRetryHiddenCancelsScheduledAttempt);
                 scenario("incomingAutoRetryUnboundCancelsScheduledAttempt", controlChecks::incomingAutoRetryUnboundCancelsScheduledAttempt);
                 scenario("incomingAutoRetryRoomChangeCancelsScheduledAttempt", controlChecks::incomingAutoRetryRoomChangeCancelsScheduledAttempt);
-                scenario("incomingAutoRetryPauseCancelsScheduledAttempt", controlChecks::incomingAutoRetryPauseCancelsScheduledAttempt);
                 scenario("incomingAutoRetryDisabledCancelsScheduledAttempt", controlChecks::incomingAutoRetryDisabledCancelsScheduledAttempt);
                 scenario("incomingAutoRetryNetworkFailureRecovers", controlChecks::incomingAutoRetryNetworkFailureRecovers);
                 scenario("incomingAutoRetryTimeoutRecovers", controlChecks::incomingAutoRetryTimeoutRecovers);
                 scenario("incomingTextSizeUpdatesOnlyAppendedTranslation", controlChecks::incomingTextSizeUpdatesOnlyAppendedTranslation);
-                scenario("roomControlPausesWithoutChangingSavedSettings", roomChecks::roomControlPausesWithoutChangingSavedSettings);
-                scenario("roomControlTranslatesAndRetranslatesComment", roomChecks::roomControlTranslatesAndRetranslatesComment);
-                scenario("roomControlRejectsRecycledSelectionAndRemovesDialogs", roomChecks::roomControlRejectsRecycledSelectionAndRemovesDialogs);
                 scenario("incomingUnrelatedChatRowRejectsLateTranslation", incomingChecks::incomingUnrelatedChatRowRejectsLateTranslation);
                 scenario("incomingReplacedChatBodyRejectsLateTranslation", incomingChecks::incomingReplacedChatBodyRejectsLateTranslation);
+                scenario("incomingLongCommentKeepsManualActionReachable", incomingChecks::incomingLongCommentKeepsManualActionReachable);
                 scenario("incomingPinnedCommentSharesTranslationAcrossFolds", () -> incomingChecks.withTestClipboard(incomingChecks::incomingPinnedCommentSharesTranslationAcrossFolds));
+                scenario("incomingPinnedCommentShowsLongTranslation", incomingChecks::incomingPinnedCommentShowsLongTranslation);
+                scenario("incomingPinnedCommentRebindKeepsNativeTimer", incomingChecks::incomingPinnedCommentRebindKeepsNativeTimer);
+                scenario("incomingPinnedCommentMatchesCurrentNativeBody", incomingChecks::incomingPinnedCommentMatchesCurrentNativeBody);
+                scenario("incomingPinnedCommentMatchesRenderedPlaceholder", incomingChecks::incomingPinnedCommentMatchesRenderedPlaceholder);
+                scenario("incomingPinnedCommentShowsTranslationAfterAutoCollapse", incomingChecks::incomingPinnedCommentShowsTranslationAfterAutoCollapse);
+                scenario("incomingPinnedCommentCancelsNativeAutoCollapse", incomingChecks::incomingPinnedCommentCancelsNativeAutoCollapse);
+                scenario("incomingPinnedCommentAfterReusedExpandedHolderRemainsVisible", incomingChecks::incomingPinnedCommentAfterReusedExpandedHolderRemainsVisible);
+                scenario("incomingPinnedCommentFoldedManualIconRemainsVisible", incomingChecks::incomingPinnedCommentFoldedManualIconRemainsVisible);
+                scenario("incomingPinnedCommentAcceptsEitherMessageType", incomingChecks::incomingPinnedCommentAcceptsEitherMessageType);
                 scenario("incomingPinnedCommentRejectsLateResults", incomingChecks::incomingPinnedCommentRejectsLateResults);
                 scenario("liveHookRootScanThrottlesLayoutBurst", this::liveHookRootScanThrottlesLayoutBurst);
                 server.expectError("Hello, welcome to the live room.", 400,
@@ -614,8 +616,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         incomingScreenshot("incoming-progress.png");
         delayed.release.countDown();
         await("incoming original plus translation", () -> incomingBody(original).equals(translated));
-        await("completed translation has its copy action", () ->
-                activity.comment.getText().toString().endsWith(TranslationCopyIcon.SUFFIX));
+        await("completed translation has its copy action", () -> hasCopyIcon(activity.comment.getText()));
         incomingScreenshot("incoming-translated.png");
         ui(() -> {
             equal(original, model.content, "comment model must remain unchanged");
@@ -727,15 +728,23 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         return view;
     }
 
-    // Strip only the decoration owned by our span. Emoji and native replacement spans are content.
+    // Strip each trailing action only when our span owns its placeholder. Native emoji are content.
     static String incomingText(CharSequence value) {
         String raw = value.toString();
-        if (!(value instanceof Spanned) || !raw.endsWith(TranslationCopyIcon.SUFFIX)) return raw;
+        if (!(value instanceof Spanned)) return raw;
         Spanned text = (Spanned) value;
-        int last = text.length() - 1;
-        TranslationCopyIcon[] icons = text.getSpans(last, text.length(), TranslationCopyIcon.class);
-        if (icons.length != 1 || text.getSpanStart(icons[0]) != last || text.getSpanEnd(icons[0]) != text.length()) return raw;
-        return raw.substring(0, raw.length() - TranslationCopyIcon.SUFFIX.length());
+        int end = raw.length();
+        while (raw.startsWith(TranslationIcon.SUFFIX, end - TranslationIcon.SUFFIX.length())) {
+            TranslationIcon[] icons = text.getSpans(end - 1, end, TranslationIcon.class);
+            if (icons.length != 1 || text.getSpanStart(icons[0]) != end - 1 || text.getSpanEnd(icons[0]) != end) break;
+            end -= TranslationIcon.SUFFIX.length();
+        }
+        return raw.substring(0, end);
+    }
+
+    static boolean hasCopyIcon(CharSequence text) {
+        return text instanceof Spanned && text.length() > 0
+                && ((Spanned) text).getSpans(text.length() - 1, text.length(), TranslationCopyIcon.class).length == 1;
     }
 
     String incomingBody(TextView view, String original) {
@@ -845,7 +854,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             Message excluded = new Message("欢迎来到直播间，大家好！");
             setIncomingText(excluded);
             LiveTranslation.bindIncoming(activity.comment, excluded, excluded.content);
-            assertIncomingPresentation(excluded.content, null, 2);
+            assertManualTranslationAvailable(excluded.content);
             AiTranslationSettings.setAnimatedTranslationEnabled(true);
             setIncomingText(first);
             LiveTranslation.bindIncoming(activity.comment, first, original);
@@ -967,7 +976,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 equal(first.content, rebound.content, "native model survives rebinding");
             }
             equal(clearOnExit ? 2 : 1, response.requests.get(),
-                    "pause keeps successful text and only confirmed exit in room mode requests again");
+                    "runtime stop keeps successful text and only confirmed exit in room mode requests again");
         } finally {
             ui(() -> {
                 activity.comment.removeTextChangedListener(watcher);
@@ -1110,10 +1119,12 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             check(success.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "one native retry click makes a fresh local request");
             success.release.countDown();
             if (identical) {
-                await("identical retry clears every failure suffix", () -> activity.comment.getText().toString().equals("Alice: " + original)
-                        && second.get().getText().toString().equals("Alice: " + original));
+                await("identical retry clears every failure suffix", () -> incomingText(activity.comment.getText()).equals("Alice: " + original)
+                        && incomingText(second.get().getText()).equals("Alice: " + original));
                 ui(() -> {
-                    assertIncomingPresentation(original, null, 2);
+                    activity.comment.getViewTreeObserver().dispatchOnPreDraw();
+                    assertManualTranslationAvailable(original);
+                    assertIcons((Spanned) second.get().getText(), TranslationIcon.Translate.class);
                     equal(2, second.get().getMaxLines(), "second native view restores its original line allowance");
                     equal(0, ((Spanned) second.get().getText()).getSpans(0, second.get().length(), ClickableSpan.class).length,
                             "the second view no longer exposes a stale failure action");
@@ -1246,7 +1257,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         ui(() -> {
             setIncomingText(own);
             LiveTranslation.bindIncoming(activity.comment, own, original, true);
-            assertIncomingPresentation(original, null, 2);
+            assertManualTranslationAvailable(original);
         });
         dispatcherBarrier();
         equal(0, result.requests.get(), "own comments do not request translation by default");
@@ -1270,7 +1281,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             LiveTranslation.bindIncoming(activity.comment, skippedModel, skippedSource, true);
         });
         dispatcherBarrier();
-        ui(() -> assertIncomingPresentation(skippedSource, null, 2));
+        ui(() -> assertManualTranslationAvailable(skippedSource));
         equal(0, skipped.requests.get(), "a skipped own binding cannot request while filtering is active");
         ui(() -> {
             AiTranslationSettings.setTranslateOwnCommentsEnabled(true);
@@ -2029,11 +2040,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             activity.comment.setText(rendered);
             LiveTranslation.bindIncoming(activity.comment, model, original);
             activity.comment.getViewTreeObserver().dispatchOnPreDraw();
-            assertIncomingPresentation(original, null, 2);
+            assertManualTranslationAvailable(original);
         });
         dispatcherBarrier();
         ui(() -> {
-            assertIncomingPresentation(original, null, 2);
+            assertManualTranslationAvailable(original);
             equal(original, model.content, "excluding a language preserves the native model");
         });
     }
@@ -2047,11 +2058,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             activity.comment.setText(rendered);
             LiveTranslation.bindIncoming(activity.comment, skippedModel, skipped);
             activity.comment.getViewTreeObserver().dispatchOnPreDraw();
-            assertIncomingPresentation(skipped, null, 2);
+            assertManualTranslationAvailable(skipped);
         });
         dispatcherBarrier();
         ui(() -> {
-            assertIncomingPresentation(skipped, null, 2);
+            assertManualTranslationAvailable(skipped);
             equal(skipped, skippedModel.content, "skipping one Chinese variant preserves its native message");
         });
 
@@ -2090,11 +2101,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         check(delayed.sent.await(WAIT_MS, TimeUnit.MILLISECONDS), "identical response was sent");
         dispatcherBarrier();
         ui(() -> {
-            assertIncomingPresentation(original, null, 2);
+            equal("Alice: " + original, incomingText(activity.comment.getText()), "identical result removes progress");
             equal(original, model.content, "identical result never changes the native model");
             // A frame after completion must not restart the already-completed request.
             activity.comment.getViewTreeObserver().dispatchOnPreDraw();
-            assertIncomingPresentation(original, null, 2);
+            assertManualTranslationAvailable(original);
             equal(1, delayed.requests.get(), "identical translation is requested once");
         });
     }
@@ -2173,11 +2184,20 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     }
 
     void assertIncomingPresentation(String original, String suffix, int maxLines) {
+        assertIncomingPresentation(original, suffix, maxLines, false);
+    }
+
+    void assertManualTranslationAvailable(String original) {
+        assertIncomingPresentation(original, null, 2, true);
+    }
+
+    private void assertIncomingPresentation(String original, String suffix, int maxLines, boolean manualAction) {
         equal("Alice: " + original + (suffix == null ? "" : "\n" + suffix),
                 incomingText(activity.comment.getText()), "native text has exactly the expected translation/status suffix");
         check(activity.comment.getText() instanceof Spanned, "native spans remain");
-        assertCopyIcon(suffix != null && !suffix.equals(progressLabel()) && !suffix.equals(failureLabel()));
         Spanned text = (Spanned) activity.comment.getText();
+        if (manualAction) assertIcons(text, TranslationIcon.Translate.class);
+        else assertCopyIcon(suffix != null && !suffix.equals(progressLabel()) && !suffix.equals(failureLabel()));
         StyleSpan[] styles = text.getSpans(0, 5, StyleSpan.class);
         equal(1, styles.length, "nickname has exactly one native style span");
         equal(Typeface.BOLD, styles[0].getStyle(), "nickname remains bold");
@@ -2189,9 +2209,22 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
 
     void assertCopyIcon(boolean expected) {
         Spanned text = (Spanned) activity.comment.getText();
-        equal(expected ? 1 : 0, text.getSpans(0, text.length(), TranslationCopyIcon.class).length,
-                "only complete translations have a single copy icon");
-        equal(expected, incomingText(text).length() < text.length(), "copy icon covers the final placeholder");
+        if (expected) assertIcons(text, TranslationIcon.Retranslate.class, TranslationCopyIcon.class);
+        else assertIcons(text);
+    }
+
+    static void assertIcons(Spanned text, Class<?>... expected) {
+        equal(expected.length, text.getSpans(0, text.length(), TranslationIcon.class).length,
+                "inline actions have the expected count");
+        int offset = incomingText(text).length();
+        for (Class<?> type : expected) {
+            offset += TranslationIcon.SUFFIX.length();
+            Object[] icons = text.getSpans(0, text.length(), type);
+            equal(1, icons.length, "exactly one " + type.getSimpleName());
+            equal(offset - 1, text.getSpanStart(icons[0]), type.getSimpleName() + " starts at its placeholder");
+            equal(offset, text.getSpanEnd(icons[0]), type.getSimpleName() + " covers only its placeholder");
+        }
+        equal(text.length(), offset, "the last action ends at the text boundary");
     }
 
     private void incomingPreservesNativeMaxLinesChange() throws Exception {

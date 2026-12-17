@@ -940,6 +940,7 @@ final class LiveTranslationSettingsChecks {
             List<String> incoming = languageMenuLabels(nativeSheet(), false);
             activity.translationUi().closeSheet();
             click(page(), "发送目标语言");
+            onlyText(nativeSheet(), "目标语言");
             List<String> outgoing = languageMenuLabels(nativeSheet(), false);
             activity.translationUi().closeSheet();
             click(page(), "不翻译语言");

@@ -65,7 +65,7 @@ final class LiveTranslationControlChecks {
             fixture.ui(() -> {
                 AiTranslationSettings.setReceiveEnabled(false);
                 bind(model);
-                equal("Alice: " + source, activity.comment.getText().toString(), "automatic-off leaves native text alone");
+                fixture.assertManualTranslationAvailable(source);
                 check(!LiveTranslation.hasAcceptedTranslation(activity.comment), "untranslated row has no accepted result");
             });
             assertRequestsRemain(response, 0, firstRetryWindow(), "automatic-off does not start a request");
@@ -219,104 +219,6 @@ final class LiveTranslationControlChecks {
                     }
                 });
             }
-        });
-    }
-
-    void incomingPauseCancelsAutomaticButAllowsManual() throws Exception {
-        withControls(() -> {
-            String source = "Pause while an automatic translation is still waiting for its response.";
-            Message pendingModel = new Message(source);
-            Response delayed = server.expect(source, "暂停前请求的迟到译文。", true);
-            try {
-                fixture.ui(() -> bind(pendingModel));
-                check(delayed.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "automatic request is in flight before pause");
-                fixture.ui(() -> {
-                    LiveTranslation.setIncomingPaused(true);
-                    check(LiveTranslation.incomingPaused(), "room pause becomes active immediately");
-                    equal("Alice: " + source, activity.comment.getText().toString(), "pause removes pending automatic status");
-                });
-                delayed.release.countDown();
-                check(delayed.sent.await(WAIT_MS, TimeUnit.MILLISECONDS), "old response is released after pause");
-                fixture.dispatcherBarrier();
-                fixture.ui(() -> {
-                    equal("Alice: " + source, activity.comment.getText().toString(), "late cancelled automatic result is rejected");
-                    check(!LiveTranslation.hasAcceptedTranslation(activity.comment), "cancelled automatic work is not accepted");
-                });
-
-                String manualSource = "A selected comment can still translate while this room is paused.";
-                String translated = "本直播间暂停时，仍可手动翻译这一条评论。";
-                Message manualModel = new Message(manualSource);
-                Response selected = server.expect(manualSource, translated, false);
-                fixture.ui(() -> bind(manualModel));
-                assertRequestsRemain(selected, 0, firstRetryWindow(), "paused automatic binding never requests");
-                fixture.ui(() -> manual(manualModel, false));
-                fixture.await("selected comment translates while paused", () -> fixture.incomingBody(manualSource).equals(translated));
-                fixture.ui(() -> check(LiveTranslation.incomingPaused(), "manual action does not clear room pause"));
-                equal(1, selected.requests.get(), "paused manual action requests once");
-            } finally {
-                delayed.release.countDown();
-            }
-        });
-    }
-
-    void incomingResumeRestartsAutomaticTranslation() throws Exception {
-        withControls(() -> {
-            String source = "Resume automatically translates a visible comment that was bound while paused.";
-            String translated = "恢复后继续翻译暂停期间绑定的可见评论。";
-            Message model = new Message(source);
-            Response response = server.expect(source, translated, false);
-            fixture.ui(() -> {
-                LiveTranslation.setIncomingPaused(true);
-                bind(model);
-            });
-            assertRequestsRemain(response, 0, firstRetryWindow(), "paused row stays idle");
-            fixture.ui(() -> {
-                LiveTranslation.setIncomingPaused(false);
-                check(!LiveTranslation.incomingPaused(), "resume clears room pause");
-                activity.comment.getViewTreeObserver().dispatchOnPreDraw();
-            });
-            fixture.await("resumed row translates automatically", () -> fixture.incomingBody(source).equals(translated));
-            equal(1, response.requests.get(), "resume starts exactly one request");
-        });
-    }
-
-    void incomingPauseFinishesAcceptedReveal() throws Exception {
-        withControlsAndClipboard(() -> {
-            String source = "Pause an accepted translation while its reveal is still in progress.";
-            String translated = "这份成功译文仍在逐字显示，暂停后应立即完整显示并保持复制功能。";
-            Message model = new Message(source);
-            Response response = server.expect(source, translated, false);
-            fixture.ui(() -> {
-                AiTranslationSettings.setAnimatedTranslationEnabled(true);
-                AiTranslationSettings.setRevealAfterComplete(true);
-                AiTranslationSettings.setRevealByCharacter(true);
-                AiTranslationSettings.setRevealDurationMillis(2400);
-                bind(model);
-            });
-            fixture.await("an accepted result is partway through its reveal", () -> {
-                String body = fixture.incomingBody(source);
-                if (!LiveTranslation.hasAcceptedTranslation(activity.comment)
-                        || body.isEmpty() || !translated.startsWith(body) || translated.equals(body)) return false;
-                fixture.assertCopyIcon(false);
-                LiveTranslation.setIncomingPaused(true);
-                check(LiveTranslation.incomingPaused(), "pause takes effect during an accepted reveal");
-                fixture.assertIncomingPresentation(source, translated, 5);
-                check(LiveTranslation.hasAcceptedTranslation(activity.comment), "pause retains the accepted result");
-                return true;
-            });
-            fixture.waitForIdleSync();
-            fixture.ui(() -> assertCopyAction(translated, "paused accepted translation remains copyable"));
-            assertRequestsRemain(response, 1, firstRetryWindow(), "finishing an accepted reveal starts no new request");
-            fixture.ui(() -> {
-                equal(translated, fixture.incomingBody(source), "queued reveal frames cannot remove the paused accepted result");
-                LiveTranslation.unbindIncoming(activity.comment);
-                bind(model.reconstructed());
-                fixture.assertIncomingPresentation(source, translated, 5);
-                LiveTranslation.setIncomingPaused(false);
-                equal(translated, fixture.incomingBody(source), "resume keeps the completed accepted result");
-            });
-            fixture.dispatcherBarrier();
-            equal(1, response.requests.get(), "pause, rebind and resume reuse the accepted history");
         });
     }
 
@@ -543,8 +445,6 @@ final class LiveTranslationControlChecks {
 
     void incomingAutoRetryRoomChangeCancelsScheduledAttempt() throws Exception { cancelScheduledRetry("room"); }
 
-    void incomingAutoRetryPauseCancelsScheduledAttempt() throws Exception { cancelScheduledRetry("pause"); }
-
     void incomingAutoRetryDisabledCancelsScheduledAttempt() throws Exception { cancelScheduledRetry("disabled"); }
 
     private void cancelScheduledRetry(String cause) throws Exception {
@@ -566,7 +466,6 @@ final class LiveTranslationControlChecks {
                             break;
                         case "unbound": LiveTranslation.unbindIncoming(activity.comment); break;
                         case "room": LiveTranslation.selectRoom(2L); break;
-                        case "pause": LiveTranslation.setIncomingPaused(true); break;
                         case "disabled": AiTranslationSettings.setAutoRetryEnabled(false); break;
                         default: throw new AssertionError("Unknown cancellation cause: " + cause);
                     }
