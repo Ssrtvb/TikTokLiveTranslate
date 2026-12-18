@@ -85,11 +85,10 @@ public class LiveTranslationRoomHistoryTest {
     }
 
     @Test public void onlyFinishingActivityWithoutConfigurationRecreationIsAConfirmedExit() {
-        assertFalse(LiveTranslationRoomHistory.clearOnActivityDestruction(false, false, true));
-        assertFalse(LiveTranslationRoomHistory.clearOnActivityDestruction(false, true, true));
-        assertFalse(LiveTranslationRoomHistory.clearOnActivityDestruction(true, true, true));
-        assertTrue(LiveTranslationRoomHistory.clearOnActivityDestruction(true, false, true));
-        assertFalse(LiveTranslationRoomHistory.clearOnActivityDestruction(true, false, false));
+        assertFalse(LiveTranslationRoomHistory.isConfirmedExit(false, false));
+        assertFalse(LiveTranslationRoomHistory.isConfirmedExit(false, true));
+        assertFalse(LiveTranslationRoomHistory.isConfirmedExit(true, true));
+        assertTrue(LiveTranslationRoomHistory.isConfirmedExit(true, false));
     }
 
     private static TranslationHistory.Entry consume(TranslationHistory registry, long room) {

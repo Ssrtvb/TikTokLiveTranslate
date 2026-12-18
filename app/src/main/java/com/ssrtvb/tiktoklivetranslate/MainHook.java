@@ -22,18 +22,16 @@ public final class MainHook implements IXposedHookLoadPackage {
         @Override public void hook(Member target, Hooks.Hook hook) {
             XposedBridge.hookMethod(target, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    Hooks.Call call = new Hooks.Call(param.method, param.thisObject, param.args);
+                    Hooks.Call call = new Hooks.Call(param.thisObject, param.args);
                     param.setObjectExtra("call", call);
                     Hooks.before(hook, call);
-                    if (!call.returnEarly) return;
-                    if (call.hasThrowable()) param.setThrowable(call.getThrowable());
-                    else param.setResult(call.getResult());
+                    if (call.returnEarly) param.setResult(call.getResult());
                 }
 
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     Object saved = param.getObjectExtra("call");
                     Hooks.Call call = saved instanceof Hooks.Call ? (Hooks.Call) saved
-                            : new Hooks.Call(param.method, param.thisObject, param.args);
+                            : new Hooks.Call(param.thisObject, param.args);
                     call.finish(param.getResult(), param.getThrowable());
                     Hooks.after(hook, call);
                     if (call.hasThrowable()) param.setThrowable(call.getThrowable());

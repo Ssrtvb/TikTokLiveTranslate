@@ -17,7 +17,6 @@ final class Discovery {
     private static final String FILE = "tlt_index";
     private static final String NONE = "-";
     private static SharedPreferences cache;
-    private static String build;
     private static ApplicationInfo info;
     private static DexFinder finder;
     /** Where compressed dex files are unpacked for the startup lookups; emptied afterwards. */
@@ -31,6 +30,7 @@ final class Discovery {
         if (cache != null) return;
         info = context.getApplicationInfo();
         scratch = new java.io.File(context.getCacheDir(), "tlt_dex");
+        Relocated.init(context.getFilesDir(), scratch);
         loaded = Relocated.codePaths(context.getClassLoader());
         long version;
         try {
@@ -39,7 +39,7 @@ final class Discovery {
         } catch (Exception error) {
             version = 0;
         }
-        build = version + ":" + new java.io.File(info.sourceDir).lastModified();
+        String build = version + ":" + new java.io.File(info.sourceDir).lastModified();
         cache = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
         if (!build.equals(cache.getString("build", null))) {
             cache.edit().clear().putString("build", build).apply();
@@ -53,24 +53,10 @@ final class Discovery {
         String saved = cache.getString(key, null);
         if (saved == null) {
             long start = System.currentTimeMillis();
-            List<String> found = new ArrayList<>(finder().classesUsing(literal));
+            java.util.Set<String> found = finder().classesUsing(literal);
             saved = found.isEmpty() ? NONE : String.join(",", found);
             cache.edit().putString(key, saved).apply();
             RuntimeLog.log("indexed \"" + literal + "\" in " + (System.currentTimeMillis() - start) + " ms: " + saved);
-        }
-        return NONE.equals(saved) ? Collections.emptyList() : Arrays.asList(saved.split(","));
-    }
-
-    /** "class#method" entries for methods whose code loads {@code literal}. */
-    static synchronized List<String> methodsUsing(String literal) {
-        if (cache == null) return Collections.emptyList();
-        String key = "m:" + literal;
-        String saved = cache.getString(key, null);
-        if (saved == null) {
-            List<String> found = new ArrayList<>();
-            for (DexFinder.Hit hit : finder().methodsUsing(literal)) found.add(hit.className + "#" + hit.methodName);
-            saved = found.isEmpty() ? NONE : String.join(",", found);
-            cache.edit().putString(key, saved).apply();
         }
         return NONE.equals(saved) ? Collections.emptyList() : Arrays.asList(saved.split(","));
     }
@@ -81,7 +67,7 @@ final class Discovery {
         String key = "i:" + className + "#" + methodName;
         String saved = cache.getString(key, null);
         if (saved == null) {
-            List<String> found = new ArrayList<>(new java.util.LinkedHashSet<>(finder().invokedBy(className, methodName)));
+            java.util.Set<String> found = new java.util.LinkedHashSet<>(finder().invokedBy(className, methodName));
             saved = found.isEmpty() ? NONE : String.join(",", found);
             cache.edit().putString(key, saved).apply();
         }

@@ -21,10 +21,15 @@ final class Relocated {
     private static final String NONE = "-";
     private static final Map<String, String> FOUND = new ConcurrentHashMap<>();
     private static DexFinder finder;
-    private static File store;
+    private static File store, scratch;
     private static String build;
 
     private Relocated() { }
+
+    static synchronized void init(File filesDir, File scratchDir) {
+        store = new File(filesDir, "tlt_relocated.txt");
+        scratch = scratchDir;
+    }
 
     static Class<?> find(String name, ClassLoader loader) {
         if (loader == null || name == null || !(name.startsWith("com.ss.") || name.startsWith("com.bytedance."))) return null;
@@ -55,7 +60,7 @@ final class Relocated {
             }
         }
         FOUND.put(name, result);
-        save(name, result);
+        save();
         if (!NONE.equals(result)) RuntimeLog.log("class moved: " + name + " -> " + result);
         return result;
     }
@@ -91,8 +96,6 @@ final class Relocated {
 
     private static DexFinder finder(ClassLoader loader) {
         if (finder == null) {
-            // Shares Discovery's scratch folder, which is emptied once startup is over.
-            File scratch = store == null ? null : new File(store.getParentFile().getParentFile(), "cache/tlt_dex");
             finder = new DexFinder(new ArrayList<>(codePaths(loader)), scratch);
         }
         return finder;
@@ -119,14 +122,11 @@ final class Relocated {
     // ---- per-build store -----------------------------------------------------------------
 
     private static void load(ClassLoader loader) {
-        if (store != null) return;
+        if (store == null || build != null) return;
         Set<String> paths = codePaths(loader);
         if (paths.isEmpty()) return;
         File apk = new File(paths.iterator().next());
         build = apk.getPath() + ":" + apk.lastModified();
-        String packageName = packageOf(apk);
-        if (packageName == null) return;
-        store = new File("/data/data/" + packageName + "/files/tlt_relocated.txt");
         try {
             if (!store.isFile()) return;
             List<String> lines = java.nio.file.Files.readAllLines(store.toPath(), StandardCharsets.UTF_8);
@@ -140,8 +140,8 @@ final class Relocated {
         }
     }
 
-    private static void save(String name, String result) {
-        if (store == null) return;
+    private static void save() {
+        if (store == null || build == null) return;
         try {
             File folder = store.getParentFile();
             if (folder != null && !folder.isDirectory() && !folder.mkdirs()) return;
@@ -153,14 +153,5 @@ final class Relocated {
         } catch (Throwable unwritable) {
             // Kept for this run only.
         }
-    }
-
-    /** The package name from an installed APK path (/data/app/~~x/<package>-y/base.apk). */
-    private static String packageOf(File apk) {
-        File folder = apk.getParentFile();
-        if (folder == null) return null;
-        String name = folder.getName();
-        int dash = name.indexOf('-');
-        return dash > 0 ? name.substring(0, dash) : null;
     }
 }

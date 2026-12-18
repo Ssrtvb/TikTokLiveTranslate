@@ -342,6 +342,7 @@ final class LiveTranslationSettingsChecks {
                 saving.setBoolean(null, true);
             });
             directSettingsRoot();
+            actionSwitchControls();
             revealTogglePersistence();
             animationControls();
             historyControls();
@@ -380,6 +381,14 @@ final class LiveTranslationSettingsChecks {
             check(first(clickable(onlyText(page(), "翻译记录设置")), Toggle.class) == null,
                     "translation history is independent of the animation switch");
             onlyText(page(), "输入框翻译按钮");
+            onlyText(page(), "快捷功能");
+            check(first(clickable(onlyText(page(), "快捷功能")), Toggle.class) == null,
+                    "quick actions use a navigation entry on the root page");
+            check(clickable(onlyText(page(), "快捷功能")).getParent()
+                            == clickable(onlyText(page(), "翻译提示词")).getParent(),
+                    "quick actions belong to the general-settings card");
+            for (String label : new String[]{"评论手动翻译", "手动重试", "评论重新翻译", "复制译文", "快捷切换目标语言"})
+                equal(0, textViews(page(), label, false).size(), "quick action is only in its submenu: " + label);
             View previousCard = null;
             for (String[] group : new String[][]{
                     {"收到的评论", "自动翻译收到的评论"},
@@ -400,6 +409,121 @@ final class LiveTranslationSettingsChecks {
             }
             activity.translationUi().closeSheet();
         });
+    }
+
+    private void actionSwitchControls() throws Exception {
+        boolean[] before = uiValue(this::actionSettings);
+        boolean receiving = uiValue(AiTranslationSettings::receiveEnabled);
+        boolean sending = uiValue(AiTranslationSettings::sendEnabled);
+        String outgoingLanguage = uiValue(AiTranslationSettings::sendLanguage);
+        int rootListeners = uiValue(this::settingsListenerCount);
+        String[] labels = {"评论手动翻译", "手动重试", "评论重新翻译", "复制译文", "快捷切换目标语言"};
+        String[] keys = {"manual_translation_enabled", "manual_retry_enabled", "retranslation_enabled",
+                "copy_translation_enabled", "composer_language_shortcut_enabled"};
+        try {
+            ui(() -> {
+                setActionSettings(new boolean[]{true, true, true, true, true});
+                click(page(), "快捷功能");
+                equal(2, ((ArrayDeque<?>) field("pages").get(activity)).size(),
+                        "quick actions open in the existing full-page navigation stack");
+                equal(rootListeners, settingsListenerCount(), "quick actions share the settings page listener");
+                onlyText(page(), "快捷功能");
+            });
+            await("all action rows show their enabled default",
+                    () -> actionSwitchesMatch(labels, new boolean[]{true, true, true, true, true}));
+            screenshot("quick-actions");
+            for (int selected = 0; selected < labels.length; selected++) {
+                int index = selected;
+                ui(() -> {
+                    click(page(), labels[index]);
+                    boolean[] states = actionSettings();
+                    for (int other = 0; other < labels.length; other++) {
+                        equal(other != index, states[other], "action switches are independent: " + labels[other]);
+                        equal(other != index, instrumentation.getTargetContext()
+                                .getSharedPreferences("tlt_live_translation", 0).getBoolean(keys[other], true),
+                                "action choice is persisted immediately: " + labels[other]);
+                    }
+                    equal(receiving, AiTranslationSettings.receiveEnabled(), "action controls preserve automatic translation");
+                    equal(sending, AiTranslationSettings.sendEnabled(), "action controls preserve composer translation");
+                    equal(outgoingLanguage, AiTranslationSettings.sendLanguage(), "action controls preserve the target language");
+                    click(page(), labels[index]);
+                });
+            }
+            ui(() -> {
+                click(page(), labels[0]);
+                click(page(), labels[3]);
+                activity.onBackPressed();
+                equal(1, ((ArrayDeque<?>) field("pages").get(activity)).size(),
+                        "Back returns from quick actions to translation settings");
+                equal(rootListeners, settingsListenerCount(), "Back preserves the shared settings listener");
+                for (String label : labels)
+                    equal(0, textViews(page(), label, false).size(), "root keeps action switches in their submenu");
+                click(page(), "快捷功能");
+                check(actionSwitchesMatch(labels, new boolean[]{false, true, true, false, true}),
+                        "reopening quick actions keeps every saved switch");
+                activity.finish();
+            });
+            instrumentation.waitForIdleSync();
+            Intent reopen = new Intent(instrumentation.getTargetContext(), ModSettingsActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(ModSettingsActivity.EXTRA + ".LANG", "zh")
+                    .putExtra(ModSettingsActivity.EXTRA_DARK, dark);
+            activity = (ModSettingsActivity) instrumentation.startActivitySync(reopen);
+            await("translation settings reopen at the root",
+                    () -> activity.hasWindowFocus() && !textViews(page(), "快捷功能", true).isEmpty());
+            ui(() -> {
+                field("saving").setBoolean(null, true);
+                click(page(), "快捷功能");
+                check(actionSwitchesMatch(labels, new boolean[]{false, true, true, false, true}),
+                        "activity reopening preserves independent quick actions");
+                setActionSettings(new boolean[]{true, false, true, false, true});
+            });
+            await("visible action switches follow external settings changes",
+                    () -> actionSwitchesMatch(labels, new boolean[]{true, false, true, false, true}));
+            ui(() -> {
+                activity.onBackPressed();
+                setActionSettings(new boolean[]{false, true, false, true, false});
+                click(page(), "快捷功能");
+                check(actionSwitchesMatch(labels, new boolean[]{false, true, false, true, false}),
+                        "recreated quick actions read settings changed while the submenu was closed");
+                activity.onBackPressed();
+                equal(rootListeners, settingsListenerCount(), "repeated navigation does not retain submenu listeners");
+            });
+        } finally {
+            ui(() -> setActionSettings(before));
+            instrumentation.waitForIdleSync();
+        }
+    }
+
+    private int settingsListenerCount() throws Exception {
+        Field listeners = AiTranslationSettings.class.getDeclaredField("LISTENERS");
+        listeners.setAccessible(true);
+        return ((List<?>) listeners.get(null)).size();
+    }
+
+    private boolean[] actionSettings() {
+        return new boolean[]{AiTranslationSettings.manualTranslationEnabled(), AiTranslationSettings.manualRetryEnabled(),
+                AiTranslationSettings.retranslationEnabled(),
+                AiTranslationSettings.copyTranslationEnabled(), AiTranslationSettings.composerLanguageShortcutEnabled()};
+    }
+
+    private void setActionSettings(boolean[] states) {
+        AiTranslationSettings.setManualTranslationEnabled(states[0]);
+        AiTranslationSettings.setManualRetryEnabled(states[1]);
+        AiTranslationSettings.setRetranslationEnabled(states[2]);
+        AiTranslationSettings.setCopyTranslationEnabled(states[3]);
+        AiTranslationSettings.setComposerLanguageShortcutEnabled(states[4]);
+    }
+
+    private boolean actionSwitchesMatch(String[] labels, boolean[] expected) throws Exception {
+        boolean[] actual = actionSettings();
+        for (int index = 0; index < labels.length; index++) {
+            List<TextView> found = textViews(page(), labels[index], true);
+            if (found.size() != 1) return false;
+            Toggle toggle = first(clickable(found.get(0)), Toggle.class);
+            if (toggle == null || toggle.checked() != expected[index] || actual[index] != expected[index]) return false;
+        }
+        return true;
     }
 
     private void retryAndTextSizeControls() throws Exception {
@@ -619,6 +743,7 @@ final class LiveTranslationSettingsChecks {
                 if (AiTranslationSettings.animatedTranslationEnabled()) click(page(), "启用逐段显示");
                 activity.onBackPressed();
                 onlyText(clickable(onlyText(page(), "逐段显示译文")), "已关闭");
+                AiTranslationSettings.setDisplayRecordLimit(20000);
                 click(page(), "翻译记录设置");
             });
             await("history opens with animation disabled", () -> !textViews(page(), "保留数量", true).isEmpty());
@@ -631,23 +756,25 @@ final class LiveTranslationSettingsChecks {
                         "history settings omit storage implementation explanations");
                 equal(0, textViews(page(), "了解记录保留规则", false).size(), "history has no help navigation");
                 click(page(), "保留数量");
-                for (String label : new String[]{"1000", "5000", "10000（默认）", "20000", "50000", "自定义"}) {
+                for (String label : new String[]{"100", "200", "500", "1000（默认）", "自定义"}) {
                     onlyText(nativeSheet(), label);
                 }
-                click(nativeSheet(), "20000");
-                equal(20000, AiTranslationSettings.displayRecordLimit(), "history record preset saves");
-                onlyText(clickable(onlyText(page(), "保留数量")), "20000 条");
+                check(clickable(onlyText(nativeSheet(), "自定义")).isSelected(), "a saved former preset is now custom");
+                equal(20000, AiTranslationSettings.displayRecordLimit(), "opening the picker preserves the old limit");
+                click(nativeSheet(), "500");
+                equal(500, AiTranslationSettings.displayRecordLimit(), "history record preset saves");
+                onlyText(clickable(onlyText(page(), "保留数量")), "500 条");
                 click(page(), "保留数量");
-                check(clickable(onlyText(nativeSheet(), "20000")).isSelected(), "history record preset reopens selected");
+                check(clickable(onlyText(nativeSheet(), "500")).isSelected(), "history record preset reopens selected");
                 click(nativeSheet(), "自定义");
                 EditText limit = first(nativeSheet(), EditText.class);
                 check(limit != null, "custom history record limit has a number field");
-                equal("20000", limit.getText().toString(), "custom record limit starts with the current value");
+                equal("500", limit.getText().toString(), "custom record limit starts with the current value");
                 for (String invalid : new String[]{"99", "50001", "999999999999999999"}) {
                     limit.setText(invalid);
                     click(nativeSheet(), "保存");
                     check(limit.getError() != null, "invalid record limit stays in its editor: " + invalid);
-                    equal(20000, AiTranslationSettings.displayRecordLimit(), "invalid record limit cannot overwrite its saved value");
+                    equal(500, AiTranslationSettings.displayRecordLimit(), "invalid record limit cannot overwrite its saved value");
                 }
                 limit.setText("12345");
                 click(nativeSheet(), "保存");

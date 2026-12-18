@@ -22,8 +22,7 @@ final class LiveTranslationRoomHistory {
         return changed && clearOnExit;
     }
 
-    static boolean clearOnActivityDestruction(boolean finishing, boolean changingConfigurations,
-            boolean clearOnExit) {
-        return finishing && !changingConfigurations && clearOnExit;
+    static boolean isConfirmedExit(boolean finishing, boolean changingConfigurations) {
+        return finishing && !changingConfigurations;
     }
 }

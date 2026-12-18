@@ -38,7 +38,7 @@ final class AiTranslationSettings {
     static final int DEFAULT_REVEAL_DURATION_MILLIS = 600;
     static final int MIN_REVEAL_DURATION_MILLIS = 100;
     static final int MAX_REVEAL_DURATION_MILLIS = 5000;
-    static final int DEFAULT_DISPLAY_RECORD_LIMIT = 10_000;
+    static final int DEFAULT_DISPLAY_RECORD_LIMIT = 1_000;
     static final int MIN_DISPLAY_RECORD_LIMIT = 100;
     static final int MAX_DISPLAY_RECORD_LIMIT = 50_000;
     static final int DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT = 90;
@@ -113,6 +113,11 @@ final class AiTranslationSettings {
     private static SharedPreferences preferences;
     private static boolean receive;
     private static boolean send;
+    private static boolean composerLanguageShortcut = true;
+    private static boolean manualTranslation = true;
+    private static boolean manualRetry = true;
+    private static boolean retranslation = true;
+    private static boolean copyTranslation = true;
     private static boolean animatedTranslation = true;
     private static boolean revealAfterComplete;
     private static int revealDurationMillis = DEFAULT_REVEAL_DURATION_MILLIS;
@@ -142,6 +147,11 @@ final class AiTranslationSettings {
         preferences = context.getSharedPreferences("tlt_live_translation", Context.MODE_PRIVATE);
         receive = preferences.getBoolean("receive", false);
         send = preferences.getBoolean("send", false);
+        composerLanguageShortcut = readActionEnabled(preferences, "composer_language_shortcut_enabled");
+        manualTranslation = readActionEnabled(preferences, "manual_translation_enabled");
+        manualRetry = readActionEnabled(preferences, "manual_retry_enabled");
+        retranslation = readActionEnabled(preferences, "retranslation_enabled");
+        copyTranslation = readActionEnabled(preferences, "copy_translation_enabled");
         animatedTranslation = preferences.getBoolean("animated_translation", true);
         revealAfterComplete = preferences.getBoolean("reveal_after_complete", false);
         int storedDuration = preferences.getInt("reveal_duration_ms", DEFAULT_REVEAL_DURATION_MILLIS);
@@ -163,7 +173,7 @@ final class AiTranslationSettings {
                 DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT, MIN_TRANSLATION_TEXT_SIZE_PERCENT, MAX_TRANSLATION_TEXT_SIZE_PERCENT);
         autoRetryCount = readBoundedInt(preferences, "auto_retry_count",
                 DEFAULT_AUTO_RETRY_COUNT, MIN_AUTO_RETRY_COUNT, MAX_AUTO_RETRY_COUNT);
-        autoRetryEnabled = readAutoRetryEnabled(preferences);
+        autoRetryEnabled = readActionEnabled(preferences, "auto_retry_enabled");
         selected = preferences.getString("selected", "");
         try { selectedSend = preferences.getString("selected_send", ""); }
         catch (ClassCastException ignored) { selectedSend = ""; }
@@ -192,6 +202,11 @@ final class AiTranslationSettings {
 
     static synchronized boolean receiveEnabled() { return receive; }
     static synchronized boolean sendEnabled() { return send; }
+    static synchronized boolean composerLanguageShortcutEnabled() { return composerLanguageShortcut; }
+    static synchronized boolean manualTranslationEnabled() { return manualTranslation; }
+    static synchronized boolean manualRetryEnabled() { return manualRetry; }
+    static synchronized boolean retranslationEnabled() { return retranslation; }
+    static synchronized boolean copyTranslationEnabled() { return copyTranslation; }
     static synchronized boolean animatedTranslationEnabled() { return animatedTranslation; }
     static synchronized boolean revealAfterComplete() { return revealAfterComplete; }
     static synchronized int revealDurationMillis() { return revealDurationMillis; }
@@ -298,8 +313,8 @@ final class AiTranslationSettings {
         } catch (ClassCastException ignored) { return fallback; }
     }
 
-    private static boolean readAutoRetryEnabled(SharedPreferences source) {
-        try { return source.getBoolean("auto_retry_enabled", true); }
+    private static boolean readActionEnabled(SharedPreferences source, String name) {
+        try { return source.getBoolean(name, true); }
         catch (ClassCastException ignored) { return true; }
     }
 
@@ -334,6 +349,51 @@ final class AiTranslationSettings {
             if (send == value) return;
             store().edit().putBoolean("send", value).apply();
             send = value;
+        }
+        changed();
+    }
+
+    static void setComposerLanguageShortcutEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (composerLanguageShortcut == value) return;
+            store().edit().putBoolean("composer_language_shortcut_enabled", value).apply();
+            composerLanguageShortcut = value;
+        }
+        changed();
+    }
+
+    static void setManualTranslationEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (manualTranslation == value) return;
+            store().edit().putBoolean("manual_translation_enabled", value).apply();
+            manualTranslation = value;
+        }
+        changed();
+    }
+
+    static void setManualRetryEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (manualRetry == value) return;
+            store().edit().putBoolean("manual_retry_enabled", value).apply();
+            manualRetry = value;
+        }
+        changed();
+    }
+
+    static void setRetranslationEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (retranslation == value) return;
+            store().edit().putBoolean("retranslation_enabled", value).apply();
+            retranslation = value;
+        }
+        changed();
+    }
+
+    static void setCopyTranslationEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (copyTranslation == value) return;
+            store().edit().putBoolean("copy_translation_enabled", value).apply();
+            copyTranslation = value;
         }
         changed();
     }
@@ -392,13 +452,8 @@ final class AiTranslationSettings {
     }
 
     private static int readDisplayRecordLimit(SharedPreferences source) {
-        try {
-            int value = source.getInt("display_record_limit", DEFAULT_DISPLAY_RECORD_LIMIT);
-            validateDisplayRecordLimit(value);
-            return value;
-        } catch (ClassCastException | IllegalArgumentException ignored) {
-            return DEFAULT_DISPLAY_RECORD_LIMIT;
-        }
+        return readBoundedInt(source, "display_record_limit", DEFAULT_DISPLAY_RECORD_LIMIT,
+                MIN_DISPLAY_RECORD_LIMIT, MAX_DISPLAY_RECORD_LIMIT);
     }
 
     static void setDisplayRetentionMode(String value) {
@@ -492,6 +547,11 @@ final class AiTranslationSettings {
             PROFILES.clear();
             receive = false;
             send = false;
+            composerLanguageShortcut = true;
+            manualTranslation = true;
+            manualRetry = true;
+            retranslation = true;
+            copyTranslation = true;
             animatedTranslation = true;
             revealAfterComplete = false;
             revealDurationMillis = DEFAULT_REVEAL_DURATION_MILLIS;
@@ -621,6 +681,10 @@ final class AiTranslationSettings {
                 }
             }
             return new JSONObject().put("version", includeCredentials ? 2 : 1).put("receive", receive).put("send", send)
+                    .put("composer_language_shortcut_enabled", composerLanguageShortcut)
+                    .put("manual_translation_enabled", manualTranslation)
+                    .put("manual_retry_enabled", manualRetry)
+                    .put("retranslation_enabled", retranslation).put("copy_translation_enabled", copyTranslation)
                     .put("animated_translation", animatedTranslation)
                     .put("reveal_after_complete", revealAfterComplete).put("reveal_duration_ms", revealDurationMillis)
                     .put("reveal_by_character", revealByCharacter).put("display_record_limit", displayRecordLimit)
@@ -678,6 +742,11 @@ final class AiTranslationSettings {
             validateAutoRetryCount(retryCount);
             boolean receiveEnabled = backupBoolean(json, "receive", false);
             boolean sendEnabled = backupBoolean(json, "send", false);
+            boolean composerShortcutEnabled = backupBoolean(json, "composer_language_shortcut_enabled", true);
+            boolean manualEnabled = backupBoolean(json, "manual_translation_enabled", true);
+            boolean manualRetryEnabled = backupBoolean(json, "manual_retry_enabled", true);
+            boolean retranslateEnabled = backupBoolean(json, "retranslation_enabled", true);
+            boolean copyEnabled = backupBoolean(json, "copy_translation_enabled", true);
             boolean animate = backupBoolean(json, "animated_translation", true);
             boolean afterComplete = backupBoolean(json, "reveal_after_complete", false);
             boolean byCharacter = backupBoolean(json, "reveal_by_character", false);
@@ -724,6 +793,10 @@ final class AiTranslationSettings {
                         .putString("profiles", publicProfiles(next.values()).toString()).putString("selected", nextSelected)
                         .putString("selected_send", nextSelectedSend)
                         .putBoolean("receive", receiveEnabled).putBoolean("send", sendEnabled)
+                        .putBoolean("composer_language_shortcut_enabled", composerShortcutEnabled)
+                        .putBoolean("manual_translation_enabled", manualEnabled)
+                        .putBoolean("manual_retry_enabled", manualRetryEnabled)
+                        .putBoolean("retranslation_enabled", retranslateEnabled).putBoolean("copy_translation_enabled", copyEnabled)
                         .putBoolean("animated_translation", animate)
                         .putBoolean("reveal_after_complete", afterComplete).putInt("reveal_duration_ms", duration)
                         .putBoolean("reveal_by_character", byCharacter).putInt("display_record_limit", recordLimit)
@@ -744,6 +817,11 @@ final class AiTranslationSettings {
                 selectedSend = nextSelectedSend;
                 receive = receiveEnabled;
                 send = sendEnabled;
+                composerLanguageShortcut = composerShortcutEnabled;
+                manualTranslation = manualEnabled;
+                manualRetry = manualRetryEnabled;
+                retranslation = retranslateEnabled;
+                copyTranslation = copyEnabled;
                 animatedTranslation = animate;
                 revealAfterComplete = afterComplete;
                 revealDurationMillis = duration;

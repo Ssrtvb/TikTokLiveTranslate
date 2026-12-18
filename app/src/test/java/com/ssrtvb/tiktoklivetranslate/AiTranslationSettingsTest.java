@@ -27,7 +27,7 @@ public class AiTranslationSettingsTest {
     private FakePreferences store;
 
     @Before @SuppressWarnings("unchecked") public void setup() throws Exception {
-        for (String name : new String[]{"preferences", "receive", "send", "animatedTranslation", "revealAfterComplete", "revealDurationMillis", "revealByCharacter", "displayRecordLimit", "displayRetentionMode", "translateOwnComments", "receiveLanguage", "sendLanguage", "excludedReceiveLanguages", "selected", "selectedSend", "concurrency", "promptTemplate", "timeoutSeconds", "translationColor", "translationTextSizePercent", "autoRetryEnabled", "autoRetryCount"}) {
+        for (String name : new String[]{"preferences", "receive", "send", "composerLanguageShortcut", "manualTranslation", "manualRetry", "retranslation", "copyTranslation", "animatedTranslation", "revealAfterComplete", "revealDurationMillis", "revealByCharacter", "displayRecordLimit", "displayRetentionMode", "translateOwnComments", "receiveLanguage", "sendLanguage", "excludedReceiveLanguages", "selected", "selectedSend", "concurrency", "promptTemplate", "timeoutSeconds", "translationColor", "translationTextSizePercent", "autoRetryEnabled", "autoRetryCount"}) {
             Field field = field(name);
             original.put(name, field.get(null));
         }
@@ -37,6 +37,11 @@ public class AiTranslationSettingsTest {
         field("preferences").set(null, store);
         field("receive").set(null, false);
         field("send").set(null, false);
+        field("composerLanguageShortcut").set(null, true);
+        field("manualTranslation").set(null, true);
+        field("manualRetry").set(null, true);
+        field("retranslation").set(null, true);
+        field("copyTranslation").set(null, true);
         field("animatedTranslation").set(null, true);
         field("revealAfterComplete").set(null, false);
         field("revealDurationMillis").set(null, AiTranslationSettings.DEFAULT_REVEAL_DURATION_MILLIS);
@@ -61,6 +66,120 @@ public class AiTranslationSettingsTest {
     @After public void restore() throws Exception {
         profiles.clear();
         for (Map.Entry<String, Object> entry : original.entrySet()) field(entry.getKey()).set(null, entry.getValue());
+    }
+
+    @Test public void actionSwitchesPersistIndependentlyWithoutChangingRequestIdentity() {
+        assertTrue(AiTranslationSettings.composerLanguageShortcutEnabled());
+        assertTrue(AiTranslationSettings.manualTranslationEnabled());
+        assertTrue(AiTranslationSettings.manualRetryEnabled());
+        assertTrue(AiTranslationSettings.retranslationEnabled());
+        assertTrue(AiTranslationSettings.copyTranslationEnabled());
+        AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
+        String profileFingerprint = AiTranslationSettings.active().fingerprint();
+        String requestFingerprint = AiTranslationSettings.requestOptions().fingerprint();
+        AtomicInteger notifications = new AtomicInteger();
+        Runnable listener = notifications::incrementAndGet;
+        AiTranslationSettings.listen(listener);
+        try {
+            AiTranslationSettings.setComposerLanguageShortcutEnabled(false);
+            AiTranslationSettings.setComposerLanguageShortcutEnabled(false);
+            AiTranslationSettings.setManualTranslationEnabled(false);
+            AiTranslationSettings.setManualTranslationEnabled(false);
+            AiTranslationSettings.setManualRetryEnabled(false);
+            AiTranslationSettings.setManualRetryEnabled(false);
+            AiTranslationSettings.setRetranslationEnabled(false);
+            AiTranslationSettings.setRetranslationEnabled(false);
+            AiTranslationSettings.setCopyTranslationEnabled(false);
+            AiTranslationSettings.setCopyTranslationEnabled(false);
+            assertEquals(5, notifications.get());
+            assertFalse(AiTranslationSettings.composerLanguageShortcutEnabled());
+            assertFalse(AiTranslationSettings.manualTranslationEnabled());
+            assertFalse(AiTranslationSettings.manualRetryEnabled());
+            assertFalse(AiTranslationSettings.retranslationEnabled());
+            assertFalse(AiTranslationSettings.copyTranslationEnabled());
+            for (String key : actionSettingKeys()) assertFalse(store.getBoolean(key, true));
+            AiTranslationSettings.setManualTranslationEnabled(true);
+            AiTranslationSettings.setCopyTranslationEnabled(true);
+            assertTrue(AiTranslationSettings.manualTranslationEnabled());
+            assertFalse(AiTranslationSettings.manualRetryEnabled());
+            assertTrue(AiTranslationSettings.copyTranslationEnabled());
+            assertFalse(AiTranslationSettings.composerLanguageShortcutEnabled());
+            assertFalse(AiTranslationSettings.retranslationEnabled());
+            assertEquals(7, notifications.get());
+            AiTranslationSettings.setManualTranslationEnabled(false);
+            AiTranslationSettings.setManualRetryEnabled(true);
+            assertFalse(AiTranslationSettings.manualTranslationEnabled());
+            assertTrue(AiTranslationSettings.manualRetryEnabled());
+            assertFalse(store.getBoolean("manual_translation_enabled", true));
+            assertTrue(store.getBoolean("manual_retry_enabled", false));
+            assertEquals(9, notifications.get());
+            assertFalse(AiTranslationSettings.receiveEnabled());
+            assertFalse(AiTranslationSettings.sendEnabled());
+            assertEquals(profileFingerprint, AiTranslationSettings.active().fingerprint());
+            assertEquals(requestFingerprint, AiTranslationSettings.requestOptions().fingerprint());
+        } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void actionSwitchesRoundTripBothBackupsAndDefaultOlderFiles() throws Exception {
+        for (boolean full : new boolean[]{false, true}) {
+            AiTranslationSettings.setComposerLanguageShortcutEnabled(false);
+            AiTranslationSettings.setManualTranslationEnabled(false);
+            AiTranslationSettings.setManualRetryEnabled(false);
+            AiTranslationSettings.setRetranslationEnabled(false);
+            AiTranslationSettings.setCopyTranslationEnabled(false);
+            JSONObject backup = new JSONObject(full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic());
+            for (String key : actionSettingKeys()) assertFalse(backup.getBoolean(key));
+            AiTranslationSettings.reset();
+            assertTrue(AiTranslationSettings.composerLanguageShortcutEnabled());
+            assertTrue(AiTranslationSettings.manualTranslationEnabled());
+            assertTrue(AiTranslationSettings.manualRetryEnabled());
+            assertTrue(AiTranslationSettings.retranslationEnabled());
+            assertTrue(AiTranslationSettings.copyTranslationEnabled());
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertFalse(AiTranslationSettings.composerLanguageShortcutEnabled());
+            assertFalse(AiTranslationSettings.manualTranslationEnabled());
+            assertFalse(AiTranslationSettings.manualRetryEnabled());
+            assertFalse(AiTranslationSettings.retranslationEnabled());
+            assertFalse(AiTranslationSettings.copyTranslationEnabled());
+            for (String key : actionSettingKeys()) {
+                assertFalse(store.getBoolean(key, true));
+                backup.remove(key);
+            }
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertTrue(AiTranslationSettings.composerLanguageShortcutEnabled());
+            assertTrue(AiTranslationSettings.manualTranslationEnabled());
+            assertTrue(AiTranslationSettings.manualRetryEnabled());
+            assertTrue(AiTranslationSettings.retranslationEnabled());
+            assertTrue(AiTranslationSettings.copyTranslationEnabled());
+            backup.put("manual_translation_enabled", false);
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertFalse(AiTranslationSettings.manualTranslationEnabled());
+            assertTrue(AiTranslationSettings.manualRetryEnabled());
+            backup.put("manual_translation_enabled", true).put("manual_retry_enabled", false);
+            assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
+            assertTrue(AiTranslationSettings.manualTranslationEnabled());
+            assertFalse(AiTranslationSettings.manualRetryEnabled());
+        }
+    }
+
+    @Test public void malformedActionSwitchesRejectEntireBackupWithoutChangingSettings() throws Exception {
+        for (boolean full : new boolean[]{false, true}) {
+            String snapshot = full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic();
+            for (String key : actionSettingKeys()) {
+                for (Object invalid : new Object[]{"false", 0, JSONObject.NULL, new JSONObject()}) {
+                    String backup = new JSONObject(snapshot).put("receive_language", "ja").put(key, invalid).toString();
+                    int writes = store.writes;
+                    assertFalse(full ? AiTranslationSettings.importBackup(backup) : AiTranslationSettings.importPublic(backup));
+                    assertEquals(snapshot, full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic());
+                    assertEquals(writes, store.writes);
+                }
+            }
+        }
+    }
+
+    private static String[] actionSettingKeys() {
+        return new String[]{"composer_language_shortcut_enabled", "manual_translation_enabled",
+                "manual_retry_enabled", "retranslation_enabled", "copy_translation_enabled"};
     }
 
     @Test public void concurrencyChangesArePersistedClampedAndImmediatelyPublished() {
@@ -115,12 +234,12 @@ public class AiTranslationSettingsTest {
     @Test public void translationSizeAndRetryReadersKeepCorruptStorageUntouched() throws Exception {
         java.lang.reflect.Method readInt = AiTranslationSettings.class.getDeclaredMethod("readBoundedInt",
                 SharedPreferences.class, String.class, int.class, int.class, int.class);
-        java.lang.reflect.Method readEnabled = AiTranslationSettings.class.getDeclaredMethod("readAutoRetryEnabled", SharedPreferences.class);
+        java.lang.reflect.Method readEnabled = AiTranslationSettings.class.getDeclaredMethod("readActionEnabled", SharedPreferences.class, String.class);
         readInt.setAccessible(true);
         readEnabled.setAccessible(true);
         assertEquals(90, readInt.invoke(null, store, "translation_text_size_percent", 90, 60, 150));
         assertEquals(1, readInt.invoke(null, store, "auto_retry_count", 1, 1, 5));
-        assertEquals(true, readEnabled.invoke(null, store));
+        assertEquals(true, readEnabled.invoke(null, store, "auto_retry_enabled"));
         for (int size : new int[]{60, 90, 100, 125, 150}) {
             store.edit().putInt("translation_text_size_percent", size).apply();
             assertEquals(size, readInt.invoke(null, store, "translation_text_size_percent", 90, 60, 150));
@@ -144,11 +263,11 @@ public class AiTranslationSettingsTest {
             assertEquals(writes, store.writes);
         }
         store.edit().putBoolean("auto_retry_enabled", false).apply();
-        assertEquals(false, readEnabled.invoke(null, store));
+        assertEquals(false, readEnabled.invoke(null, store, "auto_retry_enabled"));
         for (Object invalid : new Object[]{"false", 0, Long.MAX_VALUE}) {
             store.values.put("auto_retry_enabled", invalid);
             int writes = store.writes;
-            assertEquals(true, readEnabled.invoke(null, store));
+            assertEquals(true, readEnabled.invoke(null, store, "auto_retry_enabled"));
             assertEquals(invalid, store.values.get("auto_retry_enabled"));
             assertEquals(writes, store.writes);
         }
@@ -339,7 +458,7 @@ public class AiTranslationSettingsTest {
     }
 
     @Test public void displayRecordLimitPersistsNotifiesAndLeavesRequestsUnchanged() {
-        assertEquals(10000, AiTranslationSettings.displayRecordLimit());
+        assertEquals(1000, AiTranslationSettings.displayRecordLimit());
         AiTranslationSettings.save(profile("a", "https://example.test/v1", ""));
         String profileFingerprint = AiTranslationSettings.active().fingerprint();
         String requestFingerprint = AiTranslationSettings.requestOptions().fingerprint();
@@ -362,7 +481,7 @@ public class AiTranslationSettingsTest {
     @Test public void displayRecordLimitLoadsSafelyWithoutRewritingCorruptStorage() throws Exception {
         java.lang.reflect.Method method = AiTranslationSettings.class.getDeclaredMethod("readDisplayRecordLimit", SharedPreferences.class);
         method.setAccessible(true);
-        assertEquals(10000, method.invoke(null, store));
+        assertEquals(1000, method.invoke(null, store));
         for (int count : new int[]{100, 1000, 5000, 10000, 20000, 50000, 12345}) {
             store.edit().putInt("display_record_limit", count).apply();
             assertEquals(count, method.invoke(null, store));
@@ -370,7 +489,7 @@ public class AiTranslationSettingsTest {
         for (Object invalid : new Object[]{99, 50001, "10000", true, Long.MAX_VALUE}) {
             store.values.put("display_record_limit", invalid);
             int writes = store.writes;
-            assertEquals(10000, method.invoke(null, store));
+            assertEquals(1000, method.invoke(null, store));
             assertEquals(invalid, store.values.get("display_record_limit"));
             assertEquals(writes, store.writes);
         }
@@ -382,13 +501,13 @@ public class AiTranslationSettingsTest {
             JSONObject backup = new JSONObject(full ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic());
             assertEquals(12345, backup.getInt("display_record_limit"));
             AiTranslationSettings.reset();
-            assertEquals(10000, AiTranslationSettings.displayRecordLimit());
+            assertEquals(1000, AiTranslationSettings.displayRecordLimit());
             assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
             assertEquals(12345, AiTranslationSettings.displayRecordLimit());
             assertEquals(12345, store.getInt("display_record_limit", 0));
             backup.remove("display_record_limit");
             assertTrue(full ? AiTranslationSettings.importBackup(backup.toString()) : AiTranslationSettings.importPublic(backup.toString()));
-            assertEquals(10000, AiTranslationSettings.displayRecordLimit());
+            assertEquals(1000, AiTranslationSettings.displayRecordLimit());
         }
     }
 
@@ -1493,7 +1612,7 @@ public class AiTranslationSettingsTest {
     }
 
     private static void assertAnimationDefaults() {
-        assertEquals(10000, AiTranslationSettings.displayRecordLimit());
+        assertEquals(1000, AiTranslationSettings.displayRecordLimit());
         assertEquals(AiTranslationSettings.DISPLAY_RETENTION_CLEAR_ON_EXIT, AiTranslationSettings.displayRetentionMode());
         assertTrue(AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit());
         assertFalse(AiTranslationSettings.revealAfterComplete());

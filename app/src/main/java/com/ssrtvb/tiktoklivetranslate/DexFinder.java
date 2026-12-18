@@ -36,10 +36,6 @@ final class DexFinder {
     private final List<ByteBuffer> dexes = new ArrayList<>();
     private final File scratch;
 
-    DexFinder(List<String> apkPaths) {
-        this(apkPaths, null);
-    }
-
     DexFinder(List<String> apkPaths, File scratch) {
         this.scratch = scratch;
         for (String path : apkPaths) {
@@ -76,11 +72,11 @@ final class DexFinder {
     }
 
     /** Methods whose code contains a const-string of {@code literal}. */
-    List<Hit> methodsUsing(String literal) {
+    private List<Hit> methodsUsing(String literal) {
         List<Hit> hits = new ArrayList<>();
         for (ByteBuffer dex : dexes) {
             int index = findString(dex, literal);
-            if (index >= 0) scanCode(dex, (unit, position, opcode, start) -> {
+            if (index >= 0) scanCode(dex, (position, opcode, start) -> {
                 if (opcode == 0x1a) return (dex.getShort(start + position * 2 + 2) & 0xffff) == index;
                 return opcode == 0x1b && dex.getInt(start + position * 2 + 2) == index;
             }, hits);
@@ -99,7 +95,7 @@ final class DexFinder {
             int type = findType(dex, string);
             if (type < 0) continue;
             int methodIds = dex.getInt(0x5C);
-            scanCode(dex, (unit, position, opcode, start) -> {
+            scanCode(dex, (position, opcode, start) -> {
                 if ((opcode < 0x6e || opcode > 0x72) && (opcode < 0x74 || opcode > 0x78)) return false;
                 int target = dex.getShort(start + position * 2 + 2) & 0xffff;
                 return (dex.getShort(methodIds + target * 8) & 0xffff) == type
@@ -121,7 +117,7 @@ final class DexFinder {
             int methodIds = dex.getInt(0x5C);
             forEachMethod(dex, type, (definition, methodIndex, code) -> {
                 if (!methodName.equals(string(dex, dex.getInt(methodIds + methodIndex * 8 + 4)))) return;
-                walk(dex, code, (unit, position, opcode, start) -> {
+                walk(dex, code, (position, opcode, start) -> {
                     if ((opcode >= 0x6e && opcode <= 0x72) || (opcode >= 0x74 && opcode <= 0x78)) {
                         int target = dex.getShort(start + position * 2 + 2) & 0xffff;
                         int owner = dex.getShort(methodIds + target * 8) & 0xffff;
@@ -355,7 +351,7 @@ final class DexFinder {
 
     // ---- code -----------------------------------------------------------------------------
 
-    private interface Matcher { boolean match(int unit, int position, int opcode, int start); }
+    private interface Matcher { boolean match(int position, int opcode, int start); }
 
     private interface MethodVisitor { void visit(int definition, int methodIndex, int code); }
 
@@ -423,7 +419,7 @@ final class DexFinder {
                 }
                 continue;
             }
-            if (matcher.match(unit, position, opcode, start)) return true;
+            if (matcher.match(position, opcode, start)) return true;
             position += WIDTH[opcode];
         }
         return false;

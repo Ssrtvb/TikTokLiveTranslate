@@ -83,13 +83,22 @@ final class LiveTranslationSimpleSettingsChecks {
                 saving.setBoolean(null, true);
                 check(Math.abs(activity.getResources().getConfiguration().fontScale - 1.3f) < .01f,
                         "English settings really use the scoped larger font");
-                TextView label = text(page(), "Translation history settings");
-                check(label.getTextSize() > 16 * activity.getResources().getDisplayMetrics().density * 1.15f,
+                TextView historyLabel = text(page(), "Translation history settings");
+                check(historyLabel.getTextSize() > 16 * activity.getResources().getDisplayMetrics().density * 1.15f,
                         "larger font increases actual production label pixels");
                 for (String group : new String[]{"Incoming comments", "Composer translation", "Display and history", "General settings"})
                     text(page(), group);
-                for (String control : new String[]{"Incoming model", "Outgoing model", "Translation text size", "Auto retry"})
+                for (String control : new String[]{"Incoming model", "Outgoing model", "Translation text size", "Auto retry",
+                        "Quick actions"})
                     text(page(), control);
+                check(first(clickable(text(page(), "Quick actions")), Toggle.class) == null,
+                        "English quick actions use a navigation entry");
+                check(clickable(text(page(), "Quick actions")).getParent()
+                                == clickable(text(page(), "Translation prompt")).getParent(),
+                        "English quick actions belong to General settings");
+                for (String label : new String[]{"Manual comment translation", "Manual retry", "Retranslate comments",
+                        "Copy translations", "Quick language switching"})
+                    check(find(page(), label) == null, "English action switch belongs only to its submenu: " + label);
                 noHelp(page());
                 return null;
             });
@@ -97,6 +106,7 @@ final class LiveTranslationSimpleSettingsChecks {
             purposeInfo("Translate incoming comments");
             purposeInfo("Translate my own comments");
             purposeInfo("Composer translation button");
+            quickActionControls();
             click("Translation history settings");
             ui(() -> {
                 text(page(), "Record limit");
@@ -114,8 +124,8 @@ final class LiveTranslationSimpleSettingsChecks {
             click("Record limit");
             ui(() -> {
                 int limit = AiTranslationSettings.displayRecordLimit();
-                String selected = limit == 10000 ? "10000 (default)"
-                        : Arrays.asList(1000, 5000, 20000, 50000).contains(limit) ? Integer.toString(limit) : "Custom";
+                String selected = limit == 1000 ? "1000 (default)"
+                        : Arrays.asList(100, 200, 500).contains(limit) ? Integer.toString(limit) : "Custom";
                 check(clickable(text((View) field("sheet").get(activity), selected)).isSelected(),
                         "English record selector shows the current selection");
                 activity.onBackPressed();
@@ -178,6 +188,76 @@ final class LiveTranslationSimpleSettingsChecks {
                 return null;
             });
         }
+    }
+
+    private void quickActionControls() throws Exception {
+        String[] labels = {"Manual comment translation", "Manual retry", "Retranslate comments",
+                "Copy translations", "Quick language switching"};
+        String[] keys = {"manual_translation_enabled", "manual_retry_enabled", "retranslation_enabled",
+                "copy_translation_enabled", "composer_language_shortcut_enabled"};
+        boolean[] before = ui(this::actionSettings);
+        boolean[] expected = before.clone();
+        click("Quick actions");
+        ui(() -> {
+            check(((ArrayDeque<?>) field("pages").get(activity)).size() == 2,
+                    "English quick actions use the existing detail-page navigation");
+            for (String label : labels)
+                check(first(clickable(text(page(), label)), Toggle.class) != null, "English quick action has a switch: " + label);
+            noHelp(page());
+            layouts(page(), true);
+            return null;
+        });
+        screenshot("quick-actions");
+        for (String label : labels) purposeInfo(label);
+        for (int selected = 0; selected < labels.length; selected++) {
+            expected[selected] = !expected[selected];
+            click(labels[selected]);
+            ui(() -> {
+                check(actionSwitchesMatch(labels, expected), "English quick actions save independently");
+                for (int index = 0; index < keys.length; index++)
+                    check(instrumentation.getTargetContext().getSharedPreferences("tlt_live_translation", 0)
+                                    .getBoolean(keys[index], true) == expected[index],
+                            "English quick action is persisted: " + labels[index]);
+                return null;
+            });
+        }
+        back();
+        ui(() -> {
+            text(page(), "Quick actions");
+            for (String label : labels) check(find(page(), label) == null, "Back restores the compact English root");
+            return null;
+        });
+        click("Quick actions");
+        ui(() -> {
+            check(actionSwitchesMatch(labels, expected), "English submenu reopening preserves all five choices");
+            setActionSettings(before);
+            return null;
+        });
+        await(() -> actionSwitchesMatch(labels, before));
+        back();
+    }
+
+    private boolean[] actionSettings() {
+        return new boolean[]{AiTranslationSettings.manualTranslationEnabled(), AiTranslationSettings.manualRetryEnabled(),
+                AiTranslationSettings.retranslationEnabled(), AiTranslationSettings.copyTranslationEnabled(),
+                AiTranslationSettings.composerLanguageShortcutEnabled()};
+    }
+
+    private void setActionSettings(boolean[] states) {
+        AiTranslationSettings.setManualTranslationEnabled(states[0]);
+        AiTranslationSettings.setManualRetryEnabled(states[1]);
+        AiTranslationSettings.setRetranslationEnabled(states[2]);
+        AiTranslationSettings.setCopyTranslationEnabled(states[3]);
+        AiTranslationSettings.setComposerLanguageShortcutEnabled(states[4]);
+    }
+
+    private boolean actionSwitchesMatch(String[] labels, boolean[] expected) throws Exception {
+        boolean[] actual = actionSettings();
+        for (int index = 0; index < labels.length; index++) {
+            Toggle toggle = first(clickable(text(page(), labels[index])), Toggle.class);
+            if (toggle == null || toggle.checked() != expected[index] || actual[index] != expected[index]) return false;
+        }
+        return true;
     }
 
     private void purposeInfo(String label) throws Exception {

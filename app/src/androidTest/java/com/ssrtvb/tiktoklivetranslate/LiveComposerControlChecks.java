@@ -146,6 +146,88 @@ final class LiveComposerControlChecks {
         }
     }
 
+    void composerLanguageShortcutCanBeDisabled() throws Exception {
+        String source = "隐藏快捷语言入口后仍能翻译这份草稿。";
+        String translated = "This draft still translates while the language shortcut is hidden.";
+        boolean previousShortcut = AiTranslationSettings.composerLanguageShortcutEnabled();
+        String previousLanguage = AiTranslationSettings.sendLanguage();
+        Response response = fixture.server.expect(source, translated, true);
+        NativeComposer nativeInput = null;
+        try {
+            fixture.ui(() -> {
+                AiTranslationSettings.setComposerLanguageShortcutEnabled(true);
+                AiTranslationSettings.setSendLanguage("en");
+            });
+            NativeComposer current = open(source, null, false);
+            nativeInput = current;
+            int expandedWidth = fixture.uiValue(() -> current.composer().toolbar.getWidth());
+            fixture.ui(() -> AiTranslationSettings.setComposerLanguageShortcutEnabled(false));
+            fixture.await("hiding the shortcut removes its width and divider", () -> {
+                ComposerToolbar toolbar = current.composer().toolbar;
+                return toolbar.language.getVisibility() == View.GONE && toolbar.getWidth() < expandedWidth
+                        && toolbar.getWidth() == toolbar.getPaddingLeft() + toolbar.translate.getWidth()
+                        + toolbar.getPaddingRight();
+            });
+            fixture.ui(() -> {
+                LiveComposer composer = current.composer();
+                check(composer.toolbar.isShown() && composer.translate.isShown(),
+                        "hiding language keeps the translation action available");
+                composer.toolbar.language.performClick();
+                check(languageDialog(composer) == null, "a hidden shortcut cannot open the picker");
+                AiTranslationSettings.setSendLanguage("ja");
+                equal("日本語", composer.toolbar.language.getText().toString(),
+                        "the settings target still updates while its shortcut is hidden");
+                AiTranslationSettings.setSendLanguage("en");
+                composer.translate.performClick();
+            });
+            check(response.received.await(8000, TimeUnit.MILLISECONDS),
+                    "the hidden shortcut does not block outgoing translation");
+            fixture.ui(() -> {
+                LiveComposer composer = current.composer();
+                long ticket = composer.revision;
+                AiTranslationSettings.setComposerLanguageShortcutEnabled(true);
+                AiTranslationSettings.setComposerLanguageShortcutEnabled(false);
+                check(composer.busy && ticket == composer.revision,
+                        "shortcut visibility changes preserve the pending draft request");
+                equal(source, current.edit.getText().toString(), "visibility changes preserve the native draft");
+            });
+            response.release.countDown();
+            awaitTranslation(current, translated);
+            fixture.ui(() -> {
+                LiveComposer composer = current.composer();
+                equal(1, response.requests.get(), "shortcut toggles do not repeat a successful request");
+                equal(translated, LiveTranslation.HISTORY.find(LiveTranslation.contentKey(1L,
+                        AiTranslationSettings.active(true), "en", source)),
+                        "shortcut toggles preserve the accepted history");
+                check(composer.undo.isShown(), "Original remains available with language hidden");
+                AiTranslationSettings.setComposerLanguageShortcutEnabled(true);
+                check(composer.toolbar.language.isShown(), "enabling the shortcut restores its globe and label");
+                composer.toolbar.language.performClick();
+                Dialog dialog = languageDialog(composer);
+                check(dialog != null && dialog.isShowing(), "the restored shortcut opens its picker");
+                View staleChoice = findChoice(dialog.getWindow().getDecorView(), "日本語");
+                check(staleChoice != null, "the open picker contains a saved choice callback");
+                AiTranslationSettings.setComposerLanguageShortcutEnabled(false);
+                check(!dialog.isShowing(), "disabling an open shortcut dismisses its picker");
+                staleChoice.performClick();
+                equal("en", AiTranslationSettings.sendLanguage(), "a dismissed picker cannot change the target");
+                AiTranslationSettings.setComposerLanguageShortcutEnabled(true);
+                staleChoice.performClick();
+                equal("en", AiTranslationSettings.sendLanguage(), "reenabling does not revive an old picker callback");
+                equal(translated, current.edit.getText().toString(), "picker dismissal preserves the translated draft");
+                check(composer.undo.isShown(), "picker dismissal preserves Original");
+            });
+            chooseLanguage(current, "日本語");
+        } finally {
+            response.release.countDown();
+            if (nativeInput != null) dispose(nativeInput);
+            fixture.ui(() -> {
+                AiTranslationSettings.setComposerLanguageShortcutEnabled(previousShortcut);
+                AiTranslationSettings.setSendLanguage(previousLanguage);
+            });
+        }
+    }
+
     void composerRestoreSurvivesNativeReopen() throws Exception {
         String body = "同一条未发送草稿 [thanks]";
         String original = MENTION + body;

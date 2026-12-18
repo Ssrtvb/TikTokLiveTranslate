@@ -136,6 +136,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             LiveTranslationHistoryChecks historyChecks = new LiveTranslationHistoryChecks(this);
             LiveTranslationComposerChecks composerChecks = new LiveTranslationComposerChecks(this);
             LiveTranslationControlChecks controlChecks = new LiveTranslationControlChecks(this);
+            LiveTranslationActionToggleChecks actionSwitchChecks = new LiveTranslationActionToggleChecks(this);
             LiveComposerControlChecks draftControlChecks = new LiveComposerControlChecks(this);
             scenario("incomingCustomEmojiPreservesOriginalAndTranslatedImage", this::incomingCustomEmojiPreservesOriginalAndTranslatedImage);
             scenario("composerCustomEmojiPreservesEditableAndImage", this::composerCustomEmojiPreservesEditableAndImage);
@@ -200,12 +201,13 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingDisabledClearsPendingStatus", () -> incomingPendingCancellation("disabled",
                         () -> AiTranslationSettings.setReceiveEnabled(false)));
                 scenario("incomingRoomExitClearsPendingStatus", () -> incomingPendingCancellation("room exit",
-                        LiveTranslation::leaveRoom));
+                        () -> LiveTranslation.finishRoom(true)));
                 scenario("incomingRecycledTextRejectsPendingResult", this::incomingRecycledTextRejectsPendingResult);
                 scenario("incomingCleanupPreservesNativeMaxLinesChange", this::incomingPreservesNativeMaxLinesChange);
                 scenario("composerTranslationAndUndo", this::composerTranslationAndUndo);
                 scenario("composerToolbarClearsFullWidthPanel", this::composerToolbarClearsFullWidthPanel);
                 scenario("composerSharesOutgoingLanguageWithSettings", draftControlChecks::composerSharesOutgoingLanguageWithSettings);
+                scenario("composerLanguageShortcutCanBeDisabled", draftControlChecks::composerLanguageShortcutCanBeDisabled);
                 scenario("composerUsesIndependentOutgoingModel", draftControlChecks::composerUsesIndependentOutgoingModel);
                 scenario("composerRestoreSurvivesNativeReopen", draftControlChecks::composerRestoreSurvivesNativeReopen);
                 scenario("composerRestoreRejectsChangedDraftIdentity", draftControlChecks::composerRestoreRejectsChangedDraftIdentity);
@@ -235,6 +237,9 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("composerWithoutQuoteKeepsInputAnchor", this::composerWithoutQuoteKeepsInputAnchor);
                 scenario("incomingHostIntroUsesSharedChatBinder", incomingChecks::incomingHostIntroUsesSharedChatBinder);
                 scenario("manualCommentTranslatesWithAutomaticDisabled", controlChecks::manualCommentTranslatesWithAutomaticDisabled);
+                scenario("incomingManualSwitchKeepsRunningAndAutomaticTranslations", actionSwitchChecks::incomingManualSwitchKeepsRunningAndAutomaticTranslations);
+                scenario("incomingResultActionSwitchesPreserveHistory", actionSwitchChecks::incomingResultActionSwitchesPreserveHistory);
+                scenario("incomingActionSwitchesRejectStaleGesturesAndKeepRefresh", actionSwitchChecks::incomingActionSwitchesRejectStaleGesturesAndKeepRefresh);
                 scenario("incomingForceRefreshWaitsForFreshSuccess", controlChecks::incomingForceRefreshWaitsForFreshSuccess);
                 scenario("incomingRefreshReplaysIdenticalText", controlChecks::incomingRefreshReplaysIdenticalText);
                 scenario("incomingRefreshStreamRecoversAfterInterruption", controlChecks::incomingRefreshStreamRecoversAfterInterruption);
@@ -269,6 +274,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingPinnedCommentCancelsNativeAutoCollapse", incomingChecks::incomingPinnedCommentCancelsNativeAutoCollapse);
                 scenario("incomingPinnedCommentAfterReusedExpandedHolderRemainsVisible", incomingChecks::incomingPinnedCommentAfterReusedExpandedHolderRemainsVisible);
                 scenario("incomingPinnedCommentFoldedManualIconRemainsVisible", incomingChecks::incomingPinnedCommentFoldedManualIconRemainsVisible);
+                scenario("incomingPinnedManualTogglePreservesNativeFold", incomingChecks::incomingPinnedManualTogglePreservesNativeFold);
+                scenario("incomingFailureRetryToggleRetainsTerminalState", incomingChecks::incomingFailureRetryToggleRetainsTerminalState);
                 scenario("incomingPinnedCommentAcceptsEitherMessageType", incomingChecks::incomingPinnedCommentAcceptsEitherMessageType);
                 scenario("incomingPinnedCommentRejectsLateResults", incomingChecks::incomingPinnedCommentRejectsLateResults);
                 scenario("liveHookRootScanThrottlesLayoutBurst", this::liveHookRootScanThrottlesLayoutBurst);
@@ -358,7 +365,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         } finally {
             server.releaseAll();
             ui(() -> {
-                LiveTranslation.leaveRoom();
+                LiveTranslation.finishRoom(true);
                 if (replyDialog != null) replyDialog.dismiss();
                 replyDialog = null;
                 dialogComposer = null;
@@ -369,9 +376,14 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
 
     private void resetViews() throws Exception {
         ui(() -> {
-            LiveTranslation.leaveRoom();
+            LiveTranslation.finishRoom(true);
             AiTranslationSettings.setReceiveEnabled(true);
             AiTranslationSettings.setSendEnabled(true);
+            AiTranslationSettings.setComposerLanguageShortcutEnabled(true);
+            AiTranslationSettings.setManualTranslationEnabled(true);
+            AiTranslationSettings.setManualRetryEnabled(true);
+            AiTranslationSettings.setRetranslationEnabled(true);
+            AiTranslationSettings.setCopyTranslationEnabled(true);
             AiTranslationSettings.setExcludedReceiveLanguages(Collections.singletonList("zh-Hans"));
             AiTranslationSettings.setAutoRetryEnabled(false);
             AiTranslationSettings.setAutoRetryCount(1);
@@ -379,7 +391,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             AiTranslationSettings.setAnimatedTranslationEnabled(true);
             AiTranslationSettings.setRevealAfterComplete(false);
             AiTranslationSettings.setRevealDurationMillis(600);
-            AiTranslationSettings.setDisplayRecordLimit(10_000);
+            AiTranslationSettings.setDisplayRecordLimit(AiTranslationSettings.DEFAULT_DISPLAY_RECORD_LIMIT);
             AiTranslationSettings.setDisplayRetentionMode(AiTranslationSettings.DISPLAY_RETENTION_CLEAR_ON_EXIT);
             LiveTranslation.selectRoom(1L);
             AiTranslationSettings.setRevealByCharacter(false);
@@ -963,11 +975,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             await("first animation finishes", () -> incomingBody(original).equals(translated));
             ui(() -> activity.comment.addTextChangedListener(watcher));
             for (boolean finishing : new boolean[]{false, true}) {
-                boolean clearHistory = LiveTranslationRoomHistory.clearOnActivityDestruction(finishing, false,
-                        AiTranslationSettings.shouldClearDisplayRecordsOnRoomExit());
                 ui(() -> {
-                    LiveTranslation.stopRuntime();
-                    if (clearHistory) LiveTranslation.clearDisplayHistory();
+                    LiveTranslation.onRoomActivityDestroyed(finishing, false);
                     LiveTranslation.selectRoom(first.baseMessage.roomId);
                 });
                 frames.set(0);
@@ -1481,7 +1490,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             });
         } finally {
             for (Response stream : streams) stream.finishStream.countDown();
-            ui(() -> { LiveTranslation.leaveRoom(); activity.content.removeView(group); AiTranslationSettings.setConcurrency(1); });
+            ui(() -> { LiveTranslation.finishRoom(true); activity.content.removeView(group); AiTranslationSettings.setConcurrency(1); });
         }
     }
 
@@ -1754,7 +1763,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             retrySpan(activity.comment);
             equal(1, delayed.requests.get(), "failed incoming work is not retried automatically");
             equal(original, model.content, "failure never edits the native model");
-            LiveTranslation.leaveRoom();
+            LiveTranslation.finishRoom(true);
             assertIncomingPresentation(original, null, 2);
         });
     }
@@ -1816,7 +1825,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             dispatchCommentGesture(0, true, "successful retry still delegates native touches");
             equal(4, nativeMovement.touches.get(), "native movement receives the next full gesture after retry");
             equal(0, ((Spanned) activity.comment.getText()).getSpans(0, activity.comment.length(), ClickableSpan.class).length, "successful translation has no stale retry action");
-            LiveTranslation.leaveRoom();
+            LiveTranslation.finishRoom(true);
             assertIncomingPresentation(original, null, 2);
             check(activity.comment.getMovementMethod() == nativeMovement, "cleanup retains native movement");
             equal(original, model.content, "retry preserves the native message model");
@@ -1854,7 +1863,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             assertPassiveNativeCommentFlags();
             dispatchCommentGesture(0, false, "native touches stay available to the parent after retry");
             equal(1, retry.requests.get(), "TextView retry gesture starts one request");
-            LiveTranslation.leaveRoom();
+            LiveTranslation.finishRoom(true);
             assertIncomingPresentation(original, null, 2);
             assertPassiveNativeCommentFlags();
             check(activity.comment.getMovementMethod() == null, "cleanup restores the passive native movement method");
@@ -2029,7 +2038,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             retrySpan(activity.comment);
             activity.comment.setMovementMethod(later);
             activity.comment.setMaxLines(9);
-            LiveTranslation.leaveRoom();
+            LiveTranslation.finishRoom(true);
             assertIncomingPresentation(original, null, 9);
             check(activity.comment.getMovementMethod() == later, "retry cleanup preserves a later native movement method");
             equal(original, model.content, "native presentation changes preserve the message model");
@@ -2247,7 +2256,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         ui(() -> {
             equal(6, activity.comment.getMaxLines(), "line limit expands from its actual prior value");
             activity.comment.setMaxLines(9);
-            LiveTranslation.leaveRoom();
+            LiveTranslation.finishRoom(true);
             equal(source, activity.comment.getText().toString(), "leaving restores original content");
             equal(9, activity.comment.getMaxLines(), "cleanup preserves a later native maxLines change");
             equal(source, model.content, "the message stays unchanged through cleanup");
@@ -2727,13 +2736,10 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         String source = "@alice 请保留回复人";
         NativeReplyState nativeReply = prepareNativeReply(source, "@alice");
         ui(() -> {
-            Field composers = LiveTranslation.class.getDeclaredField("COMPOSERS");
-            composers.setAccessible(true);
-            Object composer = ((java.lang.ref.WeakReference<?>) ((Map<?, ?>) composers.get(null)).get(dialogComposer)).get();
+            LiveComposer composer = LiveTranslation.composer(dialogComposer);
             check(composer != null, "native reply has an attached production composer");
-            Method replace = composer.getClass().getDeclaredMethod("replace", EditText.class, String.class);
-            replace.setAccessible(true);
-            equal(false, replace.invoke(composer, dialogComposer, "@mallory Please keep the reply recipient."),
+            LiveEmojiSpans emoji = LiveEmojiSpans.capture(dialogComposer.getText(), dialogComposer.getResources());
+            equal(false, composer.replace(dialogComposer, "@mallory Please keep the reply recipient.", emoji),
                     "unsafe replacement refuses to change the native reply recipient");
             assertNativeReplyState(nativeReply, source);
             equal(0, nativeReply.callbacks.get(), "unsafe recipient change is rejected before native watchers run");
@@ -2997,7 +3003,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         await("rapidly reattached composer still translates",
                 () -> activity.composer.getText().toString().equals("Rapidly reopen the composer."));
         ui(() -> {
-            LiveTranslation.leaveRoom();
+            LiveTranslation.finishRoom(true);
             equal(0, actions(translateLabel()).size(), "leaving removes the reattached toolbar");
         });
     }
@@ -3361,7 +3367,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     private void cleanup() throws Exception {
         if (server != null) server.releaseAll();
         ui(() -> {
-            LiveTranslation.leaveRoom();
+            LiveTranslation.finishRoom(true);
             if (profile != null) AiTranslationSettings.delete(profile.id);
             if (settingsBackup != null) check(AiTranslationSettings.importPublic(settingsBackup), "original settings restored");
             if (activity != null) activity.finish();

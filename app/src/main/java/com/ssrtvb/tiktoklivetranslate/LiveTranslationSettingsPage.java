@@ -59,6 +59,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     private final TextView promptTemplate;
     private final TextView timeout;
     private final TextView translationColor;
+    private QuickActionsPage quickActions;
     private final Runnable refreshTask = () -> {
         if (isAttachedToWindow()) refresh();
     };
@@ -116,6 +117,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         translationHistory = navigation(display, t("翻译记录设置", "Translation history settings"), this::editHistorySettings);
         ui.header(this, t("通用设置", "General settings"));
         LinearLayout general = ui.card(this);
+        navigation(general, t("快捷功能", "Quick actions"), this::editQuickActions);
         promptTemplate = navigation(general, t("翻译提示词", "Translation prompt"), this::editPrompt);
         concurrency = navigation(general, t("翻译并发数", "Translation concurrency"), this::chooseConcurrency);
         timeout = navigation(general, t("翻译超时", "Translation timeout"), this::chooseTimeout);
@@ -140,6 +142,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     }
 
     private void refresh() {
+        if (quickActions != null) quickActions.refresh();
         receive.setChecked(AiTranslationSettings.receiveEnabled(), false);
         translateOwnComments.setChecked(AiTranslationSettings.translateOwnCommentsEnabled(), false);
         animatedTranslation.setText(AiTranslationSettings.animatedTranslationEnabled()
@@ -246,6 +249,67 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 ? t("逐字", "Character by character") : t("小段", "Small chunks");
     }
 
+    private void editQuickActions() {
+        ui.openPage(t("快捷功能", "Quick actions"), new QuickActionsPage());
+    }
+
+    private final class QuickActionsPage extends LinearLayout {
+        private final Toggle manualTranslation;
+        private final Toggle manualRetry;
+        private final Toggle retranslation;
+        private final Toggle copyTranslation;
+        private final Toggle composerLanguageShortcut;
+        QuickActionsPage() {
+            super(activity);
+            setOrientation(VERTICAL);
+            setPadding(0, dp(8), 0, dp(20));
+            LinearLayout fields = ui.card(this);
+            manualTranslation = ui.toggle(fields, t("评论手动翻译", "Manual comment translation"),
+                    t("在未译评论末尾显示翻译图标。", "Show a translate icon after untranslated comments."),
+                    AiTranslationSettings::manualTranslationEnabled,
+                    value -> save(() -> AiTranslationSettings.setManualTranslationEnabled(value)));
+            manualRetry = ui.toggle(fields, t("手动重试", "Manual retry"),
+                    t("评论翻译失败时，点击「重试」再次翻译。", "Show Retry when a comment translation fails."),
+                    AiTranslationSettings::manualRetryEnabled,
+                    value -> save(() -> AiTranslationSettings.setManualRetryEnabled(value)));
+            retranslation = ui.toggle(fields, t("评论重新翻译", "Retranslate comments"),
+                    t("在完整译文末尾显示重译图标。", "Show a retranslate icon after complete translations."),
+                    AiTranslationSettings::retranslationEnabled,
+                    value -> save(() -> AiTranslationSettings.setRetranslationEnabled(value)));
+            copyTranslation = ui.toggle(fields, t("复制译文", "Copy translations"),
+                    t("在完整译文末尾显示复制图标。", "Show a copy icon after complete translations."),
+                    AiTranslationSettings::copyTranslationEnabled,
+                    value -> save(() -> AiTranslationSettings.setCopyTranslationEnabled(value)));
+            composerLanguageShortcut = ui.toggle(fields, t("快捷切换目标语言", "Quick language switching"),
+                    t("在输入框工具条显示目标语言入口。", "Show the target language in the composer toolbar."),
+                    AiTranslationSettings::composerLanguageShortcutEnabled,
+                    value -> save(() -> AiTranslationSettings.setComposerLanguageShortcutEnabled(value)));
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            quickActions = this;
+            refresh();
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (quickActions == this) quickActions = null;
+            super.onDetachedFromWindow();
+        }
+
+        private void refresh() {
+            sync(manualTranslation, AiTranslationSettings.manualTranslationEnabled());
+            sync(manualRetry, AiTranslationSettings.manualRetryEnabled());
+            sync(retranslation, AiTranslationSettings.retranslationEnabled());
+            sync(copyTranslation, AiTranslationSettings.copyTranslationEnabled());
+            sync(composerLanguageShortcut, AiTranslationSettings.composerLanguageShortcutEnabled());
+        }
+
+        private void sync(Toggle toggle, boolean checked) {
+            if (toggle.checked() != checked) toggle.setChecked(checked, false);
+        }
+    }
+
     private void editAnimationSettings() {
         LinearLayout page = ui.column();
         page.setPadding(0, dp(8), 0, dp(20));
@@ -310,8 +374,9 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     }
 
     private void chooseHistoryRecordLimit(Runnable update) {
-        String[] values = {"1000", "5000", "10000", "20000", "50000", "custom"};
-        String[] labels = {"1000", "5000", "10000" + t("（默认）", " (default)"), "20000", "50000", t("自定义", "Custom")};
+        String defaultLimit = Integer.toString(AiTranslationSettings.DEFAULT_DISPLAY_RECORD_LIMIT);
+        String[] values = {"100", "200", "500", defaultLimit, "custom"};
+        String[] labels = {"100", "200", "500", defaultLimit + t("（默认）", " (default)"), t("自定义", "Custom")};
         String current = Integer.toString(AiTranslationSettings.displayRecordLimit());
         Function<String, String> saveLimit = numberSaver(
                 AiTranslationSettings.MIN_DISPLAY_RECORD_LIMIT, AiTranslationSettings.MAX_DISPLAY_RECORD_LIMIT,

@@ -25,11 +25,8 @@ public final class ModuleMain extends XposedModule {
 
     private final class Modern implements Hooks.Backend {
         @Override public void hook(Member target, Hooks.Hook hook) {
-            // Errors in the module's own callbacks are caught in Hooks; what still escapes is either the
-            // original method's exception or one a hook throws on purpose, and both must reach the caller.
-            // The default protective mode would swallow the latter and run the original method instead.
             ModuleMain.this.hook((Executable) target).setExceptionMode(ExceptionMode.PASSTHROUGH)
-                    .intercept(new Interceptor(target, hook));
+                    .intercept(new Interceptor(hook));
         }
 
         @Override public void log(String message) {
@@ -39,19 +36,17 @@ public final class ModuleMain extends XposedModule {
 
     /** Runs a {@link Hooks.Hook} around the original call, as the legacy bridge did. */
     private static final class Interceptor implements Hooker {
-        private final Member target;
         private final Hooks.Hook hook;
 
-        Interceptor(Member target, Hooks.Hook hook) {
-            this.target = target;
+        Interceptor(Hooks.Hook hook) {
             this.hook = hook;
         }
 
         @Override public Object intercept(Chain chain) throws Throwable {
-            Hooks.Call call = new Hooks.Call(target, chain.getThisObject(), chain.getArgs().toArray());
+            Hooks.Call call = new Hooks.Call(chain.getThisObject(), chain.getArgs().toArray());
             Hooks.before(hook, call);
             if (call.returnEarly) {
-                call.finish(call.getResult(), call.getThrowable());
+                call.finish(call.getResult(), null);
             } else {
                 Object result = null;
                 Throwable error = null;

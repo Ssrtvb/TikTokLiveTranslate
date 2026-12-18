@@ -80,6 +80,7 @@ final class ComposerToolbar extends LinearLayout {
 
     void update(EditText input, boolean busy) {
         Context context = input == null ? getContext() : input.getContext();
+        language.setVisibility(AiTranslationSettings.composerLanguageShortcutEnabled() ? VISIBLE : GONE);
         String idle = LiveTranslation.label(context, "翻译", "Translate");
         if (!idle.contentEquals(translate.getText())) {
             translate.setText(idle);
@@ -137,7 +138,7 @@ final class ComposerToolbar extends LinearLayout {
         Context context = getContext();
         String name = TranslationLanguages.name(target);
         if (!name.contentEquals(language.getText())) {
-            boolean animate = language.length() > 0 && isShown() && ValueAnimator.areAnimatorsEnabled();
+            boolean animate = language.length() > 0 && language.isShown() && ValueAnimator.areAnimatorsEnabled();
             language.setText(name);
             if (animate) {
                 language.setAlpha(.4f);

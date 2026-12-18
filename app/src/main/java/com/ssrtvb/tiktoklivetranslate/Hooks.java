@@ -25,32 +25,14 @@ final class Hooks {
         protected void after(Call call) throws Throwable { }
     }
 
-    /**
-     * Replaces the method body with what {@link #replace} returns. If it fails, TikTok's own method
-     * runs instead: a failure of ours never reaches TikTok as an exception.
-     */
-    abstract static class Replace extends Hook {
-        protected abstract Object replace(Call call) throws Throwable;
-
-        @Override protected final void before(Call call) {
-            try {
-                call.setResult(replace(call));
-            } catch (Throwable error) {
-                log("replace failed: " + error);
-            }
-        }
-    }
-
     static final class Call {
-        final Member method;
         final Object thisObject;
         final Object[] args;
         private Object result;
         private Throwable throwable;
         boolean returnEarly;
 
-        Call(Member method, Object thisObject, Object[] args) {
-            this.method = method;
+        Call(Object thisObject, Object[] args) {
             this.thisObject = thisObject;
             this.args = args == null ? new Object[0] : args;
         }
@@ -65,12 +47,6 @@ final class Hooks {
         void setResult(Object value) {
             result = value;
             throwable = null;
-            returnEarly = true;
-        }
-
-        void setThrowable(Throwable error) {
-            throwable = error;
-            result = null;
             returnEarly = true;
         }
 

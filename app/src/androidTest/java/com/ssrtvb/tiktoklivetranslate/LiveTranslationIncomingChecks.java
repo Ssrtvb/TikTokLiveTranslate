@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.text.SpannableString;
 import android.text.Spanned;
+import android.text.style.ClickableSpan;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
@@ -118,14 +119,14 @@ final class LiveTranslationIncomingChecks {
             fixture.waitForIdleSync();
             equal(4, clicks.get(), "tapping the icon never opens the native comment action");
             fixture.ui(() -> {
-                LiveTranslation.leaveRoom();
+                LiveTranslation.finishRoom(true);
                 check(activity.comment.getMovementMethod() == nativeMovement, "cleanup restores native movement");
                 fixture.assertIncomingPresentation(original, null, 2);
             });
         } finally {
             stream.finishStream.countDown();
             fixture.ui(() -> {
-                LiveTranslation.leaveRoom();
+                LiveTranslation.finishRoom(true);
                 activity.comment.setOnClickListener(null);
                 fixture.makeCommentPassive();
             });
@@ -262,7 +263,7 @@ final class LiveTranslationIncomingChecks {
                 fixture.dispatchCommentGesture(activity.comment.length() - 1, true, "copy survives a native movement refresh");
                 assertClipboard(translated, "the refreshed action copies the accepted translation");
                 equal(2, later.touches.get(), "the latest native movement handles only the text tap");
-                LiveTranslation.leaveRoom();
+                LiveTranslation.finishRoom(true);
                 check(activity.comment.getMovementMethod() == later, "cleanup restores the latest native movement");
                 check(!activity.comment.isClickable() && activity.comment.isLongClickable()
                         && activity.comment.isFocusable() && activity.comment.isFocusableInTouchMode(),
@@ -271,7 +272,7 @@ final class LiveTranslationIncomingChecks {
             });
         } finally {
             fixture.ui(() -> {
-                LiveTranslation.leaveRoom();
+                LiveTranslation.finishRoom(true);
                 fixture.makeCommentPassive();
             });
         }
@@ -848,7 +849,7 @@ final class LiveTranslationIncomingChecks {
         String source = "A collapsed song request should still show its translation.";
         String translated = "已收起的点歌评论也应显示译文。";
         Message chat = new Message(source);
-        Response response = server.expect(source, translated, false);
+        server.expect(source, translated, false);
         PinHolder holder = fixture.uiValue(() -> new PinHolder(chat));
         int[] nativeCalls = new int[1];
         int[] nativeUiUpdates = new int[1];
@@ -1116,6 +1117,194 @@ final class LiveTranslationIncomingChecks {
         }
     }
 
+    void incomingPinnedManualTogglePreservesNativeFold() throws Exception {
+        String source = "A folded pin keeps its native preview while manual translation is disabled.";
+        boolean previousReceive = fixture.uiValue(AiTranslationSettings::receiveEnabled);
+        boolean previousManual = fixture.uiValue(AiTranslationSettings::manualTranslationEnabled);
+        Response unused = server.expect(source, "关闭手动翻译不会改变置顶卡片。", false);
+        PinHolder holder = fixture.uiValue(() -> {
+            AiTranslationSettings.setReceiveEnabled(false);
+            AiTranslationSettings.setManualTranslationEnabled(true);
+            PinHolder created = new PinHolder(new Message(source));
+            created.body.foldedLines = 1;
+            created.body.autoCollapse();
+            created.body.autoFoldEnabled = true;
+            created.bind();
+            return created;
+        });
+        try {
+            fixture.await("the folded card initially exposes its manual icon", () -> {
+                CharSequence text = holder.body.getText();
+                return text instanceof Spanned && ((Spanned) text)
+                        .getSpans(0, text.length(), TranslationIcon.Translate.class).length == 1;
+            });
+            fixture.waitForIdleSync();
+            fixture.ui(() -> {
+                int measured = holder.body.nativeMeasureCalls;
+                // A pending native fold can survive a prior manual collapse. Visibility
+                // settings must leave that host-owned callback alone.
+                holder.body.foldHandler.postDelayed(holder.body.foldTask, 60_000);
+                check(holder.body.hasPendingFold(), "the native delayed fold is pending before toggling");
+                AiTranslationSettings.setManualTranslationEnabled(false);
+                holder.body.measureNative();
+                equal(" · Pinned", holder.body.getSuffix().toString(),
+                        "disabling manual translation removes only the module suffix");
+                equal(PinBody.FOLDED_TEXT + " · Pinned", holder.body.getText().toString(),
+                        "the native folded preview is restored without an empty action placeholder");
+                equal(source, holder.body.getOriginText().toString(), "the full pinned source is untouched");
+                check(!holder.body.getAutoExpand() && holder.body.LLLLLLL
+                        && !holder.body.nativeFoldArrowExpanded, "disabling preserves the folded card and arrow");
+                check(holder.body.hasPendingFold(), "disabling does not cancel the native timer");
+                holder.body.setSuffix(" · Native replacement");
+                holder.body.LJJZZIII();
+                AiTranslationSettings.setManualTranslationEnabled(true);
+                holder.body.getViewTreeObserver().dispatchOnPreDraw();
+                equal(PinBody.FOLDED_TEXT + TranslationIcon.SUFFIX + " · Native replacement",
+                        holder.body.getText().toString(), "reenabling attaches the icon to the latest native suffix");
+                Spanned visible = (Spanned) holder.body.getText();
+                equal(1, visible.getSpans(0, visible.length(), TranslationIcon.Translate.class).length,
+                        "reenabling exposes exactly one manual translate action");
+                check(!holder.body.getAutoExpand() && holder.body.LLLLLLL,
+                        "reenabling does not expand a folded card");
+                check(holder.body.hasPendingFold(), "reenabling does not cancel the native timer");
+                equal(measured, holder.body.nativeMeasureCalls, "toggling does not replay the one-shot native listener");
+                equal(0, unused.requests.get(), "toggling the manual icon never translates automatically");
+                LiveTranslation.unbindIncoming(holder.body);
+                equal(" · Native replacement", holder.body.getSuffix().toString(),
+                        "cleanup keeps the latest native suffix");
+                check(holder.body.hasPendingFold(), "cleanup of an idle icon leaves the native timer pending");
+            });
+        } finally {
+            fixture.ui(() -> {
+                LiveTranslation.unbindIncoming(holder.body);
+                holder.body.clearFoldTasks();
+                activity.content.removeView(holder.body);
+                AiTranslationSettings.setManualTranslationEnabled(previousManual);
+                AiTranslationSettings.setReceiveEnabled(previousReceive);
+            });
+        }
+    }
+
+    void incomingFailureRetryToggleRetainsTerminalState() throws Exception {
+        boolean[] previous = fixture.uiValue(() -> new boolean[]{
+                AiTranslationSettings.receiveEnabled(), AiTranslationSettings.manualTranslationEnabled(),
+                AiTranslationSettings.manualRetryEnabled(), AiTranslationSettings.autoRetryEnabled(),
+                AiTranslationSettings.animatedTranslationEnabled()});
+        try {
+            incomingFailureRetryToggleRetainsTerminalState(false);
+            incomingFailureRetryToggleRetainsTerminalState(true);
+        } finally {
+            server.releaseAll();
+            fixture.ui(() -> {
+                LiveTranslation.unbindIncoming(activity.comment);
+                AiTranslationSettings.setManualTranslationEnabled(previous[1]);
+                AiTranslationSettings.setManualRetryEnabled(previous[2]);
+                AiTranslationSettings.setAutoRetryEnabled(previous[3]);
+                AiTranslationSettings.setAnimatedTranslationEnabled(previous[4]);
+                AiTranslationSettings.setReceiveEnabled(previous[0]);
+            });
+        }
+    }
+
+    private void incomingFailureRetryToggleRetainsTerminalState(boolean manualTranslationEnabled) throws Exception {
+        String source = "A terminal failed comment must not restart when Retry is toggled, with initial manual translation "
+                + (manualTranslationEnabled ? "on." : "off.");
+        String translated = "重新开启重试入口不会自动重新请求。";
+        String failed = LiveTranslation.label(activity, "翻译失败", "Translation failed");
+        String retry = LiveTranslation.label(activity, "重试", "Retry");
+        boolean initiallyRetryEnabled = !manualTranslationEnabled;
+        Message model = new Message(source);
+        Response error = server.expectError(source, 500, "{\"error\":{\"message\":\"controlled failure\"}}");
+        fixture.ui(() -> {
+            AiTranslationSettings.setReceiveEnabled(true);
+            AiTranslationSettings.setManualTranslationEnabled(manualTranslationEnabled);
+            AiTranslationSettings.setManualRetryEnabled(initiallyRetryEnabled);
+            AiTranslationSettings.setAutoRetryEnabled(false);
+            AiTranslationSettings.setAnimatedTranslationEnabled(false);
+        });
+        fixture.bindPendingIncoming(model);
+        String initialFailure = initiallyRetryEnabled ? failed + " · " + retry : failed;
+        fixture.await("the initial failure obeys only the manual retry switch", () ->
+                fixture.incomingBody(source).equals(initialFailure));
+        fixture.ui(() -> {
+            Spanned text = (Spanned) activity.comment.getText();
+            equal(initiallyRetryEnabled ? 1 : 0, text.getSpans(0, text.length(), ClickableSpan.class).length,
+                    "initial manual translation off can expose Retry, and on cannot expose disabled Retry");
+            check(!LiveTranslation.hasAcceptedTranslation(activity.comment), "a terminal failure is not accepted history");
+            LiveTranslation.bindIncoming(activity.comment, model, source);
+            activity.comment.getViewTreeObserver().dispatchOnPreDraw();
+            equal(initialFailure, fixture.incomingBody(source), "rebinding keeps the initial independent retry state");
+        });
+        fixture.dispatcherBarrier();
+        equal(1, error.requests.get(), "the initial disabled Retry and native rebind make no additional request");
+        ClickableSpan stale = fixture.uiValue(() -> {
+            AiTranslationSettings.setManualRetryEnabled(true);
+            Spanned visible = (Spanned) activity.comment.getText();
+            ClickableSpan[] actions = visible.getSpans(0, visible.length(), ClickableSpan.class);
+            equal(1, actions.length, "terminal failure has one manual retry action independently of manual translation");
+            return actions[0];
+        });
+        fixture.ui(() -> {
+            AiTranslationSettings.setManualRetryEnabled(false);
+            equal(failed, fixture.incomingBody(source), "disabling Retry keeps the terminal failure text");
+            Spanned hidden = (Spanned) activity.comment.getText();
+            equal(0, hidden.getSpans(0, hidden.length(), ClickableSpan.class).length,
+                    "the disabled failure has no clickable Retry label");
+            stale.onClick(activity.comment);
+            equal(failed, fixture.incomingBody(source), "an old retry callback cannot run while retry is disabled");
+            equal(manualTranslationEnabled, AiTranslationSettings.manualTranslationEnabled(),
+                    "changing manual retry preserves the independent initial manual translation preference");
+            LiveTranslation.bindIncoming(activity.comment, model, source);
+            activity.comment.getViewTreeObserver().dispatchOnPreDraw();
+            equal(failed, fixture.incomingBody(source), "a disabled Retry remains hidden after native rebind");
+            AiTranslationSettings.setManualRetryEnabled(true);
+            stale.onClick(activity.comment);
+            equal(failed + " · " + retry, fixture.incomingBody(source), "reenabling restores Retry beside the same failure");
+        });
+        fixture.dispatcherBarrier();
+        equal(1, error.requests.get(), "retry visibility changes, stale callbacks, and rebinding do not request again");
+        Response success = server.expectRetry(source, translated, true);
+        fixture.waitForIdleSync();
+        fixture.ui(() -> {
+            Spanned text = (Spanned) activity.comment.getText();
+            ClickableSpan[] actions = text.getSpans(0, text.length(), ClickableSpan.class);
+            equal(1, actions.length, "Retry is restored as exactly one action");
+            fixture.dispatchCommentGesture(text.getSpanStart(actions[0]), true,
+                    "the restored Retry label accepts a manual tap with either initial manual translation preference");
+        });
+        check(success.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "the enabled manual retry reaches the provider");
+        try {
+            fixture.ui(() -> {
+                AiTranslationSettings.setManualRetryEnabled(false);
+                stale.onClick(activity.comment);
+                check(!LiveTranslation.hasAcceptedTranslation(activity.comment), "a running retry is not yet accepted");
+            });
+        } finally {
+            success.release.countDown();
+        }
+        fixture.await("disabling Retry does not cancel an already running manual retry", () ->
+                fixture.incomingBody(source).equals(translated));
+        Message rebound = model.reconstructed();
+        fixture.ui(() -> {
+            check(LiveTranslation.hasAcceptedTranslation(activity.comment), "manual retry commits accepted history with Retry disabled");
+            stale.onClick(activity.comment);
+            AiTranslationSettings.setManualRetryEnabled(true);
+            stale.onClick(activity.comment);
+            AiTranslationSettings.setManualRetryEnabled(false);
+            LiveTranslation.unbindIncoming(activity.comment);
+            fixture.setIncomingText(rebound);
+            LiveTranslation.bindIncoming(activity.comment, rebound, source, rebound.baseMessage.roomId);
+            activity.comment.getViewTreeObserver().dispatchOnPreDraw();
+            equal(translated, fixture.incomingBody(source), "rebinding with Retry disabled reuses the successful retry history");
+            check(LiveTranslation.hasAcceptedTranslation(activity.comment), "retry visibility preserves accepted history");
+            Spanned text = (Spanned) activity.comment.getText();
+            equal(0, text.getSpans(0, text.length(), ClickableSpan.class).length, "success has no stale failure retry label");
+            equal(source, model.content, "retry settings and successful history preserve the native message");
+        });
+        fixture.dispatcherBarrier();
+        equal(1, success.requests.get(), "only the explicit retry tap requests a new translation");
+    }
+
     void incomingPinnedCommentAcceptsEitherMessageType() throws Exception {
         AlternateMessage alternate = new AlternateMessage("Pinned model from the alternate adapter.");
         PinHolder holder = fixture.uiValue(() -> new PinHolder((Object) alternate, alternate.content));
@@ -1259,8 +1448,6 @@ final class LiveTranslationIncomingChecks {
         private CharSequence suffix = " · Pinned";
         public CharSequence getSuffix() { return suffix; }
         public void setSuffix(CharSequence value) { suffix = value; requestLayout(); }
-        public int getFoldedLines() { return foldedLines; }
-        public void setMaxFoldedLinesWithoutRefresh(int value) { foldedLines = value; }
         public MeasureListener getMeasureListener() { return measureListener; }
         public void setMeasureListener(MeasureListener value) { measureListener = value; }
         public boolean getCanFold() {

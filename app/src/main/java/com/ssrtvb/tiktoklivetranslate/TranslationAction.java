@@ -95,7 +95,8 @@ final class TranslationAction implements MovementMethod {
 
     boolean busy(boolean waiting) {
         TextView text = view.get();
-        if (text == null || !(targets[0] instanceof TranslationIcon)) return false;
+        if (text == null || !(targets[0] instanceof TranslationIcon.Translate
+                || targets[0] instanceof TranslationIcon.Retranslate)) return false;
         ((TranslationIcon) targets[0]).busy(text, waiting);
         return true;
     }

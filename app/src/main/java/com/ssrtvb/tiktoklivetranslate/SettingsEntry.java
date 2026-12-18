@@ -200,7 +200,7 @@ final class SettingsEntry {
         if (constructor == null) throw new NoSuchMethodException("PrivacyItemState constructor");
         constructor.setAccessible(true);
         Class<?>[] p = constructor.getParameterTypes();
-        Object icon = icon(p[0], loader);
+        Object icon = icon(p[0]);
         Object eventSink = function(p[5], loader);
         Object action = function(p[6], loader);
         return constructor.newInstance(icon, icon, "", KEY, title(), eventSink, action);
@@ -217,7 +217,7 @@ final class SettingsEntry {
 
     /** TikTok's VectorResource(resId) with the Tux puzzle icon; the id differs per build, the name does not. */
     @android.annotation.SuppressLint("DiscouragedApi")
-    private static Object icon(Class<?> type, ClassLoader loader) {
+    private static Object icon(Class<?> type) {
         Application app = application;
         if (app == null) return null;
         int id = app.getResources().getIdentifier("icon_puzzle", "raw", app.getPackageName());

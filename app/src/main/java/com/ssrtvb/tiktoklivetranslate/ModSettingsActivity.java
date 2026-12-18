@@ -474,14 +474,6 @@ public final class ModSettingsActivity extends Activity {
 
     private static float clamp(float value) { return Math.max(0f, Math.min(1f, value)); }
 
-    static int blend(int from, int to, float amount) {
-        int a = (int) (((from >>> 24) & 255) + (((to >>> 24) & 255) - ((from >>> 24) & 255)) * amount);
-        int r = (int) (((from >> 16) & 255) + (((to >> 16) & 255) - ((from >> 16) & 255)) * amount);
-        int g = (int) (((from >> 8) & 255) + (((to >> 8) & 255) - ((from >> 8) & 255)) * amount);
-        int b = (int) ((from & 255) + ((to & 255) - (from & 255)) * amount);
-        return (a << 24) | (r << 16) | (g << 8) | b;
-    }
-
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         View top = pages.peek();

@@ -238,7 +238,8 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
 
     private void chooseLanguage() {
         EditText edit = input.get();
-        if (removed || edit == null || !AiTranslationSettings.sendEnabled()) return;
+        if (removed || edit == null || !AiTranslationSettings.sendEnabled()
+                || !AiTranslationSettings.composerLanguageShortcutEnabled()) return;
         if (languageDialog != null) languageDialog.dismiss();
         if (busy) cancel();
         Context context = edit.getContext();
@@ -266,6 +267,9 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
             @Override void closeSheet() { dialog.dismiss(); }
         };
         sheet.chooseLanguage(true, save -> {
+            if (removed || !AiTranslationSettings.sendEnabled()
+                    || !AiTranslationSettings.composerLanguageShortcutEnabled()
+                    || languageDialog != dialog || !dialog.isShowing()) return false;
             try { save.run(); return true; }
             catch (RuntimeException error) {
                 toast(context, label(context, "无法保存设置", "Could not save settings"));
@@ -407,6 +411,8 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
 
     void refresh() {
         if (removed) return;
+        if (languageDialog != null && (!AiTranslationSettings.sendEnabled()
+                || !AiTranslationSettings.composerLanguageShortcutEnabled())) languageDialog.dismiss();
         EditText edit = input.get();
         if (edit != null) {
             toolbar.update(edit, busy);
@@ -490,10 +496,6 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                 }, false);
         if (busy && revision == ticket && !removed) pending = submitted;
         else submitted.cancel();
-    }
-
-    boolean replace(EditText edit, String value) {
-        return replace(edit, value, LiveEmojiSpans.capture(edit.getText(), edit.getResources()));
     }
 
     boolean replace(EditText edit, String value, LiveEmojiSpans emoji) {

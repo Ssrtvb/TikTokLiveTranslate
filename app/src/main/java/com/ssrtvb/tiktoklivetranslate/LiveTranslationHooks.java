@@ -3,8 +3,6 @@ package com.ssrtvb.tiktoklivetranslate;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Dialog;
-import android.content.Context;
-import android.content.ContextWrapper;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -99,8 +97,8 @@ final class LiveTranslationHooks {
             }
             @Override public void onActivityDestroyed(Activity activity) {
                 if (active.get() == activity) {
-                    releaseRoomOwner();
-                    if (activity.isFinishing() && !activity.isChangingConfigurations()) LiveTranslation.finishRoom();
+                    roomFragment.clear();
+                    LiveTranslation.onRoomActivityDestroyed(activity.isFinishing(), activity.isChangingConfigurations());
                     roomResumed = false;
                     active.clear();
                     VISIBLE.clear();
@@ -117,7 +115,7 @@ final class LiveTranslationHooks {
         Hooks.findAndHook(Dialog.class, "show", new Hooks.Hook() {
             @Override protected void after(Hooks.Call call) {
                 Dialog dialog = (Dialog) call.thisObject;
-                Activity owner = activity(dialog.getContext());
+                Activity owner = Views.activity(dialog.getContext());
                 if (owner != null && ROOM.equals(owner.getClass().getName()) && dialog.getWindow() != null) {
                     observeRoot(dialog.getWindow().getDecorView());
                 }
@@ -541,7 +539,7 @@ final class LiveTranslationHooks {
         for (Map.Entry<TextView, Bound> entry : new ArrayList<>(VISIBLE.entrySet())) {
             TextView text = entry.getKey();
             Object model = entry.getValue().model.get();
-            if (text == null || model == null || activity(text.getContext()) != active.get()
+            if (text == null || model == null || Views.activity(text.getContext()) != active.get()
                     || (checkRoom && !belongsToCurrentRoom(model))) VISIBLE.remove(text);
         }
     }
@@ -744,23 +742,13 @@ final class LiveTranslationHooks {
     }
 
     private static boolean inLiveRoom(View view) {
-        Activity owner = activity(view.getContext());
+        Activity owner = Views.activity(view.getContext());
         return roomResumed && owner != null && owner == active.get() && ROOM.equals(owner.getClass().getName());
     }
 
     private static boolean liveContext(View view) {
-        Activity owner = activity(view.getContext());
+        Activity owner = Views.activity(view.getContext());
         return owner != null && ROOM.equals(owner.getClass().getName());
-    }
-
-    private static Activity activity(Context context) {
-        Set<Context> visited = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-        while (context != null && visited.add(context)) {
-            if (context instanceof Activity) return (Activity) context;
-            if (!(context instanceof ContextWrapper)) return null;
-            context = ((ContextWrapper) context).getBaseContext();
-        }
-        return null;
     }
 
     private static final class ChatBinding {

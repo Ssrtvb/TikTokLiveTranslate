@@ -394,6 +394,7 @@ final class LiveTranslationControlChecks {
             Message model = new Message(source);
             Response first = server.expectError(source, 503, MOCK_ERROR, true);
             Response success = new Response(translated, false);
+            boolean manualRetry = fixture.uiValue(AiTranslationSettings::manualRetryEnabled);
             try {
                 enableRetry(1);
                 fixture.ui(() -> bind(model));
@@ -402,6 +403,8 @@ final class LiveTranslationControlChecks {
                 first.release.countDown();
                 fixture.await("appearance edits preserve the scheduled retry in the same UI turn", () -> {
                     if (!fixture.incomingBody(source).equals(retryingLabel())) return false;
+                    AiTranslationSettings.setManualRetryEnabled(false);
+                    equal(retryingLabel(), fixture.incomingBody(source), "hiding manual Retry preserves the scheduled automatic retry");
                     AiTranslationSettings.setTranslationTextSizePercent(150);
                     equal(retryingLabel(), fixture.incomingBody(source), "the text-size edit keeps the pending retry status");
                     AiTranslationSettings.setConcurrency(2);
@@ -425,6 +428,7 @@ final class LiveTranslationControlChecks {
                 equal(source, model.content, "scheduled retry appearance edits preserve the native message");
             } finally {
                 first.release.countDown();
+                fixture.ui(() -> AiTranslationSettings.setManualRetryEnabled(manualRetry));
             }
         });
     }
@@ -658,7 +662,7 @@ final class LiveTranslationControlChecks {
                     faults.assertHealthy();
                 } finally {
                     fixture.ui(() -> {
-                        LiveTranslation.leaveRoom();
+                        LiveTranslation.finishRoom(true);
                         AiTranslationSettings.select(previous.id);
                         AiTranslationSettings.delete(temporary.id);
                     });
@@ -788,7 +792,7 @@ final class LiveTranslationControlChecks {
         SettingsSnapshot previous = fixture.uiValue(SettingsSnapshot::new);
         try {
             fixture.ui(() -> {
-                LiveTranslation.leaveRoom();
+                LiveTranslation.finishRoom(true);
                 AiTranslationSettings.setReceiveEnabled(true);
                 AiTranslationSettings.setAnimatedTranslationEnabled(false);
                 AiTranslationSettings.setAutoRetryEnabled(false);
@@ -799,7 +803,7 @@ final class LiveTranslationControlChecks {
             test.run();
         } finally {
             fixture.ui(() -> {
-                LiveTranslation.leaveRoom();
+                LiveTranslation.finishRoom(true);
                 activity.comment.setVisibility(View.VISIBLE);
                 AiTranslationSettings.setReceiveEnabled(previous.receive);
                 AiTranslationSettings.setAnimatedTranslationEnabled(previous.animated);
