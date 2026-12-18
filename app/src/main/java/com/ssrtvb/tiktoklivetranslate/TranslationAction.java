@@ -65,6 +65,7 @@ final class TranslationAction implements MovementMethod {
 
     void restore() {
         cancelGesture();
+        for (Object target : targets) if (target instanceof TranslationIcon) ((TranslationIcon) target).reset();
         TextView text = view.get();
         if (text != null && text.getMovementMethod() == this) {
             text.setMovementMethod(delegate);
@@ -80,8 +81,30 @@ final class TranslationAction implements MovementMethod {
     }
 
     void cancelGesture() {
+        press(false);
         pressedText = null;
         pressedIndex = -1;
+    }
+
+    private void press(boolean down) {
+        TextView text = view.get();
+        if (text != null && pressedIndex >= 0 && targets[pressedIndex] instanceof TranslationIcon) {
+            ((TranslationIcon) targets[pressedIndex]).press(text, down);
+        }
+    }
+
+    boolean busy(boolean waiting) {
+        TextView text = view.get();
+        if (text == null || !(targets[0] instanceof TranslationIcon)) return false;
+        ((TranslationIcon) targets[0]).busy(text, waiting);
+        return true;
+    }
+
+    void confirmRefresh() {
+        TextView text = view.get();
+        if (text != null && targets[0] instanceof TranslationIcon.Retranslate) {
+            ((TranslationIcon) targets[0]).confirm(text);
+        }
     }
 
     @Override public boolean onTouchEvent(TextView widget, Spannable text, MotionEvent event) {
@@ -90,6 +113,7 @@ final class TranslationAction implements MovementMethod {
             pressedIndex = event.getPointerCount() == 1 ? hitIndex(widget, text, event.getX(), event.getY()) : -1;
             pressedText = pressedIndex < 0 ? null : text;
             if (pressedText != null) {
+                press(true);
                 cancelled = false;
                 downX = event.getX();
                 downY = event.getY();
@@ -109,6 +133,7 @@ final class TranslationAction implements MovementMethod {
                     || action == MotionEvent.ACTION_POINTER_UP || event.getDownTime() != downTime
                     || event.getEventTime() - downTime >= ViewConfiguration.getLongPressTimeout()
                     || leftTapArea(widget, text, event);
+            if (cancelled) press(false);
         }
         if (action == MotionEvent.ACTION_UP) {
             Runnable activate = activates[pressedIndex];

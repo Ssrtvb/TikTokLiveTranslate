@@ -355,6 +355,7 @@ final class LiveComposerControlChecks {
             TextView language = target.composer().toolbar.language;
             equal(currentName, language.getText().toString(),
                     "toolbar shows only the active target name");
+            check(language.getCompoundDrawablesRelative()[0] != null, "the language name has a leading globe");
             check(!language.getText().toString().contains("▾"), "language entry has no disclosure arrow");
             check(language.getGravity() == Gravity.CENTER, "language entry text is horizontally centered");
             check(!language.getIncludeFontPadding(), "language entry centers its visible glyphs");

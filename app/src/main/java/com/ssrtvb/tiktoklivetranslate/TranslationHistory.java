@@ -397,18 +397,29 @@ final class TranslationHistory {
             Entry value = root();
             if (!value.valid() || text == null || value.result != null) return;
             value.store(text);
-            String accepted = value.result.text;
-            String displayed = shown == null ? "" : shown;
-            if (value.consumed || !animated || accepted.equals(displayed)) value.finish();
-            else {
-                int start = accepted.startsWith(displayed) ? displayed.length() : 0;
-                value.preview = accepted.substring(0, start);
-                value.plan = new TranslationReveal.Plan(accepted, start, byCharacter);
-                value.started = now;
-                value.duration = durationMillis;
-            }
+            if (value.consumed || !animated) value.finish();
+            else value.reveal(now, byCharacter, durationMillis, shown);
             if (value.key.content.room > 0 && !value.hasOwners()) inactive.put(value.key, value);
             trimBatchInternal();
+        }
+
+        // Only the selected message restarts its clock after a shared text replacement.
+        // All attached views of that same message read the clock from its canonical entry.
+        void reveal(long now, boolean byCharacter, int durationMillis, String shown) {
+            Entry value = root();
+            if (!value.valid() || value.result == null) return;
+            String accepted = value.result.text;
+            String displayed = shown == null ? "" : shown;
+            if (accepted.equals(displayed) || durationMillis <= 0) {
+                value.finish();
+                return;
+            }
+            int start = accepted.startsWith(displayed) ? displayed.length() : 0;
+            value.consumed = false;
+            value.preview = accepted.substring(0, start);
+            value.plan = new TranslationReveal.Plan(accepted, start, byCharacter);
+            value.started = now;
+            value.duration = durationMillis;
         }
 
         /** Commit a successful retranslation to every retained record sharing this content. */

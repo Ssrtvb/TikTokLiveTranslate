@@ -11,6 +11,7 @@ import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.style.CharacterStyle;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -57,6 +58,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     int previousToolbarHeight = -1;
     int previousInputWidth = -1;
     int previousAnchorTop = Integer.MIN_VALUE;
+    int anchorRight, previousAnchorRight;
     int anchorNodesRemaining;
     volatile boolean visible;
     volatile long revision;
@@ -85,8 +87,10 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
             String original = draft.undo(edit.getText().toString());
             if (original == null) return;
             RESTORATIONS.edited(restorationOwner);
-            replace(edit, original, originalEmoji == null
-                    ? LiveEmojiSpans.capture(edit.getText(), edit.getResources()) : originalEmoji);
+            if (replace(edit, original, originalEmoji == null
+                    ? LiveEmojiSpans.capture(edit.getText(), edit.getResources()) : originalEmoji)) {
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            }
             originalEmoji = null;
             acceptedContext = null;
             undo.setVisibility(View.GONE);
@@ -246,6 +250,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         if (window == null) return;
         window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         window.setGravity(Gravity.BOTTOM);
+        window.setWindowAnimations(android.R.style.Animation_InputMethod);
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         window.setDimAmount(.60f);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -330,11 +335,12 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                     || toolbar.getMeasuredWidth() != previousToolbarWidth
                     || toolbar.getMeasuredHeight() != previousToolbarHeight
                     || edit.getWidth() != previousInputWidth
+                    || anchorRight != previousAnchorRight
                     || anchorTop != previousAnchorTop;
             if (geometryChanged) {
                 host.getLocationInWindow(rootLocation);
                 int x = Math.max(0, Math.min(host.getWidth() - toolbar.getMeasuredWidth(),
-                        inputLocation[0] - rootLocation[0] + edit.getWidth() - toolbar.getMeasuredWidth()));
+                        anchorRight - rootLocation[0] - toolbar.getMeasuredWidth()));
                 int y = Math.max(0, anchorTop - rootLocation[1] - toolbar.getHeight() - dp(edit.getContext(), 4));
                 if (toolbar.getX() != x) toolbar.setX(x);
                 if (toolbar.getY() != y) toolbar.setY(y);
@@ -343,6 +349,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                 previousToolbarWidth = toolbar.getMeasuredWidth();
                 previousToolbarHeight = toolbar.getMeasuredHeight();
                 previousInputWidth = edit.getWidth();
+                previousAnchorRight = anchorRight;
                 previousAnchorTop = anchorTop;
             }
         } else {
@@ -356,6 +363,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
 
     private int toolbarAnchorTop(EditText edit, FrameLayout host) {
         int top = inputLocation[1];
+        anchorRight = inputLocation[0] + edit.getWidth();
         int reach = dp(edit.getContext(), 128);
         View branch = edit;
         anchorNodesRemaining = 48;
@@ -364,6 +372,13 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         for (int level = 0; level < 3 && branch.getParent() instanceof ViewGroup; level++) {
             ViewGroup parent = (ViewGroup) branch.getParent();
             if (parent == host || parent.getHeight() > edit.getHeight() + reach) break;
+            // The editable area is inset inside the full-width row with emoji and send
+            // controls. Anchor outside that row, including its padding and side buttons.
+            if (parent.getChildCount() > 1 && parent.getWidth() == host.getWidth()
+                    && branch.getWidth() < parent.getWidth() && parent.getGlobalVisibleRect(anchorBounds)) {
+                top = Math.min(top, anchorBounds.top);
+                anchorRight = anchorBounds.right - dp(edit.getContext(), 12);
+            }
             for (int child = 0; child < parent.getChildCount() && anchorNodesRemaining > 0; child++) {
                 View sibling = parent.getChildAt(child);
                 if (sibling != branch) top = aboveInputTextTop(sibling, 2, top, inputLocation[1], reach);
@@ -417,6 +432,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         final String prefix = original.substring(0, replyPrefixLength(edit.getText()));
         final String body = original.substring(prefix.length());
         if (!LiveTranslationPolicy.translatable(body)) return;
+        translate.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         final long ticket = ++revision;
         final long room = epoch;
         final long history = HISTORY.generation();

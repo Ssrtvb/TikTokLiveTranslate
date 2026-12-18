@@ -3,6 +3,8 @@ package com.ssrtvb.tiktoklivetranslate;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.graphics.Bitmap;
+import android.graphics.PointF;
 import android.os.SystemClock;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -58,6 +60,7 @@ final class LiveTranslationControlChecks {
 
     void manualCommentTranslatesWithAutomaticDisabled() throws Exception {
         withControls(() -> {
+            int ticks = fixture.uiValue(() -> activity.commentHaptics);
             String source = "Only this selected comment should translate with automatic translation off.";
             String translated = "关闭自动翻译后，仍可翻译用户选择的这一条评论。";
             Message model = new Message(source);
@@ -74,6 +77,7 @@ final class LiveTranslationControlChecks {
                     () -> fixture.incomingBody(source).equals(translated));
             fixture.ui(() -> {
                 fixture.assertIncomingPresentation(source, translated, 5);
+                equal(ticks + 1, activity.commentHaptics, "manual translation gives one haptic tick");
                 check(LiveTranslation.hasAcceptedTranslation(activity.comment), "manual success becomes accepted");
                 check(!AiTranslationSettings.receiveEnabled(), "manual translation does not enable automatic translation");
             });
@@ -83,6 +87,7 @@ final class LiveTranslationControlChecks {
 
     void incomingForceRefreshWaitsForFreshSuccess() throws Exception {
         withControlsAndClipboard(() -> {
+            int ticks = fixture.uiValue(() -> activity.commentHaptics);
             String source = "Refresh this already translated comment using a fresh service result.";
             String originalResult = "第一份成功译文。";
             String refreshedResult = "重新请求后接受的新译文。";
@@ -94,11 +99,13 @@ final class LiveTranslationControlChecks {
             try {
                 fixture.ui(() -> manual(model, true));
                 check(refresh.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "force refresh bypasses the accepted cache");
-                fixture.waitForIdleSync();
+                // The busy icon redraws continuously. Inspect the preserved UI on the
+                // main thread without waiting for that animation to become idle.
                 fixture.ui(() -> {
                     equal(originalResult, fixture.incomingBody(source), "pending refresh preserves the accepted translation");
                     check(LiveTranslation.hasAcceptedTranslation(activity.comment), "pending refresh retains accepted state");
                     assertCopyAction(originalResult, "pending refresh keeps the previous accepted text copyable");
+                    equal(ticks + 2, activity.commentHaptics, "one tick for refresh and one for copying the old text");
                 });
                 refresh.release.countDown();
                 fixture.await("new successful result replaces old text", () -> fixture.incomingBody(source).equals(refreshedResult));
@@ -115,6 +122,139 @@ final class LiveTranslationControlChecks {
                 equal(1, refresh.requests.get(), "refresh makes exactly one fresh HTTP request");
             } finally {
                 refresh.release.countDown();
+            }
+        });
+    }
+
+    void incomingRefreshReplaysIdenticalText() throws Exception {
+        withControls(() -> {
+            int ticks = fixture.uiValue(() -> activity.commentHaptics);
+            String source = "Play this comment again.";
+            String result = "再次翻译后收到相同的结果也要重新播放。";
+            Message model = new Message(source);
+            Response initial = server.expect(source, result, false);
+            fixture.ui(() -> {
+                // A reused native TextView can already have an editor with cached text blocks.
+                activity.comment.setTextIsSelectable(true);
+                activity.comment.setTextIsSelectable(false);
+                bind(model);
+            });
+            check(initial.sent.await(WAIT_MS, TimeUnit.MILLISECONDS), "the initial response is complete");
+            fixture.await("old result is available", () -> result.equals(fixture.incomingBody(source))
+                    && hasCopyIcon(activity.comment.getText()));
+            Response refresh = server.expectRetry(source, result, true);
+            try {
+                fixture.ui(() -> {
+                    AiTranslationSettings.setAnimatedTranslationEnabled(true);
+                    AiTranslationSettings.setRevealAfterComplete(true);
+                    AiTranslationSettings.setRevealByCharacter(true);
+                    AiTranslationSettings.setRevealDurationMillis(1600);
+                });
+                fixture.waitForIdleSync();
+                fixture.ui(() -> {
+                    int offset = activity.comment.length() - TranslationIcon.SUFFIX.length() - 1;
+                    equal(ticks, activity.commentHaptics, "automatic translation is silent");
+                    fixture.dispatchCommentGesture(offset, true, "tap the retranslation arrows");
+                    fixture.dispatchCommentGesture(offset, true, "repeat tap while waiting");
+                    equal(ticks + 1, activity.commentHaptics, "a blocked second tap gives no extra haptic tick");
+                });
+                check(refresh.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "the icon starts a new request");
+                fixture.ui(() -> equal(result, fixture.incomingBody(source), "old text survives while waiting"));
+                if (android.animation.ValueAnimator.areAnimatorsEnabled()) assertRotatingArrows();
+                refresh.release.countDown();
+                fixture.await("identical result plays again", () -> {
+                    String part = fixture.incomingBody(source);
+                    return !part.isEmpty() && result.startsWith(part) && part.length() < result.length();
+                });
+                fixture.ui(() -> fixture.assertCopyIcon(false));
+                fixture.await("replay restores both actions", () -> hasCopyIcon(activity.comment.getText()));
+                fixture.ui(() -> {
+                    equal(result, fixture.incomingBody(source), "replay reaches the complete result");
+                    LiveTranslation.unbindIncoming(activity.comment);
+                    bind(model.reconstructed());
+                    equal(result, fixture.incomingBody(source), "normal rebinding does not replay");
+                });
+                equal(1, refresh.requests.get(), "repeat tap cannot start a second refresh");
+            } finally {
+                refresh.release.countDown();
+            }
+        });
+    }
+
+    private void assertRotatingArrows() throws Exception {
+        PointF center = fixture.uiValue(() -> {
+            TextView text = activity.comment;
+            PointF point = fixture.commentPosition(text.length() - TranslationIcon.SUFFIX.length() - 1);
+            int[] location = new int[2];
+            text.getLocationOnScreen(location);
+            point.offset(location[0], location[1]);
+            return point;
+        });
+        // Wait past the press feedback. Compare the actual rendered icon, not its timer.
+        Thread.sleep(220);
+        int[] first = iconPixels(center);
+        for (int attempt = 0; attempt < 4; attempt++) {
+            Thread.sleep(85);
+            if (!java.util.Arrays.equals(first, iconPixels(center))) return;
+        }
+        fixture.incomingScreenshot("unchanged-retranslation.png");
+        throw new AssertionError("retranslation arrows did not move on screen while waiting at " + center);
+    }
+
+    private int[] iconPixels(PointF center) {
+        Bitmap screen = fixture.getUiAutomation().takeScreenshot();
+        check(screen != null, "rendered comment is available");
+        try {
+            int side = fixture.dp(16);
+            int[] pixels = new int[side * side];
+            screen.getPixels(pixels, 0, side, Math.round(center.x) - side / 2,
+                    Math.round(center.y) - side / 2, side, side);
+            return pixels;
+        } finally {
+            screen.recycle();
+        }
+    }
+
+    void incomingRefreshStreamRecoversAfterInterruption() throws Exception {
+        withControls(() -> {
+            String source = "Only a complete stream should replace my translation.";
+            String original = "之前的完整译文。";
+            String partial = "正在显示的新内容";
+            Message model = new Message(source);
+            fixture.ui(() -> fixture.selectStreamingTransport(true));
+            Response initial = server.expectStream(source, "之前", original, true);
+            initial.finishStream.countDown();
+            fixture.ui(() -> bind(model));
+            fixture.await("initial stream is accepted", () -> fixture.incomingBody(source).equals(original));
+            Response refresh = replacement(source, new Response(partial, false));
+            refresh.streamPrefix = partial;
+            try {
+                fixture.ui(() -> {
+                    AiTranslationSettings.setAnimatedTranslationEnabled(true);
+                    AiTranslationSettings.setRevealAfterComplete(false);
+                    manual(model, true);
+                });
+                fixture.await("retranslation displays a real stream prefix", () -> fixture.incomingBody(source).equals(partial));
+                fixture.ui(() -> {
+                    fixture.assertCopyIcon(false);
+                    check(LiveTranslation.hasAcceptedTranslation(activity.comment), "preview retains old history");
+                    AiTranslationSettings.setRevealAfterComplete(true);
+                    equal(original, fixture.incomingBody(source), "buffered mode restores the old result");
+                    fixture.assertCopyIcon(true);
+                    AiTranslationSettings.setRevealAfterComplete(false);
+                });
+                fixture.await("switching back resumes the same stream", () -> fixture.incomingBody(source).equals(partial));
+                refresh.finishStream.countDown();
+                fixture.await("interrupted stream rolls back", () -> fixture.incomingBody(source).equals(original));
+                fixture.ui(() -> {
+                    fixture.assertCopyIcon(true);
+                    LiveTranslation.unbindIncoming(activity.comment);
+                    bind(model.reconstructed());
+                    equal(original, fixture.incomingBody(source), "partial text never replaces history");
+                });
+                equal(1, refresh.requests.get(), "mode changes do not repeat the request");
+            } finally {
+                refresh.finishStream.countDown();
             }
         });
     }

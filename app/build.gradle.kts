@@ -19,8 +19,8 @@ android {
         applicationId = "com.ssrtvb.tiktoklivetranslate"
         minSdk = 27
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.1.7"
+        versionCode = 10
+        versionName = "1.1.8"
         testInstrumentationRunner = "com.ssrtvb.tiktoklivetranslate.LiveTranslationInstrumentation"
     }
     buildFeatures {

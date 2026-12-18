@@ -13,12 +13,18 @@ public final class LiveTranslationTestActivity extends Activity {
     FrameLayout content;
     TextView comment;
     EditText composer;
+    int commentHaptics;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         content = new FrameLayout(this);
         content.setBackgroundColor(Color.WHITE);
-        comment = new TextView(this);
+        comment = new TextView(this) {
+            @Override public boolean performHapticFeedback(int effect) {
+                commentHaptics++;
+                return super.performHapticFeedback(effect);
+            }
+        };
         comment.setTextColor(Color.BLACK);
         comment.setTextSize(18);
         comment.setMaxLines(2);

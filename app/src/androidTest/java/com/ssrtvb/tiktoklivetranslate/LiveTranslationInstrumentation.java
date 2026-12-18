@@ -204,6 +204,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingRecycledTextRejectsPendingResult", this::incomingRecycledTextRejectsPendingResult);
                 scenario("incomingCleanupPreservesNativeMaxLinesChange", this::incomingPreservesNativeMaxLinesChange);
                 scenario("composerTranslationAndUndo", this::composerTranslationAndUndo);
+                scenario("composerToolbarClearsFullWidthPanel", this::composerToolbarClearsFullWidthPanel);
                 scenario("composerSharesOutgoingLanguageWithSettings", draftControlChecks::composerSharesOutgoingLanguageWithSettings);
                 scenario("composerUsesIndependentOutgoingModel", draftControlChecks::composerUsesIndependentOutgoingModel);
                 scenario("composerRestoreSurvivesNativeReopen", draftControlChecks::composerRestoreSurvivesNativeReopen);
@@ -235,6 +236,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("incomingHostIntroUsesSharedChatBinder", incomingChecks::incomingHostIntroUsesSharedChatBinder);
                 scenario("manualCommentTranslatesWithAutomaticDisabled", controlChecks::manualCommentTranslatesWithAutomaticDisabled);
                 scenario("incomingForceRefreshWaitsForFreshSuccess", controlChecks::incomingForceRefreshWaitsForFreshSuccess);
+                scenario("incomingRefreshReplaysIdenticalText", controlChecks::incomingRefreshReplaysIdenticalText);
+                scenario("incomingRefreshStreamRecoversAfterInterruption", controlChecks::incomingRefreshStreamRecoversAfterInterruption);
                 scenario("incomingFailedForceRefreshPreservesAcceptedHistory", controlChecks::incomingFailedForceRefreshPreservesAcceptedHistory);
                 scenario("incomingForceRefreshSupersedesOlderSharedRequest", controlChecks::incomingForceRefreshSupersedesOlderSharedRequest);
                 scenario("incomingAutoRetryOneRecoversAfterServerFailure", controlChecks::incomingAutoRetryOneRecoversAfterServerFailure);
@@ -551,14 +554,17 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             waitForIdleSync();
             ui(() -> {
                 assertIncomingNativeMinimum("native-minimum-pending", nativeMinimum, nativeMinLines);
-                check(activity.comment.getHeight() >= nativeHeight, "pending text respects the native minimum measured height");
+                check(activity.comment.getHeight() >= nativeHeight, "pending text respects the native minimum measured height"
+                        + " (native=" + nativeHeight + ", pending=" + activity.comment.getHeight()
+                        + ", lineHeight=" + activity.comment.getLineHeight() + ")");
             });
             delayed.release.countDown();
             await("native minimum fixture completes", () -> incomingBody(original).equals(translated));
             waitForIdleSync();
             ui(() -> {
                 assertIncomingNativeMinimum("native-minimum-complete", nativeMinimum, nativeMinLines);
-                check(activity.comment.getHeight() >= nativeHeight, "complete text respects the native minimum measured height");
+                check(activity.comment.getHeight() >= nativeHeight, "complete text respects the native minimum measured height"
+                        + " (native=" + nativeHeight + ", complete=" + activity.comment.getHeight() + ")");
                 AiTranslationSettings.setReceiveEnabled(false);
                 assertIncomingNativeMinimum("native-minimum-cleanup", nativeMinimum, nativeMinLines);
                 equal(original, model.content, "native minimum checks preserve the native comment model");
@@ -2523,6 +2529,63 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             equal(source, activity.composer.getText().toString(), "undo restores the original draft");
             equal(View.GONE, undo.getVisibility(), "undo is hidden after restoration");
         });
+    }
+
+    private void composerToolbarClearsFullWidthPanel() throws Exception {
+        String source = "这首歌真好听！";
+        Response reply = server.expect(source, "Love this song!", true);
+        FrameLayout panel = uiValue(() -> {
+            FrameLayout row = new FrameLayout(activity);
+            row.setBackgroundColor(0xfff4f4f5);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, dp(60));
+            params.topMargin = dp(164);
+            activity.content.addView(row, params);
+            android.content.res.Configuration chinese = new android.content.res.Configuration();
+            chinese.setLocale(Locale.SIMPLIFIED_CHINESE);
+            EditText edit = new EditText(activity.createConfigurationContext(chinese));
+            edit.setText(source);
+            edit.setShowSoftInputOnFocus(false);
+            FrameLayout.LayoutParams input = new FrameLayout.LayoutParams(-1, dp(36), Gravity.CENTER_VERTICAL);
+            input.leftMargin = dp(48);
+            input.rightMargin = dp(104);
+            row.addView(edit, input);
+            row.addView(new View(activity), new FrameLayout.LayoutParams(dp(48), -1, Gravity.END));
+            edit.requestFocus();
+            return row;
+        });
+        EditText edit = uiValue(() -> (EditText) panel.getChildAt(0));
+        try {
+            ui(() -> LiveTranslation.attachComposer(edit));
+            ComposerToolbar bar = uiValue(() -> LiveTranslation.composer(edit).toolbar);
+            await("toolbar is ready above the panel", () -> bar.isShown() && bar.getWidth() > 0);
+            Rect before = uiValue(() -> viewBounds(bar));
+            Rect language = uiValue(() -> viewBounds(bar.language));
+            ui(() -> {
+                check(before.bottom <= viewBounds(panel).top, "toolbar clears the whole input panel");
+                check(before.right > viewBounds(edit).right, "toolbar uses space above the native side controls");
+                bar.translate.performClick();
+            });
+            check(reply.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "draft translation is pending");
+            incomingScreenshot("composer-toolbar-busy.png");
+            ui(() -> equal(before, viewBounds(bar), "loading does not resize the toolbar"));
+            reply.release.countDown();
+            await("restore action has appeared", () -> bar.undo.isShown() && bar.undo.getWidth() > 0
+                    && !bar.getLayoutTransition().isRunning());
+            incomingScreenshot("composer-toolbar-translated.png");
+            ui(() -> {
+                equal(language, viewBounds(bar.language), "restoration does not displace the language action");
+                check(!Rect.intersects(viewBounds(bar.translate), viewBounds(bar.undo)), "actions stay separate");
+                bar.undo.performClick();
+            });
+            await("the toolbar returns to its original bounds", () -> before.equals(viewBounds(bar)));
+            ui(() -> equal(source, edit.getText().toString(), "the original draft is restored"));
+        } finally {
+            reply.release.countDown();
+            ui(() -> {
+                activity.content.removeView(panel);
+                activity.composer.requestFocus();
+            });
+        }
     }
 
     private void replyQuoteSurvivesUnchangedTranslation() throws Exception {

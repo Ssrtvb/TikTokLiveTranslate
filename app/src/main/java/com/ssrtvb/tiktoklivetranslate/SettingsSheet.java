@@ -192,8 +192,10 @@ abstract class SettingsSheet {
         input.setInputType(type | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         button(content, t("保存", "Save"), () -> {
             String error = save.apply(input.getText().toString().trim());
-            if (error == null) closeSheet();
-            else input.setError(error);
+            if (error == null) {
+                input.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                closeSheet();
+            } else input.setError(error);
         });
         openSheet(content);
     }

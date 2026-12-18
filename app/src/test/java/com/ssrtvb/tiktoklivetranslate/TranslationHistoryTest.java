@@ -274,6 +274,29 @@ public class TranslationHistoryTest {
         fresh.detach(newOwner);
     }
 
+    @Test public void selectedMessageReplaysEvenIdenticalTextWithoutRestartingOtherMessages() {
+        TranslationHistory history = new TranslationHistory(10);
+        TranslationHistory.Entry selected = success(history, new Message(1, 1));
+        TranslationHistory.Entry other = success(history, new Message(1, 2));
+        TranslationHistory.Entry pin = entry(history, new Message(1, 1));
+        Object owner = new Object();
+        selected.attach(owner);
+        assertTrue(selected.replace(VALUE));
+        selected.reveal(1000, true, 800, "");
+        assertEquals("ab", pin.display(1200));
+        assertEquals(VALUE, other.display(1200));
+        assertEquals(VALUE, history.find(selected.contentKey()));
+        assertEquals(VALUE, pin.display(1800));
+        assertTrue(selected.replace("ab[thanks]cdefghij"));
+        selected.reveal(2000, false, 800, "ab");
+        assertEquals("ab", pin.display(2000));
+        assertEquals("ab[thanks]", pin.display(2100));
+        assertEquals("ab[thanks]cdefghij", other.display(2100));
+        selected.detach(owner);
+        assertFalse(pin.animating());
+        assertEquals("ab[thanks]cdefghij", pin.display(2200));
+    }
+
     @Test public void repeatedRetranslationsAdjustUniqueTextCostAndReleaseEveryReference() {
         TranslationHistory history = new TranslationHistory(10);
         TranslationHistory.Entry first = success(history, new Message(1, 1));

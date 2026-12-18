@@ -1,5 +1,6 @@
 package com.ssrtvb.tiktoklivetranslate;
 
+import android.animation.LayoutTransition;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -32,57 +33,57 @@ final class ComposerToolbar extends LinearLayout {
     final TextView translate;
     final TextView undo;
     final TextView language;
-    private final View divider;
     private final LineIcon translationIcon;
     private final LineIcon undoIcon;
+    private final LineIcon languageIcon;
     private final LineIcon progressIcon;
     private ValueAnimator progress;
     private boolean busy;
     private boolean styled;
     private boolean dark;
-    private String idleLabel = "";
-    private String busyLabel = "";
 
     ComposerToolbar(Context context) {
         super(context);
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
+        setBaselineAligned(false);
+        setShowDividers(SHOW_DIVIDER_MIDDLE);
+        setDividerPadding(dp(15));
         setPadding(dp(2), 0, dp(2), 0);
         setMinimumHeight(dp(44));
-        translationIcon = new LineIcon(0);
-        undoIcon = new LineIcon(1);
-        progressIcon = new LineIcon(2);
+        translationIcon = new LineIcon(Glyph.TRANSLATE);
+        undoIcon = new LineIcon(Glyph.UNDO);
+        languageIcon = new LineIcon(Glyph.LANGUAGE);
+        progressIcon = new LineIcon(Glyph.PROGRESS);
         translate = button();
         undo = button();
         language = button();
-        divider = new View(context);
-        language.setTextSize(12);
-        language.setIncludeFontPadding(false);
         language.setEllipsize(android.text.TextUtils.TruncateAt.END);
         language.setMinWidth(dp(56));
         language.setMaxWidth(dp(160));
-        addView(translate, new LayoutParams(dp(88), dp(44)));
+        addView(translate, new LayoutParams(-2, dp(44)));
         addView(undo, new LayoutParams(-2, dp(44)));
-        LayoutParams dividerParams = new LayoutParams(dp(1), dp(20));
-        dividerParams.setMargins(dp(2), 0, dp(2), 0);
-        addView(divider, dividerParams);
         addView(language, new LayoutParams(-2, dp(44)));
         undo.setVisibility(GONE);
         update(null, false);
+        // Animate only our controls. The native editor and its caret stay under TikTok's control.
+        LayoutTransition changes = new LayoutTransition();
+        changes.setAnimateParentHierarchy(false);
+        // The toolbar is right-aligned as its width changes. Keep the language button
+        // stationary rather than sliding it a second time inside the resized toolbar.
+        changes.disableTransitionType(LayoutTransition.CHANGE_APPEARING);
+        changes.disableTransitionType(LayoutTransition.CHANGE_DISAPPEARING);
+        changes.setDuration(160);
+        changes.setStartDelay(LayoutTransition.APPEARING, 0);
+        setLayoutTransition(changes);
     }
 
     void update(EditText input, boolean busy) {
         Context context = input == null ? getContext() : input.getContext();
         String idle = LiveTranslation.label(context, "翻译", "Translate");
-        String loading = LiveTranslation.label(context, "翻译中…", "Translating…");
-        if (!idle.equals(idleLabel) || !loading.equals(busyLabel)) {
-            idleLabel = idle;
-            busyLabel = loading;
-            int width = Math.max(dp(88), (int) Math.ceil(Math.max(
-                    translate.getPaint().measureText(idle), translate.getPaint().measureText(loading)))
-                    + dp(18 + 6 + 20));
-            translate.getLayoutParams().width = width;
-            translate.requestLayout();
+        if (!idle.contentEquals(translate.getText())) {
+            translate.setText(idle);
+            translate.setContentDescription(idle);
             undo.setText(LiveTranslation.label(context, "原文", "Original"));
             undo.setContentDescription(LiveTranslation.label(context, "恢复原文", "Original"));
         }
@@ -94,36 +95,38 @@ final class ComposerToolbar extends LinearLayout {
             int primary = dark ? 0xfff2f3f5 : 0xff25272d;
             int secondary = dark ? 0xffb8bbc3 : 0xff70747e;
             int ripple = dark ? 0x20ffffff : 0x14000000;
-            GradientDrawable fill = rounded(dark ? 0xff27292f : 0xfff7f7f9);
-            fill.setStroke(dp(1), dark ? 0x24ffffff : 0x18000000);
+            int hairline = Math.max(1, dp(1) / 2);
+            GradientDrawable fill = rounded(dark ? 0xf52a2b30 : 0xfafafafb);
+            fill.setStroke(hairline, dark ? 0x29ffffff : 0x1a000000);
             setBackground(inset(fill));
+            GradientDrawable divider = new GradientDrawable();
+            divider.setSize(hairline, dp(14));
+            divider.setColor(dark ? 0x38ffffff : 0x29000000);
+            setDividerDrawable(divider);
             // InsetDrawable reports its insets as padding. Keep those visual-only so the
             // 44dp children stay inside the 44dp toolbar instead of being pushed down.
             setPadding(dp(2), 0, dp(2), 0);
-            translate.setBackground(inset(new RippleDrawable(ColorStateList.valueOf(ripple), null,
-                    rounded(Color.WHITE))));
-            undo.setBackground(inset(new RippleDrawable(ColorStateList.valueOf(ripple), null,
-                    rounded(Color.WHITE))));
-            language.setBackground(inset(new RippleDrawable(ColorStateList.valueOf(ripple), null,
-                    rounded(Color.WHITE))));
-            translate.setPadding(dp(10), 0, dp(10), 0);
-            undo.setPadding(dp(10), 0, dp(10), 0);
-            language.setPadding(dp(10), 0, dp(10), 0);
+            for (TextView action : new TextView[]{translate, undo, language}) {
+                action.setBackground(inset(new RippleDrawable(ColorStateList.valueOf(ripple), null,
+                        rounded(Color.WHITE))));
+                action.setPadding(dp(10), 0, dp(10), 0);
+                action.setTextColor(primary);
+            }
             translate.setTextColor(new ColorStateList(new int[][]{
                     new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{secondary, primary}));
-            undo.setTextColor(secondary);
-            language.setTextColor(primary);
-            divider.setBackgroundColor(dark ? 0x24ffffff : 0x18000000);
             translationIcon.color(primary);
-            undoIcon.color(secondary);
+            undoIcon.color(primary);
+            languageIcon.color(primary);
             progressIcon.color(secondary);
             undo.setCompoundDrawablesRelative(undoIcon, null, null, null);
+            language.setCompoundDrawablesRelative(languageIcon, null, null, null);
         }
-        if (this.busy != busy || appearanceChanged || !translate.getText().toString().equals(busy ? loading : idle)) {
+        if (this.busy != busy || appearanceChanged) {
             this.busy = busy;
-            translate.setText(busy ? loading : idle);
-            translate.setContentDescription(idle);
+            // Swap equally sized artwork so the label stays centered beside its icon.
+            String loading = LiveTranslation.label(context, "翻译中…", "Translating…");
             if (Build.VERSION.SDK_INT >= 30) translate.setStateDescription(busy ? loading : null);
+            else translate.setContentDescription(busy ? loading : idle);
             translate.setEnabled(!busy);
             translate.setCompoundDrawablesRelative(busy ? progressIcon : translationIcon, null, null, null);
         }
@@ -133,7 +136,14 @@ final class ComposerToolbar extends LinearLayout {
     void setLanguage(String target) {
         Context context = getContext();
         String name = TranslationLanguages.name(target);
-        if (!name.contentEquals(language.getText())) language.setText(name);
+        if (!name.contentEquals(language.getText())) {
+            boolean animate = language.length() > 0 && isShown() && ValueAnimator.areAnimatorsEnabled();
+            language.setText(name);
+            if (animate) {
+                language.setAlpha(.4f);
+                language.animate().alpha(1f).setDuration(160).start();
+            }
+        }
         language.setContentDescription(LiveTranslation.label(context, "发送目标语言：", "Outgoing translation language: ")
                 + name);
     }
@@ -195,8 +205,8 @@ final class ComposerToolbar extends LinearLayout {
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setGravity(Gravity.CENTER);
         button.setSingleLine(true);
-        button.setPadding(dp(10), 0, dp(10), 0);
-        button.setCompoundDrawablePadding(dp(6));
+        button.setIncludeFontPadding(false);
+        button.setCompoundDrawablePadding(dp(4));
         button.setMinHeight(dp(44));
         button.setClickable(true);
         button.setFocusable(true);
@@ -252,23 +262,25 @@ final class ComposerToolbar extends LinearLayout {
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
+    private enum Glyph { TRANSLATE, UNDO, LANGUAGE, PROGRESS }
+
     /** Small line icons use their own state; no host drawable is read or changed. */
     private final class LineIcon extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final RectF arc = new RectF(2.8f, 2.8f, 15.2f, 15.2f);
-        private final int kind;
+        private final Glyph kind;
         private int color;
         private int alpha = 255;
         float rotation;
 
-        LineIcon(int kind) {
+        LineIcon(Glyph kind) {
             this.kind = kind;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(1.5f);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
-            setBounds(0, 0, dp(18), dp(18));
+            setBounds(0, 0, dp(16), dp(16));
         }
 
         void color(int value) { color = value; invalidateSelf(); }
@@ -279,12 +291,16 @@ final class ComposerToolbar extends LinearLayout {
             int saved = canvas.save();
             canvas.translate(getBounds().left, getBounds().top);
             canvas.scale(getBounds().width() / 18f, getBounds().height() / 18f);
-            if (kind == 2) {
+            if (kind == Glyph.PROGRESS) {
                 canvas.rotate(rotation - 90f, 9f, 9f);
                 canvas.drawArc(arc, 0f, 270f, false, paint);
+            } else if (kind == Glyph.LANGUAGE) {
+                canvas.drawCircle(9f, 9f, 7f, paint);
+                canvas.drawOval(6f, 2f, 12f, 16f, paint);
+                canvas.drawLine(2f, 9f, 16f, 9f, paint);
             } else {
                 path.reset();
-                if (kind == 1) {
+                if (kind == Glyph.UNDO) {
                     path.moveTo(6.4f, 4.5f); path.lineTo(2.8f, 7.6f); path.lineTo(6.4f, 10.7f);
                     path.moveTo(2.8f, 7.6f); path.lineTo(10f, 7.6f);
                     path.cubicTo(15.6f, 7.6f, 15.6f, 14.3f, 10.4f, 14.3f); path.lineTo(8.6f, 14.3f);
@@ -304,7 +320,7 @@ final class ComposerToolbar extends LinearLayout {
         @Override public void setAlpha(int value) { alpha = Math.max(0, Math.min(255, value)); invalidateSelf(); }
         @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-        @Override public int getIntrinsicWidth() { return dp(18); }
-        @Override public int getIntrinsicHeight() { return dp(18); }
+        @Override public int getIntrinsicWidth() { return dp(16); }
+        @Override public int getIntrinsicHeight() { return dp(16); }
     }
 }
