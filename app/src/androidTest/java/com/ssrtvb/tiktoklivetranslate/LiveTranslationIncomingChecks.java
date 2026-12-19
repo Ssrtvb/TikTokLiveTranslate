@@ -106,8 +106,23 @@ final class LiveTranslationIncomingChecks {
             });
             fixture.waitForIdleSync();
             equal(4, clicks.get(), "all four native taps run the original click listener");
+            int height = fixture.uiValue(activity.comment::getHeight);
+            int haptics = fixture.uiValue(() -> activity.commentHaptics);
+            fixture.ui(() -> {
+                activity.denyClipboard = true;
+                try {
+                    fixture.dispatchCommentGesture(activity.comment.length() - 1, true, "tap copy with clipboard access denied");
+                } finally {
+                    activity.denyClipboard = false;
+                }
+                assertClipboard(CLIP_BEFORE_COPY, "a failed copy leaves existing clipboard contents intact");
+                equal(haptics, activity.commentHaptics, "failed copy has no success haptic");
+            });
+            TranslationBubble failure = fixture.awaitBubble(LiveTranslation.label(activity, "复制失败", "Couldn’t copy translation"));
             fixture.ui(() -> {
                 fixture.dispatchCommentGesture(activity.comment.length() - 1, true, "the copy icon handles a tap");
+                check(!failure.isAttachedToWindow(), "success replaces the failure bubble");
+                equal(haptics + 1, activity.commentHaptics, "successful copy gives one haptic");
                 assertClipboard(translated, "copy preserves line breaks and emoji codes and omits native text and the icon");
                 equal(8, nativeMovement.touches.get(), "native movement gets both events of each text tap, and no icon events");
                 equal(draft, activity.composer.getText().toString(), "copy preserves the unsent draft");
@@ -116,10 +131,18 @@ final class LiveTranslationIncomingChecks {
                 equal(original, model.content, "copy preserves the native model");
                 equal(1, stream.requests.get(), "copy reuses the displayed translation");
             });
-            fixture.waitForIdleSync();
+            TranslationBubble copied = fixture.awaitCopyBubble();
+            fixture.incomingScreenshot("incoming-copy-bubble.png");
             equal(4, clicks.get(), "tapping the icon never opens the native comment action");
             fixture.ui(() -> {
+                equal(height, activity.comment.getHeight(), "copy feedback does not change the row height");
+                fixture.dispatchCommentGesture(activity.comment.length() - 1, true, "tap copy again");
+                check(!copied.isAttachedToWindow(), "repeated taps replace the previous bubble");
+            });
+            TranslationBubble repeated = fixture.awaitCopyBubble();
+            fixture.ui(() -> {
                 LiveTranslation.finishRoom(true);
+                check(!repeated.isAttachedToWindow(), "leaving the room removes copy feedback");
                 check(activity.comment.getMovementMethod() == nativeMovement, "cleanup restores native movement");
                 fixture.assertIncomingPresentation(original, null, 2);
             });

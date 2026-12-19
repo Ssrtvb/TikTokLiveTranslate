@@ -4,7 +4,6 @@ import android.animation.LayoutTransition;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
-import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -13,7 +12,6 @@ import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.Typeface;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
@@ -21,7 +19,6 @@ import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewParent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.LinearInterpolator;
 import android.widget.EditText;
@@ -39,8 +36,7 @@ final class ComposerToolbar extends LinearLayout {
     private final LineIcon progressIcon;
     private ValueAnimator progress;
     private boolean busy;
-    private boolean styled;
-    private boolean dark;
+    private LiveTheme theme;
 
     ComposerToolbar(Context context) {
         super(context);
@@ -88,17 +84,17 @@ final class ComposerToolbar extends LinearLayout {
             undo.setText(LiveTranslation.label(context, "原文", "Original"));
             undo.setContentDescription(LiveTranslation.label(context, "恢复原文", "Original"));
         }
-        boolean useDark = inputDark(input, context);
-        boolean appearanceChanged = !styled || dark != useDark;
+        LiveTheme current = LiveTheme.forInput(input, context);
+        boolean appearanceChanged = theme != current;
         if (appearanceChanged) {
-            dark = useDark;
-            styled = true;
-            int primary = dark ? 0xfff2f3f5 : 0xff25272d;
+            theme = current;
+            boolean dark = theme.dark;
+            int primary = theme.primary;
             int secondary = dark ? 0xffb8bbc3 : 0xff70747e;
             int ripple = dark ? 0x20ffffff : 0x14000000;
             int hairline = Math.max(1, dp(1) / 2);
-            GradientDrawable fill = rounded(dark ? 0xf52a2b30 : 0xfafafafb);
-            fill.setStroke(hairline, dark ? 0x29ffffff : 0x1a000000);
+            GradientDrawable fill = rounded(theme.background);
+            fill.setStroke(hairline, theme.border);
             setBackground(inset(fill));
             GradientDrawable divider = new GradientDrawable();
             divider.setSize(hairline, dp(14));
@@ -149,7 +145,7 @@ final class ComposerToolbar extends LinearLayout {
                 + name);
     }
 
-    boolean isDark() { return dark; }
+    boolean isDark() { return theme.dark; }
 
     void stop() {
         if (progress != null) {
@@ -218,38 +214,6 @@ final class ComposerToolbar extends LinearLayout {
             }
         });
         return button;
-    }
-
-    private boolean inputDark(EditText input, Context context) {
-        View current = input;
-        for (int depth = 0; current != null && depth <= 3; depth++) {
-            Drawable background = current.getBackground();
-            Integer color = null;
-            if (background != null && background.getAlpha() == 255) {
-                if (background instanceof ColorDrawable) color = ((ColorDrawable) background).getColor();
-                else if (background instanceof GradientDrawable) {
-                    ColorStateList solid = ((GradientDrawable) background).getColor();
-                    if (solid != null) color = solid.getColorForState(current.getDrawableState(), solid.getDefaultColor());
-                }
-            }
-            if (color != null && Color.alpha(color) == 255) return luminance(color) < .5;
-            ViewParent parent = current.getParent();
-            current = parent instanceof View ? (View) parent : null;
-        }
-        if (input != null && Color.alpha(input.getCurrentTextColor()) >= 192) {
-            return luminance(input.getCurrentTextColor()) > .5;
-        }
-        return (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-    }
-
-    private static double luminance(int color) {
-        return .2126 * linear(Color.red(color)) + .7152 * linear(Color.green(color)) + .0722 * linear(Color.blue(color));
-    }
-
-    private static double linear(int value) {
-        double channel = value / 255.0;
-        return channel <= .04045 ? channel / 12.92 : Math.pow((channel + .055) / 1.055, 2.4);
     }
 
     private GradientDrawable rounded(int color) {

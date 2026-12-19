@@ -256,7 +256,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         window.setDimAmount(.60f);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         languageDialog = dialog;
-        SettingsSheet sheet = new SettingsSheet(context, Palette.settings(toolbar.isDark(), false, 0),
+        SettingsSheet sheet = new SettingsSheet(context, new Palette(toolbar.isDark()),
                 context.getResources().getConfiguration().getLocales().get(0)) {
             @Override void openSheet(View content) {
                 dialog.setContentView(panel(content, 0));

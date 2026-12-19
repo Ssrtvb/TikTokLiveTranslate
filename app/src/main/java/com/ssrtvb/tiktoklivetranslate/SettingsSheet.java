@@ -157,7 +157,7 @@ abstract class SettingsSheet {
         circle.setSize(dp(22), dp(22));
         if (on) {
             circle.setColor(colors.background);
-            circle.setStroke(dp(6.5f), colors.trackOn);
+            circle.setStroke(dp(6.5f), colors.textPrimary);
         } else {
             circle.setColor(0);
             circle.setStroke(dp(2), colors.textTertiary);

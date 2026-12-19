@@ -123,7 +123,11 @@ final class LiveTranslationActionToggleChecks {
             fixture.ui(() -> {
                 fixture.dispatchCommentGesture(activity.comment.length() - 1, true, "copy remains usable with retranslation off");
                 assertClipboard(translated);
+            });
+            TranslationBubble copied = fixture.awaitCopyBubble();
+            fixture.ui(() -> {
                 AiTranslationSettings.setCopyTranslationEnabled(false);
+                check(!copied.isAttachedToWindow(), "hiding the copy action removes its bubble");
                 AiTranslationSettings.setRetranslationEnabled(true);
                 icons(TranslationIcon.Retranslate.class);
                 equal(translated, fixture.incomingBody(source), "changing the result actions keeps the accepted text");

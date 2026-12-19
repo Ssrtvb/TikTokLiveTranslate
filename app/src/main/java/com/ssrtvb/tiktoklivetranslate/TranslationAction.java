@@ -1,6 +1,7 @@
 package com.ssrtvb.tiktoklivetranslate;
 
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.Region;
 import android.text.Layout;
 import android.text.Spannable;
@@ -9,6 +10,7 @@ import android.text.method.MovementMethod;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
@@ -22,6 +24,7 @@ final class TranslationAction implements MovementMethod {
     private final Region selectionRegion = new Region();
     private final Region lineRegion = new Region();
     private MovementMethod delegate;
+    private TranslationBubble bubble;
     private boolean clickable, longClickable, focusable, focusableInTouchMode;
     private Spanned pressedText;
     private int pressedIndex = -1;
@@ -64,6 +67,7 @@ final class TranslationAction implements MovementMethod {
     }
 
     void restore() {
+        dismissBubble();
         cancelGesture();
         for (Object target : targets) if (target instanceof TranslationIcon) ((TranslationIcon) target).reset();
         TextView text = view.get();
@@ -94,6 +98,7 @@ final class TranslationAction implements MovementMethod {
     }
 
     boolean busy(boolean waiting) {
+        if (waiting) dismissBubble();
         TextView text = view.get();
         if (text == null || !(targets[0] instanceof TranslationIcon.Translate
                 || targets[0] instanceof TranslationIcon.Retranslate)) return false;
@@ -101,11 +106,43 @@ final class TranslationAction implements MovementMethod {
         return true;
     }
 
-    void confirmRefresh() {
+    void showBubble(Class<? extends TranslationIcon> iconType, String message) {
         TextView text = view.get();
-        if (text != null && targets[0] instanceof TranslationIcon.Retranslate) {
-            ((TranslationIcon) targets[0]).confirm(text);
+        if (text == null || !(text.getRootView() instanceof ViewGroup)) return;
+        for (Object target : targets) {
+            if (!iconType.isInstance(target)) continue;
+            dismissBubble();
+            bubble = new TranslationBubble(text, iconType.cast(target), message, this::dismissBubble);
+            text.invalidate();
+            return;
         }
+    }
+
+    private void dismissBubble() {
+        if (bubble == null) return;
+        bubble.dismiss();
+        bubble = null;
+    }
+
+    void positionBubble(TextView text) {
+        if (bubble == null) return;
+        Layout layout = text.getLayout();
+        if (layout == null || !(text.getText() instanceof Spanned)) return;
+        Spanned content = (Spanned) text.getText();
+        int start = content.getSpanStart(bubble.icon);
+        int end = content.getSpanEnd(bubble.icon);
+        if (start < 0 || end <= start || end > layout.getText().length()) {
+            dismissBubble();
+            return;
+        }
+        int line = layout.getLineForOffset(start);
+        if ((text.getMaxLines() > 0 && line >= text.getMaxLines()) || !select(layout, line, start, end)) {
+            if (bubble.getParent() != null) dismissBubble();
+            return;
+        }
+        Rect bounds = selectionRegion.getBounds();
+        bounds.offset(text.getTotalPaddingLeft() - text.getScrollX(), text.getTotalPaddingTop() - text.getScrollY());
+        if (!bubble.position(text, bounds, line)) dismissBubble();
     }
 
     @Override public boolean onTouchEvent(TextView widget, Spannable text, MotionEvent event) {
@@ -186,6 +223,10 @@ final class TranslationAction implements MovementMethod {
         int line = layout.getLineForVertical((int) y);
         if (start >= layout.getLineEnd(line) || end <= layout.getLineStart(line)
                 || x < layout.getLineLeft(line) || x >= layout.getLineRight(line)) return false;
+        return select(layout, line, start, end) && selectionRegion.contains((int) x, (int) y);
+    }
+
+    private boolean select(Layout layout, int line, int start, int end) {
         if (layout.getEllipsisCount(line) > 0) {
             int hidden = layout.getLineStart(line) + layout.getEllipsisStart(line);
             if (start < hidden + layout.getEllipsisCount(line) && end > hidden) return false;
@@ -195,8 +236,7 @@ final class TranslationAction implements MovementMethod {
         selectionPath.reset();
         layout.getSelectionPath(start, end, selectionPath);
         lineRegion.set(0, layout.getLineTop(line), layout.getWidth(), layout.getLineBottom(line));
-        selectionRegion.setPath(selectionPath, lineRegion);
-        return selectionRegion.contains((int) x, (int) y);
+        return selectionRegion.setPath(selectionPath, lineRegion);
     }
 
     @Override public void initialize(TextView widget, Spannable text) { if (delegate != null) delegate.initialize(widget, text); }

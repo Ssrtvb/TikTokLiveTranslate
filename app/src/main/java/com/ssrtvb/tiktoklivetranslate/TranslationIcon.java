@@ -22,7 +22,7 @@ abstract class TranslationIcon extends ReplacementSpan {
     static final String SUFFIX = "\u2060\ufffc";
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Redraw redraw;
-    private long releasedAt, busySince, confirmedUntil;
+    private long releasedAt, busySince;
     private boolean pressed;
 
     // An editor may cache hardware text blocks even after text selection is disabled.
@@ -63,14 +63,7 @@ abstract class TranslationIcon extends ReplacementSpan {
     final void busy(TextView view, boolean waiting) {
         if (waiting == (busySince != 0)) return;
         busySince = waiting ? SystemClock.uptimeMillis() : 0;
-        confirmedUntil = 0;
         redraw(view);
-    }
-
-    final void confirm(TextView view) {
-        confirmedUntil = SystemClock.uptimeMillis() + 900;
-        redraw(view);
-        view.postDelayed(redraw, 910);
     }
 
     final void reset() {
@@ -81,7 +74,7 @@ abstract class TranslationIcon extends ReplacementSpan {
         }
         redraw = null;
         pressed = false;
-        releasedAt = busySince = confirmedUntil = 0;
+        releasedAt = busySince = 0;
     }
 
     TranslationIcon(int color, String description) {
@@ -122,9 +115,6 @@ abstract class TranslationIcon extends ReplacementSpan {
             if (motion) canvas.rotate(-360f * ((now - busySince) % 900) / 900f, 10, 10);
             if (this instanceof Translate || !motion) canvas.drawArc(3, 3, 17, 17, -90, 270, false, ink);
             else drawGlyph(canvas, ink);
-        } else if (now < confirmedUntil) {
-            canvas.drawLine(3, 10, 8, 15, ink);
-            canvas.drawLine(8, 15, 17, 5, ink);
         } else drawGlyph(canvas, ink);
         canvas.restoreToCount(saved);
         // Only the visible span schedules redraws. No per-frame text replacement or layout.

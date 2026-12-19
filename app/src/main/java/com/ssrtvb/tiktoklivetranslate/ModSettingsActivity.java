@@ -90,7 +90,7 @@ public final class ModSettingsActivity extends Activity {
                 ? getIntent().getBooleanExtra(EXTRA_DARK, true)
                 : (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
-        palette = Palette.settings(dark, false, 0);
+        palette = new Palette(dark);
         ui = new TranslationUi();
         setupWindow();
 

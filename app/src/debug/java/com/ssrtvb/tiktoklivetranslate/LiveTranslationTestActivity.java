@@ -14,6 +14,12 @@ public final class LiveTranslationTestActivity extends Activity {
     TextView comment;
     EditText composer;
     int commentHaptics;
+    boolean denyClipboard;
+
+    @Override public Object getSystemService(String name) {
+        if (denyClipboard && CLIPBOARD_SERVICE.equals(name)) throw new SecurityException("Clipboard denied for test");
+        return super.getSystemService(name);
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);

@@ -237,6 +237,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 scenario("composerWithoutQuoteKeepsInputAnchor", this::composerWithoutQuoteKeepsInputAnchor);
                 scenario("incomingHostIntroUsesSharedChatBinder", incomingChecks::incomingHostIntroUsesSharedChatBinder);
                 scenario("manualCommentTranslatesWithAutomaticDisabled", controlChecks::manualCommentTranslatesWithAutomaticDisabled);
+                scenario("incomingSameTextBubblesFollowManualActions", controlChecks::incomingSameTextBubblesFollowManualActions);
+                scenario("incomingBubblesFollowHostTheme", controlChecks::incomingBubblesFollowHostTheme);
                 scenario("incomingManualSwitchKeepsRunningAndAutomaticTranslations", actionSwitchChecks::incomingManualSwitchKeepsRunningAndAutomaticTranslations);
                 scenario("incomingResultActionSwitchesPreserveHistory", actionSwitchChecks::incomingResultActionSwitchesPreserveHistory);
                 scenario("incomingActionSwitchesRejectStaleGesturesAndKeepRefresh", actionSwitchChecks::incomingActionSwitchesRejectStaleGesturesAndKeepRefresh);
@@ -646,8 +648,38 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         });
     }
 
+    TranslationBubble bubble() {
+        return (TranslationBubble) Reflect.get(activity.comment.getMovementMethod(), "bubble");
+    }
+
+    TranslationBubble awaitBubble(String message) throws Exception {
+        await("visible feedback: " + message, () -> {
+            TranslationBubble current = bubble();
+            return current != null && current.isAttachedToWindow() && current.getAlpha() > .95f
+                    && message.contentEquals(current.getText());
+        });
+        return uiValue(this::bubble);
+    }
+
+    TranslationBubble awaitCopyBubble() throws Exception {
+        TranslationBubble copied = awaitBubble(LiveTranslation.label(activity, "已复制译文", "Translation copied"));
+        ui(() -> {
+            int[] location = new int[2];
+            activity.comment.getLocationOnScreen(location);
+            float center = location[0] + commentPosition(activity.comment.length() - 1).x;
+            copied.getLocationOnScreen(location);
+            int tip = location[0] + (int) Reflect.get(copied, "pointer");
+            check(Math.abs(tip - center) <= 2, "the bubble points at the copy icon");
+        });
+        return copied;
+    }
+
     void incomingScreenshot(String name) throws Exception {
         waitForIdleSync();
+        captureNextFrame(name);
+    }
+
+    private void captureNextFrame(String name) throws Exception {
         CountDownLatch frame = new CountDownLatch(1);
         ui(() -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && activity.content.isHardwareAccelerated()) {
@@ -1287,6 +1319,36 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         });
         equal(1, result.requests.get(), "changing own-comment policy does not repeat others' successful work");
 
+        String source = "Translate my posted comment only when I tap it.";
+        String manualText = "手动翻译自己发出的这条评论。";
+        Message local = new Message(source, 1, 0);
+        Response manualResult = server.expect(source, manualText, false);
+        ui(() -> {
+            setIncomingText(local);
+            LiveTranslation.bindIncoming(activity.comment, local, source, true);
+            assertManualTranslationAvailable(source);
+        });
+        waitForIdleSync();
+        ui(() -> dispatchCommentGesture(activity.comment.length() - 1, true, "tap my own comment's translate icon"));
+        await("my manual translation is shown", () -> incomingBody(source).equals(manualText));
+        ui(() -> {
+            local.baseMessage.messageId = 910005;
+            setIncomingText(local);
+            LiveTranslation.bindIncoming(activity.comment, local, source, true);
+            equal(manualText, incomingBody(source), "native refresh keeps my manual result after ID assignment");
+            Message duplicate = new Message(source);
+            setIncomingText(duplicate);
+            LiveTranslation.bindIncoming(activity.comment, duplicate, source, true);
+            assertManualTranslationAvailable(source);
+            Message restored = local.reconstructed();
+            setIncomingText(restored);
+            LiveTranslation.bindIncoming(activity.comment, restored, source, true);
+            equal(manualText, incomingBody(source), "only the selected message restores its manual translation");
+            check(!AiTranslationSettings.translateOwnCommentsEnabled(), "my automatic translations stay disabled");
+        });
+        dispatcherBarrier();
+        equal(1, manualResult.requests.get(), "manual result restoration does not repeat the request");
+
         String skippedSource = "A visible own comment can translate when its option is enabled.";
         Message skippedModel = new Message(skippedSource);
         String accepted = "开启选项后允许翻译自己的评论。";
@@ -1305,6 +1367,12 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         });
         await("a visible own comment can translate after enabling its option", () -> incomingBody(skippedSource).equals(accepted));
         equal(1, skipped.requests.get(), "visible own rebind shares one request after opt-in");
+        ui(() -> {
+            AiTranslationSettings.setTranslateOwnCommentsEnabled(false);
+            setIncomingText(skippedModel);
+            LiveTranslation.bindIncoming(activity.comment, skippedModel, skippedSource, true);
+            assertManualTranslationAvailable(skippedSource);
+        });
     }
 
     private void incomingOwnCommentOptIn() throws Exception {
@@ -2121,6 +2189,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             // A frame after completion must not restart the already-completed request.
             activity.comment.getViewTreeObserver().dispatchOnPreDraw();
             assertManualTranslationAvailable(original);
+            check(Reflect.get(activity.comment.getMovementMethod(), "bubble") == null, "automatic translation stays silent");
             equal(1, delayed.requests.get(), "identical translation is requested once");
         });
     }
@@ -2567,6 +2636,13 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             ui(() -> LiveTranslation.attachComposer(edit));
             ComposerToolbar bar = uiValue(() -> LiveTranslation.composer(edit).toolbar);
             await("toolbar is ready above the panel", () -> bar.isShown() && bar.getWidth() > 0);
+            ui(() -> {
+                check(!bar.isDark(), "light input panel uses a light toolbar");
+                panel.setBackgroundColor(0xff25262a);
+            });
+            await("toolbar follows a dark input panel", () -> bar.isDark() && bar.language.getCurrentTextColor() == 0xfff2f3f5);
+            ui(() -> panel.setBackgroundColor(0xfff4f4f5));
+            await("toolbar returns to light", () -> !bar.isDark() && bar.translate.getCurrentTextColor() == 0xff25272d);
             Rect before = uiValue(() -> viewBounds(bar));
             Rect language = uiValue(() -> viewBounds(bar.language));
             ui(() -> {
@@ -2575,8 +2651,12 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 bar.translate.performClick();
             });
             check(reply.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "draft translation is pending");
-            incomingScreenshot("composer-toolbar-busy.png");
-            ui(() -> equal(before, viewBounds(bar), "loading does not resize the toolbar"));
+            // The spinner stays active until we release the response. Wait for a frame, not an idle queue.
+            captureNextFrame("composer-toolbar-busy.png");
+            ui(() -> {
+                check(!bar.translate.isEnabled(), "the screenshot captures an in-flight draft");
+                equal(before, viewBounds(bar), "loading does not resize the toolbar");
+            });
             reply.release.countDown();
             await("restore action has appeared", () -> bar.undo.isShown() && bar.undo.getWidth() > 0
                     && !bar.getLayoutTransition().isRunning());

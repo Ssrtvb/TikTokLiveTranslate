@@ -106,11 +106,21 @@ final class TranslationHistory {
     }
 
     Entry entry(Object model, long currentRoom, String configuration, String original) {
+        return resolve(model, currentRoom, configuration, original, false);
+    }
+
+    Entry manualEntry(Object model, long currentRoom, String configuration, String original) {
+        if (records.isEmpty()) return null;
+        return resolve(model, currentRoom, configuration, original, true);
+    }
+
+    private Entry resolve(Object model, long currentRoom, String configuration, String original, boolean manualOnly) {
         drainCollected();
         Object common = field(model, "baseMessage");
         long room = currentRoom > 0 ? currentRoom : positive(field(common, "roomId"));
         ContentKey content = new ContentKey(room, configuration, original);
         if (room <= 0) {
+            if (manualOnly) return null;
             // No shared room=0 namespace: these handles live only with their current binding.
             Entry value = new Entry(new RecordKey(new MessageKey(0, 0, ++nextReference), content), false);
             addTransient(value);
@@ -120,13 +130,17 @@ final class TranslationHistory {
         IdentityReference lookup = new IdentityReference(model, null);
         MessageKey previous = aliases.get(lookup);
         MessageKey identity = id > 0 ? new MessageKey(room, id, 0) : previous;
-        if (identity == null || identity.room != room) identity = new MessageKey(room, 0, ++nextReference);
+        if (identity == null || identity.room != room) {
+            if (manualOnly) return null;
+            identity = new MessageKey(room, 0, ++nextReference);
+        }
         if (previous != null) {
             if (previous.room != room) aliases.remove(lookup);
             else if (id > 0) migrate(previous, identity);
         }
         RecordKey key = new RecordKey(identity, content);
         Entry value = lookup(key);
+        if (manualOnly && (value == null || !value.manuallySelected || value.result == null)) return null;
         if (value == null) {
             value = new Entry(key, true);
             addTransient(value);
@@ -220,6 +234,7 @@ final class TranslationHistory {
             target.preview = source.preview;
         }
         if (source.result != null) release(source.result);
+        target.manuallySelected |= source.manuallySelected;
         target.consumed |= source.consumed;
         if (target.consumed && target.result != null) target.finish();
         inactive.remove(target.key);
@@ -321,6 +336,7 @@ final class TranslationHistory {
         private boolean disposed;
         private String preview = "";
         private boolean consumed;
+        private boolean manuallySelected;
         private TranslationReveal.Plan plan;
         private long started;
         private int duration;
@@ -333,6 +349,7 @@ final class TranslationHistory {
 
         private Entry root() { return redirect == null ? this : (redirect = redirect.root()); }
         boolean sharesWith(Entry other) { return other != null && root() == other.root(); }
+        void markManual() { root().manuallySelected = true; }
         boolean valid() { Entry value = root(); return !value.disposed && value.epoch == generation; }
         boolean consumed() { Entry value = root(); return value.valid() && value.consumed; }
         ContentKey contentKey() { Entry value = root(); return value.valid() ? value.key.content : null; }

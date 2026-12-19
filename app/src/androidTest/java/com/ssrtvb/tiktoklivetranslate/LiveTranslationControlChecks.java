@@ -3,7 +3,10 @@ package com.ssrtvb.tiktoklivetranslate;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.PointF;
 import android.os.SystemClock;
 import android.text.SpannableString;
@@ -82,6 +85,117 @@ final class LiveTranslationControlChecks {
                 check(!AiTranslationSettings.receiveEnabled(), "manual translation does not enable automatic translation");
             });
             equal(1, response.requests.get(), "single manual action makes one service request");
+        });
+    }
+
+    void incomingSameTextBubblesFollowManualActions() throws Exception {
+        withControls(() -> {
+            String source = "LOL";
+            String translated = "笑死了";
+            Message model = new Message(source);
+            Response first = server.expect(source, source, false);
+            fixture.ui(() -> {
+                AiTranslationSettings.setReceiveEnabled(false);
+                AiTranslationSettings.setRetranslationEnabled(false);
+                bind(model);
+            });
+            fixture.waitForIdleSync();
+            int height = fixture.uiValue(activity.comment::getHeight);
+            fixture.ui(() -> fixture.dispatchCommentGesture(activity.comment.length() - 1, true, "translate abbreviation"));
+            TranslationBubble original = fixture.awaitBubble(LiveTranslation.label(activity, "译文与原文相同", "Same as the original"));
+            equal(1, first.requests.get(), "manual translation reaches the service");
+            fixture.ui(() -> {
+                equal(height, activity.comment.getHeight(), "feedback does not increase comment height");
+                fixture.assertManualTranslationAvailable(source);
+                int[] location = new int[2];
+                activity.comment.getLocationOnScreen(location);
+                PointF icon = fixture.commentPosition(activity.comment.length() - 1);
+                icon.offset(location[0], location[1]);
+                original.getLocationOnScreen(location);
+                check(location[0] < icon.x && location[0] + original.getWidth() > icon.x
+                        && location[1] + original.getHeight() < icon.y, "bubble points to the selected icon from above");
+            });
+            fixture.incomingScreenshot("same-original.png");
+            fixture.await("bubble fades out automatically", () -> !original.isAttachedToWindow());
+            Response second = server.expectRetry(source, translated, false);
+            fixture.ui(() -> fixture.dispatchCommentGesture(activity.comment.length() - 1, true, "tap again with retranslation disabled"));
+            fixture.await("second tap bypasses the identical cache", () -> translated.equals(fixture.incomingBody(source)));
+            equal(1, second.requests.get(), "second tap issues one fresh request");
+            fixture.ui(() -> {
+                check(fixture.bubble() == null, "different text needs no bubble");
+                AiTranslationSettings.setRetranslationEnabled(true);
+            });
+            fixture.waitForIdleSync();
+            server.expectRetry(source, translated, false);
+            fixture.ui(() -> fixture.dispatchCommentGesture(activity.comment.length() - TranslationIcon.SUFFIX.length() - 1,
+                    true, "refresh with animation off"));
+            TranslationBubble previous = fixture.awaitBubble(LiveTranslation.label(activity, "译文与上次相同", "Same as the last translation"));
+            int top = fixture.uiValue(previous::getTop);
+            fixture.ui(() -> {
+                int[] location = new int[2];
+                activity.comment.getLocationOnScreen(location);
+                float center = location[1] + fixture.commentPosition(activity.comment.length() - TranslationIcon.SUFFIX.length() - 1).y;
+                previous.getLocationOnScreen(location);
+                check(location[1] > center, "short retranslation places feedback below instead of covering the source");
+                activity.comment.setTranslationY(fixture.dp(24));
+            });
+            fixture.await("feedback follows the moving row", () -> previous.getTop() == top + fixture.dp(24));
+            fixture.incomingScreenshot("same-translation.png");
+            fixture.ui(() -> {
+                activity.comment.setTranslationY(0);
+                LiveTranslation.unbindIncoming(activity.comment);
+                check(!previous.isAttachedToWindow(), "recycling immediately removes the old bubble");
+                bind(model);
+                check(fixture.bubble() == null, "rebinding an accepted result is silent");
+            });
+        });
+    }
+
+    void incomingBubblesFollowHostTheme() throws Exception {
+        withControlsAndClipboard(() -> {
+            Message model = new Message("Nice song!");
+            Response response = server.expect(model.content, "歌真好听！", false);
+            for (boolean dark : new boolean[]{false, true}) {
+                TextView row = fixture.uiValue(() -> {
+                    Configuration screen = new Configuration();
+                    screen.uiMode = dark ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+                    TextView view = new TextView(activity.createConfigurationContext(screen));
+                    // Both themes use white comments over a dark video.
+                    view.setTextColor(Color.WHITE);
+                    view.setBackgroundColor(0xff34363c);
+                    view.setTextSize(18);
+                    view.setPadding(fixture.dp(12), fixture.dp(48), 0, fixture.dp(48));
+                    activity.content.addView(view, new FrameLayout.LayoutParams(-1, -2));
+                    fixture.setIncomingText(view, model);
+                    LiveTranslation.bindIncoming(view, model, model.content, model.baseMessage.roomId);
+                    return view;
+                });
+                try {
+                    fixture.await("the themed row is ready", () -> hasCopyIcon(row.getText()) && !row.isLayoutRequested());
+                    fixture.ui(() -> fixture.dispatchCommentGesture(row, row.length() - 1, true, "copy on themed screen"));
+                    fixture.await("copy feedback is visible", () -> {
+                        TranslationBubble bubble = (TranslationBubble) Reflect.get(row.getMovementMethod(), "bubble");
+                        return bubble != null && bubble.isAttachedToWindow() && bubble.getAlpha() > .95f;
+                    });
+                    fixture.ui(() -> {
+                        TranslationBubble bubble = (TranslationBubble) Reflect.get(row.getMovementMethod(), "bubble");
+                        Bitmap pixels = Bitmap.createBitmap(bubble.getWidth(), bubble.getHeight(), Bitmap.Config.ARGB_8888);
+                        bubble.draw(new Canvas(pixels));
+                        int background = pixels.getPixel(fixture.dp(12), pixels.getHeight() / 2);
+                        pixels.recycle();
+                        check(Color.alpha(background) > 230 && (Color.red(background) < 100) == dark,
+                                "bubble background follows the host even with identical white comments");
+                        check((Color.red(bubble.getCurrentTextColor()) > 180) == dark, "text contrasts with the bubble");
+                    });
+                    fixture.incomingScreenshot(dark ? "copy-dark.png" : "copy-light.png");
+                } finally {
+                    fixture.ui(() -> {
+                        LiveTranslation.unbindIncoming(row);
+                        activity.content.removeView(row);
+                    });
+                }
+            }
+            equal(1, response.requests.get(), "changing screen theme reuses the accepted result");
         });
     }
 
@@ -168,6 +282,7 @@ final class LiveTranslationControlChecks {
                 });
                 fixture.ui(() -> fixture.assertCopyIcon(false));
                 fixture.await("replay restores both actions", () -> hasCopyIcon(activity.comment.getText()));
+                fixture.awaitBubble(LiveTranslation.label(activity, "译文与上次相同", "Same as the last translation"));
                 fixture.ui(() -> {
                     equal(result, fixture.incomingBody(source), "replay reaches the complete result");
                     LiveTranslation.unbindIncoming(activity.comment);

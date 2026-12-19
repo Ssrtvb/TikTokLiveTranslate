@@ -92,7 +92,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 t("在直播评论下方显示译文，方便阅读。", "Show translations below live comments for easier reading."),
                 AiTranslationSettings::receiveEnabled, value -> save(() -> AiTranslationSettings.setReceiveEnabled(value)));
         translateOwnComments = ui.toggle(incoming, t("翻译自己的评论", "Translate my own comments"),
-                t("显示自己已发送评论的译文。", "Show translations of your own posted comments."),
+                t("自动翻译自己发出的评论。关闭后仍可手动翻译单条评论。",
+                        "Automatically translate your own comments. You can still translate individual comments manually when this is off."),
                 AiTranslationSettings::translateOwnCommentsEnabled,
                 value -> save(() -> AiTranslationSettings.setTranslateOwnCommentsEnabled(value)));
         receiveLanguage = navigation(incoming, t("接收目标语言", "Incoming language"), () -> ui.chooseLanguage(false, this::save));

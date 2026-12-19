@@ -12,7 +12,7 @@ module configuration, retrieve real API settings, change Xposed module enablemen
 uninstall packages, build APKs, or start/stop an emulator. Installation uses -r -t
 to preserve existing app data. The fixture restores its own public settings after
 testing; TikTok is not needed. Requires Python 3.9+ and an already running device.
-By default all 137 scenarios run. --skip-retry runs 112 and verifies that 25
+By default all 139 scenarios run. --skip-retry runs 114 and verifies that 25
 retry-related scenarios were explicitly skipped, including the failure-row check.
 """
 
@@ -31,7 +31,7 @@ import time
 PROJECT = Path(__file__).resolve().parents[1]
 APPLICATION_ID = "com.ssrtvb.tiktoklivetranslate"
 RUNNER = APPLICATION_ID + ".LiveTranslationInstrumentation"
-EXPECTED_TESTS = 137
+EXPECTED_TESTS = 139
 RETRY_TESTS = 25
 EXPECTED_SCREENSHOTS = {
     "incoming-progress.png",
@@ -40,6 +40,8 @@ EXPECTED_SCREENSHOTS = {
     "incoming-nonstream-animation-compact.png",
     "incoming-translated.png",
     "incoming-copy-completed.png",
+    "copy-light.png",
+    "copy-dark.png",
     "incoming-host-intro.png",
     "incoming-pinned-expanded.png",
     "incoming-nonstream-reveal.png",

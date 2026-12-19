@@ -6,7 +6,6 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -499,6 +498,7 @@ final class LiveTranslation {
         String failurePreview;
         boolean manual;
         boolean forceRefresh;
+        boolean notifyUnchanged;
         int retries;
         Runnable retryTask;
         Throwable retryError;
@@ -597,19 +597,29 @@ final class LiveTranslation {
                 if (pin != null) pin.afterLayout(text, displayed);
                 else ensureDisplayEndVisible(text);
             }
+            boolean wasVisible = visible;
             visible = LiveTranslation.visible(text, false, visibleBounds);
-            if (visible && !displayAttached && (manual || automatic)) {
+            if (visible && translationAction != null) translationAction.positionBubble(text);
+            if (visible && !displayAttached && (manual || automatic || !wasVisible)) {
                 Object model = message.get();
                 if (model == null) { remove(); return true; }
                 // An invisible row can outlive its evicted history record. Rejoin the
                 // registry before attaching so another View cannot animate a separate
                 // record for this same message; also observe IDs assigned while hidden.
-                displayEntry = HISTORY.entry(model, displayRoom, displayConfiguration, original);
+                displayEntry = manual || automatic
+                        ? HISTORY.entry(model, displayRoom, displayConfiguration, original)
+                        : HISTORY.manualEntry(model, displayRoom, displayConfiguration, original);
+                if (displayEntry == null) {
+                    showTranslate();
+                    return true;
+                }
                 displayEntry.attach(this);
                 displayAttached = true;
                 String accepted = displayEntry.acceptedText();
                 if (accepted != null) {
+                    if (manual && !attempted && original.equals(accepted)) forceRefresh = true;
                     if (!forceRefresh) {
+                        if (manual) displayEntry.markManual();
                         attempted = true;
                         waiting = false;
                     }
@@ -657,6 +667,7 @@ final class LiveTranslation {
             if (!current() || !LiveTranslation.visible(view.get(), false)
                     || waiting && (!force || forceRefresh)) return;
             view.get().performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (displayEntry != null && original.equals(displayEntry.acceptedText())) force = true;
             if (force) {
                 for (Incoming row : matchingRows()) {
                     row.cancelWork();
@@ -685,6 +696,7 @@ final class LiveTranslation {
         }
 
         void showWaiting(TextView text) {
+            if (forceRefresh && original.equals(displayEntry.acceptedText())) showTranslate();
             if (manual && translationAction != null && translationAction.busy(true)) return;
             if (forceRefresh && displayEntry != null && displayEntry.acceptedText() != null) return;
             show(label(text.getContext(), "翻译中…", "Translating…"), 0xffd0d0d0);
@@ -711,6 +723,7 @@ final class LiveTranslation {
 
         void cancelWork() {
             requestRevision++;
+            notifyUnchanged = false;
             if (translationAction != null) translationAction.busy(false);
             cancelRetry();
             TranslationDispatcher.Cancelable submitted = pending;
@@ -845,6 +858,7 @@ final class LiveTranslation {
             takeProgress();
             waiting = false;
             if (translationAction != null) translationAction.busy(false);
+            if (manual && error == null) displayEntry.markManual();
             if (forceRefresh) {
                 forceRefresh = false;
                 if (error != null && displayEntry.acceptedText() != null) {
@@ -871,6 +885,7 @@ final class LiveTranslation {
             } else if (original.equals(value)) {
                 displayEntry.accept(value, SystemClock.uptimeMillis(), false, false, 0, "");
                 clearDisplay();
+                if (manual) showOriginalFeedback();
                 for (Incoming sibling : siblings()) {
                     sibling.waiting = false;
                     sibling.clearDisplay();
@@ -900,11 +915,24 @@ final class LiveTranslation {
                 // replacement here prevents its older response from retaining another result.
                 row.displayEntry.accept(value, now, false, false, 0, "");
                 row.translatedValue = row.displayEntry.acceptedText();
-                if (row.original.equals(row.translatedValue)) row.clearDisplay();
-                else row.presentAccepted(now);
+                if (row.original.equals(row.translatedValue)) {
+                    row.clearDisplay();
+                    if (row == this) row.showOriginalFeedback();
+                } else {
+                    row.notifyUnchanged = row == this && unchanged;
+                    row.presentAccepted(now);
+                }
             }
-            if (unchanged && !animated && translationAction != null) translationAction.confirmRefresh();
             return true;
+        }
+
+        void showOriginalFeedback() {
+            showTranslate();
+            TextView text = view.get();
+            if (text != null && translationAction != null) {
+                translationAction.showBubble(TranslationIcon.Translate.class,
+                        label(text.getContext(), "译文与原文相同", "Same as the original"));
+            }
         }
 
         ArrayList<Incoming> matchingRows() {
@@ -999,6 +1027,14 @@ final class LiveTranslation {
             shownValue = translatedValue;
             translatedColor = TranslationAppearance.resolveColor(AiTranslationSettings.translationColor());
             show(translatedValue, translatedColor, true);
+            if (notifyUnchanged) {
+                notifyUnchanged = false;
+                TextView text = view.get();
+                if (text != null && translationAction != null) {
+                    translationAction.showBubble(TranslationIcon.Retranslate.class,
+                            label(text.getContext(), "译文与上次相同", "Same as the last translation"));
+                }
+            }
         }
 
         void refreshAppearance() {
@@ -1076,8 +1112,7 @@ final class LiveTranslation {
                 icon.appendTo(result);
                 if (!render(text, result)) return;
             }
-            installAction(text, icon, () -> requestManual(
-                    displayEntry != null && displayEntry.acceptedText() != null));
+            installAction(text, icon, () -> requestManual(false));
             manualIconDisplayed = true;
         }
 
@@ -1170,7 +1205,7 @@ final class LiveTranslation {
                 TranslationIcon copy = new TranslationCopyIcon(color, label(text.getContext(), "复制译文", "Copy translation"));
                 copy.appendTo(result);
                 targets.add(copy);
-                activates.add(() -> copyTranslation(value, copy));
+                activates.add(() -> copyTranslation(value));
             }
             if (!render(text, result)) return;
             if (!targets.isEmpty()) {
@@ -1178,27 +1213,26 @@ final class LiveTranslation {
             }
         }
 
-        void copyTranslation(String value, TranslationIcon copy) {
+        void copyTranslation(String value) {
             TextView text = view.get();
-            if (!AiTranslationSettings.copyTranslationEnabled() || (waiting && !forceRefresh)
+            if (translationAction == null || !AiTranslationSettings.copyTranslationEnabled() || (waiting && !forceRefresh)
                     || revealing || retryable || !displayAttached || !current()
                     || !value.equals(translatedValue) || !value.equals(displayEntry.acceptedText())
                     || !configured(profile, target, false, true) || !LiveTranslation.visible(text, false)
                     || !LiveTranslationHooks.currentSelection(text, message.get(), original)) return;
             Context context = text.getContext();
+            boolean copied = false;
             try {
                 ClipboardManager clipboard = context.getSystemService(ClipboardManager.class);
-                if (clipboard == null) return;
-                clipboard.setPrimaryClip(ClipData.newPlainText(label(context, "译文", "Translation"), value));
-            } catch (RuntimeException unavailable) {
-                toast(context, label(context, "复制失败", "Couldn’t copy translation"));
-                return;
-            }
-            copy.confirm(text);
-            text.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                toast(context, label(context, "已复制译文", "Translation copied"));
-            }
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText(label(context, "译文", "Translation"), value));
+                    copied = true;
+                }
+            } catch (RuntimeException unavailable) { /* Clipboard access can be denied by the host. */ }
+            if (copied) text.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            translationAction.showBubble(TranslationCopyIcon.class, copied
+                    ? label(context, "已复制译文", "Translation copied")
+                    : label(context, "复制失败", "Couldn’t copy translation"));
         }
 
         void showFailure(String value, long ticket) {
