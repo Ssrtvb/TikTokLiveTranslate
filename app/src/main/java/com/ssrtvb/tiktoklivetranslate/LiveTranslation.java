@@ -361,28 +361,8 @@ final class LiveTranslation {
                 || !LiveTranslationPolicy.translatable(original)) return;
         WeakReference<Incoming> reference = ROWS.get(text);
         Incoming row = reference == null ? null : reference.get();
-        if (row == null) {
-            AiTranslationSettings.Profile profile = AiTranslationSettings.active(false);
-            if (profile == null || !profile.ready()) {
-                toast(text.getContext(), label(text.getContext(), "请先配置接收翻译模型",
-                        "Configure an incoming translation model first"));
-                return;
-            }
-            if (pin != null && (!pin.current() || pin.view() != text || pin.message() != message)) return;
-            CharSequence rendered = pin == null ? text.getText() : pin.origin();
-            if (rendered == null) return;
-            if (!matchesBody(rendered, original, pin)) return;
-            row = new Incoming(text, message, original, rendered, profile, epoch, LiveCommentIdentity.isOwn(message),
-                    LiveEmojiSpans.capture(rendered, text.getResources()), room, pin);
-            row.manual = true;
-            row.forceRefresh = forceRefresh;
-            row.attempted = forceRefresh;
-            ROWS.put(text, new WeakReference<>(row));
-            row.observe();
-            row.beginManualTranslation(forceRefresh);
-            return;
-        }
-        if (!row.current() || row.message.get() != message || !row.original.equals(original)
+        // A delayed tap must never recreate a row after the host has unbound it.
+        if (row == null || !row.current() || row.message.get() != message || !row.original.equals(original)
                 || row.pin != pin || row.displayRoom > 0 && row.displayRoom != room
                 || !LiveTranslationHooks.currentSelection(text, message, original)) return;
         row.beginManualTranslation(forceRefresh);
@@ -1209,7 +1189,7 @@ final class LiveTranslation {
             }
             if (!render(text, result)) return;
             if (!targets.isEmpty()) {
-                translationAction = TranslationAction.attach(text, targets.toArray(), activates.toArray(new Runnable[0]));
+                translationAction = TranslationAction.attach(text, pin, targets.toArray(), activates.toArray(new Runnable[0]));
             }
         }
 
@@ -1270,7 +1250,7 @@ final class LiveTranslation {
 
         void installAction(TextView text, Object target, Runnable action) {
             if (translationAction != null) translationAction.restore();
-            translationAction = TranslationAction.attach(text, target, action);
+            translationAction = TranslationAction.attach(text, pin, new Object[]{target}, new Runnable[]{action});
         }
 
         void restoreAction() {

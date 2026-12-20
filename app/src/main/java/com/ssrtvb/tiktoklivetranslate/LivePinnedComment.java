@@ -44,7 +44,7 @@ final class LivePinnedComment {
         }
     }
 
-    static boolean supportsMessage(Object message, Class<?>... chatTypes) {
+    private static boolean supportsMessage(Object message, Class<?>... chatTypes) {
         if (message == null || chatTypes == null) return false;
         for (Class<?> chatType : chatTypes) {
             if (chatType != null && chatType.isInstance(message)) return true;

@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -32,7 +33,7 @@ final class LiveTranslationHooks {
     private static final String COMPOSER = "com.bytedance.android.livesdk.chatroom.ui.LiveEmojiInputDialogFragment";
     private static final String SENT_EVENT = "com.bytedance.android.livesdk.increase.IncreaseSDKTriggerEvent";
     private static final String INTRO = "com.bytedance.android.livesdk.model.message.LiveIntroMessage";
-    private static final String PIN_HOLDER = "X.13tU";
+    private static final String PIN_WIDGET = "com.bytedance.android.live.pin.widget.BaseCommentPinnedWidget";
     private static final String[] MESSAGES = {
             "com.bytedance.android.livesdk.model.message.ChatMessage",
             "com.bytedance.android.livesdk.chatroom.model.ChatMessage"
@@ -65,7 +66,7 @@ final class LiveTranslationHooks {
                 String name = (String) call.args[0];
                 if (!ROOM.equals(name) && !ROOM_FRAGMENT.equals(name) && !COMPOSER.equals(name)
                         && !MESSAGES[0].equals(name) && !MESSAGES[1].equals(name)
-                        && !INTRO.equals(name) && !PIN_HOLDER.equals(name)) return;
+                        && !INTRO.equals(name) && !PIN_WIDGET.equals(name)) return;
                 ClassLoader liveLoader = ((Class<?>) call.getResult()).getClassLoader();
                 if (liveLoader != null) MAIN.post(() -> discover(liveLoader));
             }
@@ -128,11 +129,8 @@ final class LiveTranslationHooks {
         DISCOVERING.set(Boolean.TRUE);
         try {
             // Pin UI can arrive after the ordinary chat adapter was cached as ready.
-            for (String name : MESSAGES) {
-                if (Hooks.findClass(name, loader) == null) continue;
-                installPinnedComments(loader);
-                break;
-            }
+            Class<?> widget = Hooks.findClass(PIN_WIDGET, loader);
+            if (widget != null) installPinnedComments(loader, widget);
             if (!LOADERS.contains(loader)) discoverAnchors(loader);
         }
         finally { DISCOVERING.remove(); }
@@ -277,69 +275,131 @@ final class LiveTranslationHooks {
         return bound;
     }
 
-    /** 47.7.3: only the standard pinned-chat holder, not gift, star or commerce cards. */
-    private static void installPinnedComments(ClassLoader loader) {
+    /**
+     * Finds the pinned comment holder from TikTok's stable widget anchor. The obfuscated holder
+     * names differ between 47.7.3 builds, while its model, message and body fields keep the same
+     * shape. Binding is attached to the outer U5 method so the subclass has finished rendering.
+     */
+    private static void installPinnedComments(ClassLoader loader, Class<?> widget) {
         try {
-            Class<?> holder = Hooks.findClass(PIN_HOLDER, loader);
-            if (holder == null) {
-                pinnedDiagnostic(loader, "holder " + PIN_HOLDER + " not found");
+            PinnedAdapter adapter = resolvePinnedAdapter(widget);
+            if (adapter == null) {
+                pinnedDiagnostic(loader, "pin holder structure not found under " + widget.getName());
                 return;
             }
-            Class<?> pinType = Hooks.findClass("X.13qB", loader);
-            if (pinType == null) {
-                pinnedDiagnostic(loader, "pin model X.13qB not found");
-                return;
-            }
-            Method bind = pinnedBinder(holder, pinType);
-            Method hide = Reflect.method(holder, "onHide");
-            if (bind.getReturnType() != void.class) {
-                pinnedDiagnostic(loader, "binder " + PIN_HOLDER + "#d6 has an unexpected return type");
-                return;
-            }
-            if (hide == null || Reflect.method(holder, "V5") == null) {
-                pinnedDiagnostic(loader, "holder " + PIN_HOLDER + " is missing onHide() or V5()");
-                return;
-            }
+            Method bind = adapter.bind;
+            Method hide = adapter.hide;
+            installPinnedTouch(adapter.body, loader);
             if (INSTALLED.add(bind) && !Hooks.tryHook(bind, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call call) {
                     if (call.hasThrowable() || Looper.myLooper() != Looper.getMainLooper()) return;
-                    Object pinModel = call.args.length == 0 ? null : call.args[0];
-                    Class<?>[] chatTypes = pinnedChatTypes(loader);
-                    LivePinnedComment pin = LivePinnedComment.from(call.thisObject, pinModel, chatTypes);
-                    Object model = pin == null ? null : pin.message();
-                    String original = content(model);
-                    if (pin == null || !LiveTranslationPolicy.translatable(original)) {
-                        Object currentModel = Reflect.get(call.thisObject, "LLJLIL");
-                        if (pinModel != null && currentModel != null) {
-                            String reason = LivePinnedComment.supportsMessage(currentModel, chatTypes)
-                                    ? "current message matches a supported type, but its native body could not be bound"
-                                    : "current message type is not one of the discovered ChatMessage classes";
-                            pinnedDiagnostic(loader, reason + " (" + currentModel.getClass().getName() + ")");
-                        }
+                    LivePinnedComment pin = LivePinnedComment.from(call.thisObject, call.args[0], pinnedChatTypes(loader));
+                    if (pin == null) {
                         unbindPin(call.thisObject);
                         return;
                     }
-                    bindRow(pin.view(), model, original, pin);
+                    Object message = pin.message();
+                    String original = content(message);
+                    if (!LiveTranslationPolicy.translatable(original)
+                            || bindRow(pin.view(), message, original, pin) == null) {
+                        unbindPin(call.thisObject);
+                    }
                 }
             })) {
                 INSTALLED.remove(bind);
-                pinnedDiagnostic(loader, "could not hook " + PIN_HOLDER + "#d6");
-            } else if (INSTALLED.contains(bind)) {
-                pinnedDiagnostic(loader, "hooked " + PIN_HOLDER + "#d6");
+                pinnedDiagnostic(loader, "could not hook pinned binder " + bind.getDeclaringClass().getName()
+                        + "#" + bind.getName());
             }
             if (INSTALLED.add(hide) && !Hooks.tryHook(hide, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call call) {
-                    if (holder.isInstance(call.thisObject) && Looper.myLooper() == Looper.getMainLooper()) {
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
                         unbindPin(call.thisObject);
                     }
                 }
             })) {
                 INSTALLED.remove(hide);
-                pinnedDiagnostic(loader, "could not hook " + PIN_HOLDER + "#onHide");
+                pinnedDiagnostic(loader, "could not hook pinned cleanup " + hide.getDeclaringClass().getName()
+                        + "#" + hide.getName());
             }
-        } catch (ReflectiveOperationException | LinkageError | SecurityException incompatible) {
+            if (INSTALLED.contains(bind) && INSTALLED.contains(hide)) {
+                pinnedDiagnostic(loader, "bound " + bind.getDeclaringClass().getName() + "#" + bind.getName());
+            }
+        } catch (LinkageError | SecurityException incompatible) {
             pinnedDiagnostic(loader, "pinned adapter lookup failed: " + incompatible.getClass().getSimpleName()
                     + (incompatible.getMessage() == null ? "" : " (" + incompatible.getMessage() + ")"));
+        }
+    }
+
+    private static void installPinnedTouch(Class<?> body, ClassLoader loader) {
+        try {
+            Method touch = body.getMethod("onTouchEvent", MotionEvent.class);
+            Class<?> owner = touch.getDeclaringClass();
+            // Only hook a host override. Never install a framework-wide TextView hook.
+            if (owner.getClassLoader() == View.class.getClassLoader() || !INSTALLED.add(touch)) return;
+            if (!Hooks.tryHook(touch, new Hooks.Hook() {
+                @Override protected void before(Hooks.Call call) {
+                    if (!body.isInstance(call.thisObject)) return;
+                    MotionEvent event = (MotionEvent) call.args[0];
+                    if (TranslationAction.pinnedTouch((TextView) call.thisObject, event)) {
+                        call.setResult(true);
+                    }
+                }
+            })) {
+                INSTALLED.remove(touch);
+                pinnedDiagnostic(loader, "could not hook pinned touch");
+            } else {
+                pinnedDiagnostic(loader, "pinned touch on " + owner.getName());
+            }
+        } catch (ReflectiveOperationException | SecurityException | LinkageError ignored) {
+            pinnedDiagnostic(loader, "using native text movement for pinned touch");
+        }
+    }
+
+    private static PinnedAdapter resolvePinnedAdapter(Class<?> widget) {
+        // The preferred field holds ordinary comments. Other cards share the binder.
+        Field comments = Reflect.field(widget, "LLJJIJIL");
+        if (comments != null) {
+            PinnedAdapter adapter = pinnedAdapter(comments.getType());
+            if (adapter != null) return adapter;
+        }
+        for (Field field : Reflect.fields(widget)) {
+            if (field.equals(comments) || Modifier.isStatic(field.getModifiers())) continue;
+            PinnedAdapter adapter = pinnedAdapter(field.getType());
+            if (adapter != null) return adapter;
+        }
+        return null;
+    }
+
+    private static PinnedAdapter pinnedAdapter(Class<?> holder) {
+        // Reflect.field and Reflect.method already walk inherited members.
+        Field pin = Reflect.field(holder, "LLJJJ");
+        if (pin == null || Reflect.field(holder, "LLJLIL") == null || Reflect.field(holder, "LLJL") == null) return null;
+        Method body = Reflect.method(holder, "V5");
+        Method hide = Reflect.method(holder, "onHide");
+        if (body == null || !TextView.class.isAssignableFrom(body.getReturnType())
+                || hide == null || hide.getReturnType() != void.class) return null;
+        for (Class<?> type = holder; type != null && type != Object.class; type = type.getSuperclass()) {
+            for (Method method : Reflect.methods(type)) {
+                if (!"U5".equals(method.getName()) || Modifier.isStatic(method.getModifiers())
+                        || Modifier.isAbstract(method.getModifiers()) || method.getReturnType() != void.class) continue;
+                Class<?>[] parameters = method.getParameterTypes();
+                if (parameters.length == 2 && parameters[0].isAssignableFrom(pin.getType())
+                        && List.class.isAssignableFrom(parameters[1])) {
+                    return new PinnedAdapter(body.getReturnType(), method, hide);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static final class PinnedAdapter {
+        final Class<?> body;
+        final Method bind, hide;
+
+        PinnedAdapter(Class<?> body, Method bind, Method hide) {
+            this.body = body;
+            this.bind = bind;
+            this.hide = hide;
         }
     }
 
@@ -356,11 +416,6 @@ final class LiveTranslationHooks {
     private static synchronized void pinnedDiagnostic(ClassLoader loader, String message) {
         String key = System.identityHashCode(loader) + ":" + message;
         if (PINNED_DIAGNOSTICS.add(key)) RuntimeLog.log("LIVE pinned comment: " + message);
-    }
-
-    // Isolate the exact binary-name lookup from Lint's Java-type inference for obfuscated classes.
-    private static Method pinnedBinder(Class<?> holder, Class<?> pinType) throws NoSuchMethodException {
-        return holder.getDeclaredMethod("d6", pinType, List.class);
     }
 
     private static void unbindPin(Object holder) {

@@ -71,6 +71,11 @@ final class LiveTranslationControlChecks {
             fixture.ui(() -> {
                 AiTranslationSettings.setReceiveEnabled(false);
                 bind(model);
+                LiveTranslation.unbindIncoming(activity.comment);
+                manual(model, false);
+                equal(ticks, activity.commentHaptics, "a stale manual command cannot reactivate an unbound row");
+                equal("Alice: " + source, activity.comment.getText().toString(), "the unbound text stays native");
+                bind(model);
                 fixture.assertManualTranslationAvailable(source);
                 check(!LiveTranslation.hasAcceptedTranslation(activity.comment), "untranslated row has no accepted result");
             });
@@ -673,7 +678,7 @@ final class LiveTranslationControlChecks {
             enableRetry(5);
             fixture.ui(() -> {
                 AiTranslationSettings.setReceiveEnabled(false);
-                fixture.setIncomingText(model);
+                bind(model);
                 manual(model, false);
             });
             fixture.await("manual failure exposes a manual retry action", this::terminalRetryAction);

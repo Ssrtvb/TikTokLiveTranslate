@@ -6,6 +6,7 @@ import android.graphics.Region;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.Spanned;
+import android.text.TextUtils;
 import android.text.method.MovementMethod;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -18,6 +19,7 @@ import java.lang.ref.WeakReference;
 /** Routes inline taps without replacing native links, keys or view flags. */
 final class TranslationAction implements MovementMethod {
     private final WeakReference<TextView> view;
+    private final LivePinnedComment pin;
     private final Object[] targets;
     private final Runnable[] activates;
     private final Path selectionPath = new Path();
@@ -33,19 +35,16 @@ final class TranslationAction implements MovementMethod {
     private long downTime;
     private int slop;
 
-    static TranslationAction attach(TextView view, Object target, Runnable activate) {
-        return attach(view, new Object[]{target}, new Runnable[]{activate});
-    }
-
-    static TranslationAction attach(TextView view, Object[] targets, Runnable[] activates) {
-        TranslationAction action = new TranslationAction(view, targets, activates);
+    static TranslationAction attach(TextView view, LivePinnedComment pin, Object[] targets, Runnable[] activates) {
+        TranslationAction action = new TranslationAction(view, pin, targets, activates);
         action.ensureInstalled();
         return action;
     }
 
-    private TranslationAction(TextView view, Object[] targets, Runnable[] activates) {
+    private TranslationAction(TextView view, LivePinnedComment pin, Object[] targets, Runnable[] activates) {
         if (targets.length != activates.length) throw new IllegalArgumentException("Missing action for span");
         this.view = new WeakReference<>(view);
+        this.pin = pin;
         this.targets = targets;
         this.activates = activates;
     }
@@ -146,6 +145,26 @@ final class TranslationAction implements MovementMethod {
     }
 
     @Override public boolean onTouchEvent(TextView widget, Spannable text, MotionEvent event) {
+        return handleTouch(widget, text, event, false)
+                || delegate != null && delegate.onTouchEvent(widget, text, event);
+    }
+
+    // The LIVE widget may dispatch its own text buffer and then invoke TextView again.
+    // Claim only our icon gesture before either path. Native links keep normal dispatch.
+    static boolean pinnedTouch(TextView widget, MotionEvent event) {
+        MovementMethod movement = widget.getMovementMethod();
+        if (!(movement instanceof TranslationAction)) return false;
+        TranslationAction action = (TranslationAction) movement;
+        if (action.pin == null || action.view.get() != widget) return false;
+        CharSequence text = widget.getText();
+        if (!(text instanceof Spanned) || !action.pin.current()) {
+            action.cancelGesture();
+            return false;
+        }
+        return action.handleTouch(widget, (Spanned) text, event, true);
+    }
+
+    private boolean handleTouch(TextView widget, Spanned text, MotionEvent event, boolean beforeNative) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             pressedIndex = event.getPointerCount() == 1 ? hitIndex(widget, text, event.getX(), event.getY()) : -1;
@@ -160,14 +179,13 @@ final class TranslationAction implements MovementMethod {
                 return true;
             }
         }
-        if (pressedText == null) return delegate != null && delegate.onTouchEvent(widget, text, event);
+        if (pressedText == null) return false;
         if (action == MotionEvent.ACTION_CANCEL) {
             cancelGesture();
             return true;
         }
         if (!cancelled) {
-            // A new buffer can retain both the same characters and the same icon span.
-            cancelled = text != pressedText || event.getPointerCount() != 1 || action == MotionEvent.ACTION_POINTER_DOWN
+            cancelled = !sameTarget(text) || event.getPointerCount() != 1 || action == MotionEvent.ACTION_POINTER_DOWN
                     || action == MotionEvent.ACTION_POINTER_UP || event.getDownTime() != downTime
                     || event.getEventTime() - downTime >= ViewConfiguration.getLongPressTimeout()
                     || leftTapArea(widget, text, event);
@@ -178,13 +196,25 @@ final class TranslationAction implements MovementMethod {
             cancelGesture();
             // TextView calls View.onTouchEvent first. Cancel its posted click so this
             // action cannot also open the native reply UI on a clickable row.
-            if (widget.isClickable()) {
+            if (!beforeNative && widget.isClickable()) {
                 widget.cancelPendingInputEvents();
                 widget.setPressed(false);
             }
             if (!cancelled && widget.getMovementMethod() == this && widget.getText() == text) activate.run();
         }
         return true;
+    }
+
+    private boolean sameTarget(Spanned text) {
+        if (text == pressedText) return true;
+        // A pin rebuilds its preview when the fold arrow changes. Only the same
+        // live pin, same icon object and unchanged text through that icon qualify.
+        Object target = targets[pressedIndex];
+        if (pin == null || !(target instanceof TranslationIcon) || !pin.current()) return false;
+        int end = text.getSpanEnd(target);
+        return end > 0 && end == pressedText.getSpanEnd(target)
+                && text.getSpanStart(target) == pressedText.getSpanStart(target)
+                && TextUtils.regionMatches(text, 0, pressedText, 0, end);
     }
 
     private boolean leftTapArea(TextView widget, Spanned text, MotionEvent event) {

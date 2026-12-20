@@ -1068,13 +1068,16 @@ final class LiveTranslationIncomingChecks {
         String translated = "折叠的置顶评论仍显示翻译入口。";
         boolean previousReceive = fixture.uiValue(AiTranslationSettings::receiveEnabled);
         Message chat = new Message(source);
-        Response response = server.expect(source, translated, false);
+        Response response = server.expect(source, translated, true);
+        NativeMovementMethod nativeLinks = new NativeMovementMethod();
         int[] nativeCalls = new int[1];
         PinHolder holder = fixture.uiValue(() -> {
             PinHolder created = new PinHolder(chat);
             AiTranslationSettings.setReceiveEnabled(false);
             created.body.foldedLines = 1;
             created.body.autoCollapse();
+            created.body.setMovementMethod(nativeLinks);
+            created.body.routePinnedTouch = true;
             created.body.autoFoldEnabled = true;
             nativeCalls[0] = created.body.nativeMeasureCalls;
             created.bind();
@@ -1098,13 +1101,34 @@ final class LiveTranslationIncomingChecks {
             });
             fixture.await("the action follows a replacement arrow", () ->
                     holder.body.getText().toString().endsWith(TranslationIcon.SUFFIX + " · New arrow"));
-            fixture.ui(() -> {
+            TranslationIcon icon = fixture.uiValue(() -> {
                 Spanned preview = (Spanned) holder.body.getText();
                 TranslationIcon[] targets = preview.getSpans(0, preview.length(), TranslationIcon.Translate.class);
                 equal(1, targets.length, "the visible preview has exactly one translate icon");
-                fixture.dispatchCommentGesture(holder.body, preview.getSpanStart(targets[0]), true,
-                        "folded pin accepts its inline translate tap");
+                fixture.dispatchCommentGesture(holder.body, 0, true, "native text remains interactive");
+                equal(2, nativeLinks.touches.get(), "native handler receives the whole text gesture");
+                PointF point = fixture.commentPosition(holder.body, preview.getSpanStart(targets[0]));
+                long cancelled = SystemClock.uptimeMillis();
+                check(fixture.commentEvent(holder.body, cancelled, 0, MotionEvent.ACTION_DOWN, point), "press before cancel");
+                check(fixture.commentEvent(holder.body, cancelled, 15, MotionEvent.ACTION_CANCEL, point), "cancel tap");
+                equal(0L, Reflect.get(targets[0], "busySince"), "cancel leaves the pinned icon idle");
+                long down = SystemClock.uptimeMillis();
+                check(fixture.commentEvent(holder.body, down, 0, MotionEvent.ACTION_DOWN, point), "press icon");
+                holder.body.LJJZZIII();
+                check(holder.body.getText() != preview, "native layout replaced the preview buffer");
+                check(fixture.commentEvent(holder.body, down, 65, MotionEvent.ACTION_UP, point), "release icon");
+                return targets[0];
             });
+            check(response.received.await(WAIT_MS, TimeUnit.MILLISECONDS), "tap starts a pinned translation");
+            fixture.ui(() -> {
+                equal(1, response.requests.get(), "the tap starts one request");
+                equal(2, nativeLinks.touches.get(), "the icon tap never reaches native links");
+                equal(2, holder.body.nativeTouchEvents, "only the text gesture reaches host touch handling");
+                check((long) Reflect.get(icon, "busySince") > 0
+                        && ((Spanned) holder.body.getText()).getSpanStart(icon) >= 0,
+                        "the visible translate icon spins while the response is pending");
+            });
+            response.release.countDown();
             String expected = source + "\n" + translated;
             fixture.await("the folded pin translates from its inline action", () ->
                     incomingText(holder.body.getOriginText()).equals(expected)
@@ -1117,6 +1141,7 @@ final class LiveTranslationIncomingChecks {
             fixture.ui(() -> {
                 check(!holder.body.hasPendingFold(), "manual translation keeps the result visible");
                 LiveTranslation.unbindIncoming(holder.body);
+                check(holder.body.getMovementMethod() == nativeLinks, "unbind restores native links");
             });
             fixture.waitForIdleSync();
             fixture.ui(() -> {
@@ -1451,6 +1476,14 @@ final class LiveTranslationIncomingChecks {
         };
         private MeasureListener measureListener;
         boolean failNextOriginUpdate;
+        boolean routePinnedTouch;
+        int nativeTouchEvents;
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (routePinnedTouch && TranslationAction.pinnedTouch(this, event)) return true;
+            nativeTouchEvents++;
+            return super.onTouchEvent(event);
+        }
 
         PinBody(Activity activity) {
             super(activity);
@@ -1535,7 +1568,7 @@ final class LiveTranslationIncomingChecks {
         }
 
         void reuseExpandedHolderForFoldedPin() {
-            // 47.7.3 d6 sets initialize and autoExpand for a new item, but can retain the
+            // The native binder sets initialize and autoExpand for a new item, but can retain the
             // previous expanded card's stale folded flag until its first measurement.
             autoExpand = false;
             LLLL = true;
