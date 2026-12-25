@@ -138,6 +138,8 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             LiveTranslationControlChecks controlChecks = new LiveTranslationControlChecks(this);
             LiveTranslationActionToggleChecks actionSwitchChecks = new LiveTranslationActionToggleChecks(this);
             LiveComposerControlChecks draftControlChecks = new LiveComposerControlChecks(this);
+            scenario("liveCaptionHistoryAndGestures", this::liveCaptionHistoryAndGestures);
+            scenario("liveAacDecoderConfiguresWithoutNativeAbort", this::liveAacDecoderConfiguresWithoutNativeAbort);
             scenario("incomingCustomEmojiPreservesOriginalAndTranslatedImage", this::incomingCustomEmojiPreservesOriginalAndTranslatedImage);
             scenario("composerCustomEmojiPreservesEditableAndImage", this::composerCustomEmojiPreservesEditableAndImage);
             scenario("incomingStreamCustomEmojiNeverShowsPartialCode", this::incomingStreamCustomEmojiNeverShowsPartialCode);
@@ -307,6 +309,352 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         results.putString("stream", "\nLIVE Android view tests: " + passed + " passed, " + failures.size()
                 + " failed, " + skipped + " skipped\n" + String.join("\n", failures) + "\n");
         finish(failures.isEmpty() ? Activity.RESULT_OK : Activity.RESULT_CANCELED, results);
+    }
+
+    private void liveCaptionHistoryAndGestures() throws Exception {
+        android.content.SharedPreferences geometry = activity.getSharedPreferences("tlt_caption_panel", 0);
+        geometry.edit().clear().apply();
+        String before = uiValue(AiTranslationSettings::exportPublic);
+        try {
+            ui(() -> {
+                AiTranslationSettings.setCaptionOption("seconds", 1);
+                AiTranslationSettings.setCaptionOption("mode", "bilingual");
+                AiTranslationSettings.resetCaptionStyle();
+                AiTranslationSettings.setCaptionOption("limit", 100);
+                AiTranslationSettings.setAnimatedTranslationEnabled(false);
+                AiTranslationSettings.setRevealByCharacter(true);
+                AiTranslationSettings.setRevealDurationMillis(1200);
+            });
+            emptyCaptionHistory();
+            populatedCaptionHistory();
+        } finally {
+            geometry.edit().clear().apply();
+            ui(() -> check(AiTranslationSettings.importPublic(before), "restore caption options"));
+        }
+    }
+
+    private void emptyCaptionHistory() throws Exception {
+        LiveCaptionPanel panel = uiValue(() -> new LiveCaptionPanel(
+                activity.findViewById(android.R.id.content), "正在连接直播音轨…"));
+        try {
+            View live = (View) Reflect.get(panel, "live");
+            View empty = (View) Reflect.get(panel, "empty");
+            TextView message = (TextView) Reflect.get(panel, "emptyMessage");
+            android.widget.ListView history = (android.widget.ListView) Reflect.get(panel, "scroll");
+            await("first live status laid out", () -> live.isShown() && live.getWidth() > 0);
+            ui(live::performClick);
+            await("empty history shows the connection state", () -> Reflect.get(panel, "modeAnimator") == null
+                    && !live.isShown() && message.isShown() && message.getHeight() > 0
+                    && "正在连接直播音轨…".contentEquals(message.getText()) && history.getCount() == 0);
+            ui(() -> panel.setConnected(true));
+            await("connected and waiting for speech", () -> message.isShown() && !message.isLayoutRequested()
+                    && "等待主播说话…".contentEquals(message.getText()));
+            captionPanelScreenshot(panel, "live-caption-waiting.png");
+            ui(() -> {
+                panel.showLevel(.24f);
+                panel.showLevel(.58f);
+                panel.showLevel(.9f);
+                panel.setRecognizing(true);
+            });
+            await("transcription in progress", () -> message.isShown() && !message.isLayoutRequested()
+                    && "正在识别语音…".contentEquals(message.getText()));
+            captionPanelScreenshot(panel, "live-caption-recognizing.png");
+            ui(() -> {
+                panel.setRecognizing(false);
+                check("等待主播说话…".contentEquals(message.getText()), "empty transcript resumes waiting");
+                panel.setRecognizing(true);
+                panel.setConnected(false);
+                panel.setRecognizing(false);
+                check("正在重新连接…".contentEquals(message.getText()), "late empty result preserves reconnection status");
+                panel.recognitionFailed("语音识别暂时失败");
+                check("正在重新连接…".contentEquals(message.getText()), "late failure preserves reconnection status");
+                panel.setConnected(true);
+                panel.setRecognizing(true);
+                panel.recognitionFailed("语音识别暂时失败");
+            });
+            await("failure visible without adding a transcript", () -> message.isShown() && !message.isLayoutRequested()
+                    && "语音识别暂时失败".contentEquals(message.getText()) && history.getCount() == 0);
+            captionPanelScreenshot(panel, "live-caption-failed.png");
+            int height = uiValue(panel::getHeight);
+            ui(() -> {
+                panel.setRecognizing(true);
+                check("正在识别语音…".contentEquals(message.getText()), "new request clears the failure");
+                panel.append(1, "Will we make the last ferry?", true, "Mia", true);
+            });
+            await("first transcript replaces the hint before translation", () -> !empty.isShown() && history.isShown()
+                    && history.getChildCount() == 1 && history.getChildAt(0).getAlpha() == 1f
+                    && "Will we make the last ferry?".contentEquals(((CaptionLines) history.getChildAt(0)).source.getText()));
+            ui(() -> panel.finishTranslation(1, "我们还赶得上最后一班渡轮吗？"));
+            await("first translation appears in the open history", () -> history.getChildCount() == 1
+                    && history.getChildAt(0).getAlpha() == 1f && !history.isLayoutRequested()
+                    && "我们还赶得上最后一班渡轮吗？".contentEquals(((CaptionLines) history.getChildAt(0)).target.getText()));
+            captionPanelScreenshot(panel, "live-caption-first.png");
+            ui(() -> {
+                panel.setRecognizing(true);
+                panel.recognitionFailed("语音识别暂时失败");
+                panel.setConnected(false);
+                check(!empty.isShown() && history.isShown() && history.getCount() == 1 && panel.getHeight() == height,
+                        "subsequent speech and connection changes leave the transcript visible");
+            });
+        } finally {
+            ui(panel::detach);
+        }
+    }
+
+    private void populatedCaptionHistory() throws Exception {
+        LiveCaptionPanel panel = uiValue(() -> new LiveCaptionPanel(activity.findViewById(android.R.id.content), "test"));
+        android.widget.ListView history = (android.widget.ListView) Reflect.get(panel, "scroll");
+        View live = (View) Reflect.get(panel, "live");
+        View cc = (View) Reflect.get(panel, "cc");
+        TextView name = (TextView) Reflect.get(live, "name");
+        TextView original = (TextView) Reflect.get(live, "source");
+        TextView translation = (TextView) Reflect.get(live, "target");
+        View fold = (View) Reflect.get(panel, "collapse");
+        View latest = (View) Reflect.get(panel, "latest");
+        java.util.concurrent.atomic.AtomicLong sequence = new java.util.concurrent.atomic.AtomicLong();
+        try {
+            ui(() -> {
+                panel.append(sequence.incrementAndGet(), "Hello", true, "Alex", true);
+                check(panel.getBackground().getAlpha() == 140 && name.getCurrentTextColor() == CaptionLines.HOST,
+                        "live captions use a 55 percent surface and host blue");
+                check(live.isShown() && !translation.isShown() && "Alex".contentEquals(name.getText()), "speaker and transcript first");
+                panel.finishTranslation(sequence.get(), "你好");
+                check(translation.getTextSize() > original.getTextSize() && original.getCurrentTextColor() == 0xffc5c8ce
+                        && translation.getCurrentTextColor() == 0xffffffff && translation.getPaddingTop() > 0,
+                        "translation is larger, white and separated from the transcript");
+                check("你好".contentEquals(translation.getText()), "translation is added to the same caption");
+            });
+            await("idle CC appears", cc::isShown);
+            ui(() -> {
+                AiTranslationSettings.setCaptionOption("seconds", 5);
+                AiTranslationSettings.setAnimatedTranslationEnabled(true);
+                panel.refresh();
+                panel.append(sequence.incrementAndGet(), "Animation source", true, "Alex", true);
+                panel.finishTranslation(sequence.get(), "abcdefghij");
+            });
+            await("translation reveals a partial character prefix", () -> translation.getText().length() > 0
+                    && translation.getText().length() < "abcdefghij".length());
+            await("translation finishes the configured reveal", () -> "abcdefghij".contentEquals(translation.getText()));
+            ui(() -> {
+                AiTranslationSettings.setAnimatedTranslationEnabled(false);
+                AiTranslationSettings.setCaptionOption("seconds", 1);
+                panel.refresh();
+                long meeting = sequence.incrementAndGet();
+                String correction = "Meet on Friday, sorry, Saturday";
+                panel.append(meeting, "Meet on Friday", true, "Mia", false);
+                check(name.getCurrentTextColor() == CaptionLines.GUESTS[0], "first guest gets a separate color");
+                panel.append(meeting, correction, true, "Mia", false);
+                panel.append(meeting, "Meet on Friday", true, "Mia", false);
+                check(history.getCount() == meeting && correction.contentEquals(original.getText())
+                        && !translation.isShown(), "a repeated fragment cannot undo the live correction or add a row");
+                panel.finishTranslation(meeting, "周六见");
+                panel.append(meeting, correction + " morning", true, "Mia", false);
+                check(history.getCount() == meeting && correction.contentEquals(original.getText())
+                        && "周六见".contentEquals(translation.getText()), "translation finalizes the corrected line");
+                long slow = sequence.incrementAndGet();
+                panel.append(slow, "Same sentence", true, "Sam", false);
+                long failed = sequence.incrementAndGet();
+                panel.append(failed, "Same sentence", true, "Emma", false);
+                panel.append(sequence.incrementAndGet(), "New", true, null, false);
+                panel.append(slow, "Same sentence, stale continuation", true, "Sam", false);
+                check(live.isShown() && !name.isShown(), "new caption wakes up without a stale name");
+                panel.finishTranslation(sequence.get(), "新");
+                panel.finishTranslation(slow, "旧句");
+                panel.finishTranslation(failed, "");
+                check("新".contentEquals(translation.getText()) && "New".contentEquals(original.getText())
+                        && !name.isShown() && !Reflect.getBoolean(panel, "error"), "late success and failure stay in history");
+                android.widget.BaseAdapter adapter = (android.widget.BaseAdapter) history.getAdapter();
+                View oldRow = adapter.getView((int) slow - 1, null, history);
+                check("旧句".contentEquals(((TextView) Reflect.get(oldRow, "target")).getText())
+                        && "Same sentence".contentEquals(((TextView) Reflect.get(oldRow, "source")).getText())
+                        && "Sam".contentEquals(((TextView) Reflect.get(oldRow, "name")).getText()),
+                        "duplicate source is matched to the correct speaker");
+                View failedRow = adapter.getView((int) failed - 1, null, history);
+                check("翻译暂时失败".contentEquals(((TextView) Reflect.get(failedRow, "target")).getText()),
+                        "only the failed row reports the error");
+                AiTranslationSettings.setCaptionOption("mode", "translated");
+                panel.refresh();
+                long older = sequence.incrementAndGet();
+                panel.append(older, "Private original", true, null, false);
+                panel.append(sequence.incrementAndGet(), "Next private original", true, null, false);
+                check(!original.isShown() && "新".contentEquals(translation.getText()), "only the last translation while waiting");
+                panel.finishTranslation(sequence.get(), "下一句");
+                panel.finishTranslation(older, "迟到");
+                check("下一句".contentEquals(translation.getText()) && !original.isShown(), "translated only");
+                long ready = sequence.incrementAndGet();
+                panel.append(ready, "First pending", true, null, false);
+                panel.append(sequence.incrementAndGet(), "Second pending", true, null, false);
+                panel.append(sequence.get(), "Second pending, corrected", true, null, false);
+                check(!original.isShown() && "下一句".contentEquals(translation.getText()),
+                        "translated mode keeps the last translation during a correction");
+                panel.finishTranslation(ready, "先到");
+                check("先到".contentEquals(translation.getText()), "translation advances while a later line is pending");
+                AiTranslationSettings.setCaptionOption("mode", "bilingual");
+                panel.refresh();
+                check("Second pending, corrected".contentEquals(original.getText()), "bilingual mode shows the newest transcript");
+                View pendingRow = adapter.getView(adapter.getCount() - 1, oldRow, history);
+                View dots = (View) Reflect.get(pendingRow, "dots");
+                check(dots.getVisibility() == View.VISIBLE && ((CaptionLines) pendingRow).target.length() == 0,
+                        "pending history replaces recycled text with dots");
+                panel.finishTranslation(sequence.get(), "后到");
+                adapter.getView(adapter.getCount() - 1, pendingRow, history);
+                check(dots.getVisibility() == View.GONE && "后到".contentEquals(((CaptionLines) pendingRow).target.getText()),
+                        "completed captions remove dots");
+                for (int i = 0; i < 12; i++) {
+                    panel.append(sequence.incrementAndGet(), "Original " + i, true, "Alex", true);
+                    panel.finishTranslation(sequence.get(), "译文 " + i);
+                }
+                View sameSpeakerRow = adapter.getView(adapter.getCount() - 1, null, history);
+                TextView repeatedName = (TextView) Reflect.get(sameSpeakerRow, "name");
+                check(repeatedName.getVisibility() == View.GONE, "consecutive speaker name is shown once");
+                live.performClick();
+            });
+            await("history follows the newest sentence", () -> history.getFirstVisiblePosition() > 0 && !history.canScrollVertically(1));
+            await("history expansion finishes before its screenshot", () -> Reflect.get(panel, "modeAnimator") == null
+                    && live.getVisibility() == View.GONE && history.getAlpha() == 1f);
+            await("history surface and previous lines settle", () -> panel.getBackground().getAlpha() == 199
+                    && history.getChildCount() > 1 && history.getChildAt(0).getAlpha() == CaptionLines.HISTORY_ALPHA);
+            ui(() -> check(!latest.isShown() && !latest.isClickable(), "no jump target while following"));
+            captionPanelScreenshot(panel, "live-caption-history.png");
+            ui(() -> history.smoothScrollToPosition(0));
+            await("browsing shows return to latest", () -> history.getFirstVisiblePosition() == 0
+                    && latest.isShown() && latest.isClickable() && latest.getAlpha() == fold.getAlpha());
+            await("browsing restores full brightness", () -> history.getChildAt(0).getAlpha() == 1f);
+            ui(() -> {
+                Rect target = new Rect(), rows = new Rect();
+                check(latest.getGlobalVisibleRect(target) && history.getGlobalVisibleRect(rows)
+                        && target.top >= rows.bottom && Math.abs(target.centerX() - rows.centerX()) <= 1,
+                        "the jump target stays centered below the scrollable captions");
+            });
+            captionPanelScreenshot(panel, "live-caption-browsing.png");
+            ui(() -> panel.append(sequence.incrementAndGet(), "Only the transcript", false, null, false));
+            await("history stays at selected position", () -> history.getFirstVisiblePosition() == 0 && latest.isShown());
+            ui(() -> {
+                long expired = sequence.incrementAndGet();
+                panel.append(expired, "Expired", true, null, false);
+                for (int i = 0; i < 101; i++) panel.append(sequence.incrementAndGet(), "Trim " + i, false, null, false);
+                panel.append(sequence.get(), "Trim 100 corrected", false, null, false);
+                panel.append(expired, "Expired continuation", true, null, false);
+                panel.finishTranslation(expired, "Expired result");
+            });
+            await("trim keeps browsing anchored to the earliest surviving line", () -> history.getCount() == 100
+                    && history.getFirstVisiblePosition() == 0 && latest.isShown()
+                    && "Trim 1".contentEquals(((TextView) Reflect.get(history.getChildAt(0), "source")).getText()));
+            captionTap(latest);
+            await("return to corrected transcript", () -> !history.canScrollVertically(1) && !latest.isShown() && !latest.isClickable()
+                    && history.getChildCount() > 0 && "Trim 100 corrected".contentEquals(((TextView) Reflect.get(
+                            history.getChildAt(history.getChildCount() - 1), "source")).getText()));
+            int originalWidth = uiValue(panel::getWidth);
+            int originalHeight = uiValue(panel::getHeight);
+            int delta = Math.round(48 * activity.getResources().getDisplayMetrics().density);
+            captionDrag((View) Reflect.get(panel, "grip"), -delta, delta);
+            await("resize changes both axes", () -> panel.getWidth() < originalWidth && panel.getHeight() > originalHeight);
+            int height = uiValue(panel::getHeight);
+            float top = uiValue(panel::getY);
+            View handle = (View) Reflect.get(panel, "handle");
+            captionDrag(handle, 0, delta);
+            await("handle moves the card", () -> panel.getY() > top);
+            captionTap(handle);
+            captionTap(handle);
+            await("double tap restores default size", () -> Math.abs(panel.getHeight() / activity.getResources().getDisplayMetrics().density - 196) < 2);
+            int resetHeight = uiValue(panel::getHeight);
+            ui(() -> fold.performClick());
+            await("collapsed card is compact", () -> cc.isShown() && panel.getHeight() < height);
+            ui(() -> {
+                for (int i = 0; i < 101; i++) panel.append(sequence.incrementAndGet(), "Line " + i, false, null, false);
+                check(cc.isShown(), "incoming lines keep manual fold");
+                cc.performClick();
+                check(history.isShown(), "CC reopens the expanded history card");
+                check(history.getCount() == 100, "history keeps its configured limit");
+            });
+            await("history preserves size and limit", () -> history.isShown()
+                    && panel.getHeight() == resetHeight && history.getCount() == 100 && !history.canScrollVertically(1));
+            ui(() -> uiOutsideTap(panel));
+            await("outside tap restores subtitles", live::isShown);
+            ui(() -> {
+                AiTranslationSettings.setCaptionOption("mode", "original");
+                panel.refresh();
+                check(original.isShown() && !translation.isShown() && original.getCurrentTextColor() == 0xffffffff,
+                        "transcript-only mode promotes the source to the main caption style");
+            });
+        } finally {
+            ui(panel::detach);
+        }
+    }
+
+    private void captionTap(View view) throws Exception {
+        int[] point = uiValue(() -> {
+            int[] value = new int[2];
+            view.getLocationOnScreen(value);
+            value[0] += view.getWidth() / 2;
+            value[1] += view.getHeight() / 2;
+            return value;
+        });
+        long down = SystemClock.uptimeMillis();
+        MotionEvent start = MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, point[0], point[1], 0);
+        MotionEvent end = MotionEvent.obtain(down, down + 40, MotionEvent.ACTION_UP, point[0], point[1], 0);
+        start.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        end.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        try { sendPointerSync(start); sendPointerSync(end); waitForIdleSync(); }
+        finally { start.recycle(); end.recycle(); }
+    }
+
+    private void captionPanelScreenshot(LiveCaptionPanel panel, String name) throws Exception {
+        Bitmap[] image = new Bitmap[1];
+        ui(() -> {
+            check(panel.getWidth() > 0 && panel.getHeight() > 0, "caption card is laid out for screenshot");
+            image[0] = Bitmap.createBitmap(panel.getWidth(), panel.getHeight(), Bitmap.Config.ARGB_8888);
+            panel.draw(new Canvas(image[0]));
+        });
+        File file = new File(getTargetContext().getExternalFilesDir(null), name);
+        try (FileOutputStream output = new FileOutputStream(file)) {
+            check(image[0].compress(Bitmap.CompressFormat.PNG, 100, output), "caption panel screenshot is saved");
+        } finally {
+            image[0].recycle();
+        }
+    }
+
+    private void uiOutsideTap(LiveCaptionPanel panel) {
+        View outside = (View) Reflect.get(panel, "outside");
+        long now = SystemClock.uptimeMillis();
+        MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 4, 4, 0);
+        try { check(!outside.dispatchTouchEvent(event), "outside down is not consumed by the caption layer"); }
+        finally { event.recycle(); }
+    }
+
+    private void captionDrag(View view, int dx, int dy) throws Exception {
+        int[] start = uiValue(() -> {
+            int[] point = new int[2];
+            view.getLocationOnScreen(point);
+            point[0] += view.getWidth() / 2;
+            point[1] += view.getHeight() / 2;
+            return point;
+        });
+        long down = SystemClock.uptimeMillis();
+        for (int i = 0; i <= 6; i++) {
+            int action = i == 0 ? MotionEvent.ACTION_DOWN : i == 6 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+            float progress = Math.min(i, 5) / 5f;
+            MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    start[0] + progress * dx, start[1] + progress * dy, 0);
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            try { sendPointerSync(event); }
+            finally { event.recycle(); }
+            waitForIdleSync();
+        }
+    }
+
+    private void liveAacDecoderConfiguresWithoutNativeAbort() throws Exception {
+        android.media.MediaCodec decoder = LiveAudioCaptions.createDecoder(
+                new byte[] {0x11, (byte) 0x90}, 48000, 2);
+        try {
+            check(decoder != null, "AAC decoder is configured for a 48 kHz stereo FLV stream");
+        } finally {
+            if (decoder != null) {
+                try { decoder.stop(); }
+                catch (IllegalStateException ignored) { }
+                decoder.release();
+            }
+        }
     }
 
     private void setup() throws Exception {

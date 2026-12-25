@@ -1,0 +1,559 @@
+package com.ssrtvb.tiktoklivetranslate;
+
+import android.app.Activity;
+import android.media.AudioFormat;
+import android.media.MediaCodec;
+import android.media.MediaFormat;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.ref.WeakReference;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.Arrays;
+import java.util.List;
+
+/** Reads AAC from the confirmed LIVE room's own FLV pull and renders bilingual captions in-app. */
+final class LiveAudioCaptions {
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final String ROOM_MODEL = "com.bytedance.android.livesdkapi.depend.model.live.Room";
+    private static final Object LOCK = new Object();
+    private static volatile Session current;
+    private static WeakReference<Activity> visibleActivity = new WeakReference<>(null);
+    private static WeakReference<Object> visibleFragment = new WeakReference<>(null);
+    private static long visibleRoomId;
+
+    private LiveAudioCaptions() { }
+
+    /** Audio is taken from TikTok's current room stream; no microphone or overlay permission is used. */
+    static void install() {
+        RuntimeLog.log("LIVE audio captions: room-scoped stream reader ready");
+    }
+
+    static void micActivity(Object presenter, Object[] args) {
+        Session session = current;
+        if (!isCurrent(session) || !session.readerRunning || args.length != 3
+                || !(args[0] instanceof List) || !(args[1] instanceof List) || !(args[2] instanceof List)) return;
+        Object room = Reflect.get(presenter, "room");
+        Object id = Reflect.call(room, "getId");
+        if (!(id instanceof Number) || ((Number) id).longValue() != session.roomId) return;
+        if (session.speakers.nativeActivity((List<?>) args[0], (List<?>) args[1], (List<?>) args[2],
+                android.os.SystemClock.uptimeMillis()) && !session.micReported) {
+            session.micReported = true;
+            RuntimeLog.log("LIVE audio captions: native mic activity confirmed");
+        }
+    }
+
+    static void roomVisible(Activity activity, Object fragment, long roomId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            MAIN.post(() -> roomVisible(activity, fragment, roomId));
+            return;
+        }
+        synchronized (LOCK) {
+            visibleActivity = new WeakReference<>(activity);
+            visibleFragment = new WeakReference<>(fragment);
+            visibleRoomId = roomId;
+        }
+        reconcile(activity, fragment, roomId);
+    }
+
+    static void roomStopped() {
+        Session old;
+        synchronized (LOCK) {
+            visibleActivity.clear();
+            visibleFragment.clear();
+            visibleRoomId = 0;
+            old = current;
+            current = null;
+        }
+        stop(old);
+    }
+
+    static void settingsChanged() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            MAIN.post(LiveAudioCaptions::settingsChanged);
+            return;
+        }
+        Activity activity;
+        Object fragment;
+        long roomId;
+        synchronized (LOCK) {
+            activity = visibleActivity.get();
+            fragment = visibleFragment.get();
+            roomId = visibleRoomId;
+        }
+        if (activity == null || fragment == null || roomId <= 0) {
+            if (!AiTranslationSettings.audioCaptionsEnabled()) roomStopped();
+            return;
+        }
+        reconcile(activity, fragment, roomId);
+    }
+
+    private static void reconcile(Activity activity, Object fragment, long roomId) {
+        if (!AiTranslationSettings.audioCaptionsEnabled()) {
+            Session old;
+            synchronized (LOCK) { old = current; current = null; }
+            stop(old);
+            return;
+        }
+        String stream = currentRoomStream(fragment, roomId);
+        AiTranslationSettings.Profile speech = AiTranslationSettings.activeSpeech();
+        boolean bilingual = AiTranslationSettings.translateCaptions();
+        AiTranslationSettings.Profile translation = bilingual ? AiTranslationSettings.activeCaption() : null;
+        String target = AiTranslationSettings.receiveLanguage();
+        AiTranslationSettings.RequestOptions options = AiTranslationSettings.requestOptions();
+        String identity = (speech == null ? "" : speech.fingerprint()) + (bilingual
+                ? ":" + (translation == null ? "missing" : translation.fingerprint()) + ":" + target + ":" + options.fingerprint()
+                : ":transcript");
+        Session old;
+        Session next;
+        synchronized (LOCK) {
+            old = current;
+            if (old != null && old.matches(activity, fragment, roomId, stream, identity) && !old.cancelled) {
+                old.pipeline.setConcurrency(AiTranslationSettings.concurrency());
+                old.speakers.roster(Reflect.get(fragment, "LLJJJ"));
+                if (old.panel != null) old.panel.refresh();
+                return;
+            }
+            next = new Session(activity, fragment, roomId, stream, identity, speech, translation, target, options);
+            next.speakers.roster(Reflect.get(fragment, "LLJJJ"));
+            current = next;
+        }
+        stop(old);
+        attachPanel(next, stream == null ? "正在等待当前直播音轨…" : "正在连接直播音轨…");
+        if (speech == null) {
+            next.showError("请先选择语音识别模型");
+            return;
+        }
+        if (bilingual && (translation == null || target == null || target.trim().isEmpty())) {
+            next.showError("请先选择字幕翻译模型和接收目标语言");
+            return;
+        }
+        if (stream == null) {
+            MAIN.postDelayed(() -> retryResolveStream(next), 1500);
+            return;
+        }
+        startReader(next);
+    }
+
+    private static void retryResolveStream(Session session) {
+        if (!isCurrent(session) || !AiTranslationSettings.audioCaptionsEnabled()) return;
+        Activity activity = session.activity.get();
+        Object fragment = session.fragment.get();
+        if (activity == null || fragment == null) return;
+        String stream = currentRoomStream(fragment, session.roomId);
+        if (stream == null) {
+            MAIN.postDelayed(() -> retryResolveStream(session), 1500);
+            return;
+        }
+        reconcile(activity, fragment, session.roomId);
+    }
+
+    /** Uses only the Room attached to this confirmed fragment, never a globally cached/preloaded room. */
+    private static String currentRoomStream(Object fragment, long expectedRoomId) {
+        if (fragment == null) return null;
+        Object visibleId = Reflect.call(fragment, "getRoomId");
+        if (!(visibleId instanceof Number) || ((Number) visibleId).longValue() != expectedRoomId) return null;
+        Object room = Reflect.get(fragment, "LLJJJ");
+        if (room == null || !ROOM_MODEL.equals(room.getClass().getName())) return null;
+        Object roomId = Reflect.call(room, "getId");
+        if (roomId instanceof Number && ((Number) roomId).longValue() != expectedRoomId) return null;
+        String address = validFlv(Reflect.get(fragment, "LLJJL"));
+        if (address != null) return address;
+        return validFlv(Reflect.call(room, "buildPullUrl"));
+    }
+
+    private static String validFlv(Object candidate) {
+        if (!(candidate instanceof String)) return null;
+        String value = ((String) candidate).trim();
+        if (value.length() > 16 * 1024) return null;
+        try {
+            URL url = new URL(value);
+            String path = url.getPath();
+            if (!("https".equalsIgnoreCase(url.getProtocol()) || "http".equalsIgnoreCase(url.getProtocol()))
+                    || url.getHost().isEmpty() || url.getUserInfo() != null || path == null
+                    || !path.toLowerCase(java.util.Locale.ROOT).contains(".flv")) return null;
+            return url.toExternalForm();
+        } catch (Exception ignored) { return null; }
+    }
+
+    private static void startReader(Session session) {
+        synchronized (session) {
+            if (!isCurrent(session) || session.readerRunning || session.streamUrl == null) return;
+            session.readerRunning = true;
+        }
+        Thread worker = new Thread(() -> readLive(session), "tlt-live-audio-" + session.roomId);
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static void readLive(Session session) {
+        HttpURLConnection connection = null;
+        MediaCodec decoder = null;
+        try {
+            if (!isCurrent(session)) return;
+            connection = (HttpURLConnection) new URL(session.streamUrl).openConnection();
+            if (!registerConnection(session, connection)) {
+                connection.disconnect();
+                return;
+            }
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(25000);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("User-Agent", "com.zhiliaoapp.musically");
+            connection.setRequestProperty("Accept", "*/*");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            int response = connection.getResponseCode();
+            if (response < 200 || response >= 300) throw new IOException("LIVE stream HTTP " + response);
+            if (!isCurrent(session)) return;
+            boolean ready = false;
+            try (InputStream input = connection.getInputStream()) {
+                LiveFlvReader reader = new LiveFlvReader(input, session.speakers);
+                session.speakers.reset();
+                byte[] frame;
+                while (isCurrent(session) && (frame = reader.nextAacFrame()) != null) {
+                    byte[] config = reader.audioSpecificConfig();
+                    if (config == null) continue;
+                    if (decoder == null || !Arrays.equals(config, session.decoderConfig)) {
+                        if (decoder != null) {
+                            session.finishStream();
+                            decoder.stop();
+                            decoder.release();
+                            decoder = null;
+                            session.speakers.reset();
+                        }
+                        decoder = createDecoder(config, reader.sampleRate(), reader.channelCount());
+                        session.decoderConfig = config;
+                        session.resamplePhase = 0;
+                        session.partialSamples = 0;
+                        session.segmenter = new LiveSpeechBuffer(session.speakers, session.pipeline);
+                    }
+                    boolean decoded = drain(decoder, frame, reader.timestamp() * 1000L, session);
+                    if (decoded && !ready) {
+                        ready = true;
+                        RuntimeLog.log("LIVE audio captions: AAC decoder ready rate=" + reader.sampleRate()
+                                + " channels=" + reader.channelCount());
+                        session.update(panel -> panel.setConnected(true));
+                    }
+                }
+            }
+        } catch (Throwable error) {
+            if (isCurrent(session)) {
+                RuntimeLog.log("LIVE audio captions: stream ended (" + error.getClass().getSimpleName() + ")");
+            }
+        } finally {
+            if (isCurrent(session)) session.update(panel -> panel.setConnected(false));
+            session.finishStream();
+            if (decoder != null) try { decoder.stop(); decoder.release(); } catch (Throwable ignored) { }
+            if (connection != null) connection.disconnect();
+            synchronized (session) {
+                if (session.liveConnection == connection) session.liveConnection = null;
+            }
+            synchronized (session) { session.readerRunning = false; }
+            if (isCurrent(session)) {
+                long delay = Math.min(15000, 1000L << Math.min(4, session.reconnects++));
+                MAIN.postDelayed(() -> refreshAndReconnect(session), delay);
+            }
+        }
+    }
+
+    private static boolean registerConnection(Session session, HttpURLConnection connection) {
+        synchronized (session) {
+            if (session.cancelled || current != session) return false;
+            session.liveConnection = connection;
+            return true;
+        }
+    }
+
+    private static void refreshAndReconnect(Session session) {
+        if (!isCurrent(session)) return;
+        Activity activity = session.activity.get();
+        Object fragment = session.fragment.get();
+        if (activity == null || fragment == null) return;
+        String fresh = currentRoomStream(fragment, session.roomId);
+        if (!java.util.Objects.equals(fresh, session.streamUrl)) {
+            reconcile(activity, fragment, session.roomId);
+            return;
+        }
+        startReader(session);
+    }
+
+    static MediaCodec createDecoder(byte[] config, int sampleRate, int channels) throws IOException {
+        MediaCodec decoder = MediaCodec.createDecoderByType("audio/mp4a-latm");
+        try {
+            MediaFormat format = MediaFormat.createAudioFormat("audio/mp4a-latm", sampleRate, channels);
+            format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
+            ByteBuffer codecSpecificData = ByteBuffer.allocate(config.length);
+            codecSpecificData.put(config);
+            codecSpecificData.flip();
+            format.setByteBuffer("csd-0", codecSpecificData);
+            decoder.configure(format, null, null, 0);
+            decoder.start();
+            return decoder;
+        } catch (RuntimeException error) {
+            decoder.release();
+            throw new IOException("could not start AAC decoder", error);
+        }
+    }
+
+    private static boolean drain(MediaCodec decoder, byte[] frame, long ptsUs, Session session) throws IOException {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean decoded = false;
+        int inputIndex = decoder.dequeueInputBuffer(10000);
+        if (inputIndex < 0) {
+            decoded |= drainOutput(decoder, info, session);
+            inputIndex = decoder.dequeueInputBuffer(0);
+        }
+        if (inputIndex >= 0) {
+            ByteBuffer input = decoder.getInputBuffer(inputIndex);
+            if (input != null && frame.length <= input.capacity()) {
+                input.clear();
+                input.put(frame);
+                decoder.queueInputBuffer(inputIndex, 0, frame.length, ptsUs, 0);
+            } else {
+                decoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0);
+            }
+        }
+        decoded |= drainOutput(decoder, info, session);
+        return decoded;
+    }
+
+    private static boolean drainOutput(MediaCodec decoder, MediaCodec.BufferInfo info, Session session) {
+        boolean decoded = false;
+        for (int count = 0; count < 24; count++) {
+            int outputIndex = decoder.dequeueOutputBuffer(info, 0);
+            if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                MediaFormat format = decoder.getOutputFormat();
+                int rate = format.containsKey(MediaFormat.KEY_SAMPLE_RATE) ? format.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 24000;
+                int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 1;
+                continue;
+            }
+            if (outputIndex < 0) break;
+            ByteBuffer pcm = decoder.getOutputBuffer(outputIndex);
+            if (pcm != null && info.size > 0) {
+                pcm.position(info.offset);
+                pcm.limit(info.offset + info.size);
+                MediaFormat format = decoder.getOutputFormat();
+                int rate = format.containsKey(MediaFormat.KEY_SAMPLE_RATE) ? format.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 24000;
+                int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 1;
+                session.acceptPcm(pcm.slice().order(ByteOrder.LITTLE_ENDIAN), new PcmFormat(rate, channels), info.size, info.presentationTimeUs / 1000L);
+                decoded = true;
+            }
+            decoder.releaseOutputBuffer(outputIndex, false);
+        }
+        return decoded;
+    }
+
+    private static boolean isCurrent(Session session) {
+        return session != null && current == session && !session.cancelled;
+    }
+
+    private static void stop(Session session) {
+        if (session == null) return;
+        HttpURLConnection stream;
+        synchronized (session) {
+            session.cancelled = true;
+            stream = session.liveConnection;
+            session.liveConnection = null;
+        }
+        session.pipeline.close();
+        if (stream != null) stream.disconnect();
+        MAIN.post(() -> {
+            if (session.panel != null) session.panel.detach();
+            session.panel = null;
+        });
+    }
+
+    // TikTok 47.7.3 binds each guest label to a mic window. Read only this room's
+    // visible windows on the main thread. The screen order can change mid-sentence.
+    private static void refreshMics(Session session) {
+        Activity activity = session.activity.get();
+        if (activity == null) return;
+        if (session.micLayerId == 0) {
+            session.micLayerId = activity.getResources().getIdentifier(
+                    "ttlive_link_layout_layer_mic_window", "id", activity.getPackageName());
+        }
+        if (session.micLayerId == 0) return;
+        View root = activity.findViewById(android.R.id.content);
+        java.util.Map<String, String> names = new java.util.HashMap<>();
+        collectWindows(root, session.micLayerId, names);
+        session.speakers.windows(names);
+    }
+
+    @android.annotation.SuppressLint("ResourceType")
+    private static void collectWindows(View view, int layerId, java.util.Map<String, String> names) {
+        if (!(view instanceof ViewGroup) || view.getVisibility() != View.VISIBLE || view instanceof LiveCaptionPanel) return;
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View window = group.getChildAt(i);
+            if (group.getId() != layerId) {
+                collectWindows(window, layerId, names);
+                continue;
+            }
+            if (!window.isShown()) continue;
+            View label = window.findViewById(2131383884); // q35, the nickname inside the mic window
+            if (!(label instanceof android.widget.TextView) || !label.isShown()) continue;
+            String text = ((android.widget.TextView) label).getText().toString().trim();
+            if (text.isEmpty()) continue;
+            Object id = Reflect.call(window, "getLinkMicId");
+            if (!(id instanceof String) || ((String) id).isEmpty()) id = Reflect.call(window, "getContentLinkMicId");
+            if (id instanceof String && !((String) id).isEmpty()) names.put((String) id, text);
+        }
+    }
+
+    private static void attachPanel(Session session, String initialStatus) {
+        MAIN.post(() -> {
+            if (!isCurrent(session)) return;
+            Activity activity = session.activity.get();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+            View content = activity.findViewById(android.R.id.content);
+            if (!(content instanceof ViewGroup)) return;
+            session.panel = new LiveCaptionPanel((ViewGroup) content, initialStatus);
+        });
+    }
+
+    private static final class PcmFormat {
+        final int sampleRate, channels;
+        PcmFormat(int sampleRate, int channels) { this.sampleRate = sampleRate; this.channels = channels; }
+    }
+
+    private static final class Session implements LiveCaptionPipeline.Listener {
+        final WeakReference<Activity> activity;
+        final WeakReference<Object> fragment;
+        final long roomId;
+        final String streamUrl, identity;
+        final boolean translate;
+        final LiveCaptionPipeline pipeline;
+        volatile boolean cancelled;
+        volatile boolean readerRunning;
+        volatile HttpURLConnection liveConnection;
+        LiveCaptionPanel panel;
+        volatile byte[] decoderConfig;
+        volatile int reconnects;
+        volatile int resamplePhase;
+        volatile int partialSamples;
+        final LiveCaptionSpeakers speakers = new LiveCaptionSpeakers();
+        LiveSpeechBuffer segmenter;
+        private volatile boolean micReported;
+        private boolean labelReported, turnReported, hasTranscript;
+        private long nextMeter, nextRoster;
+        int micLayerId;
+        private final short[] block = new short[LiveSpeechBuffer.BLOCK];
+
+        Session(Activity activity, Object fragment, long roomId, String streamUrl, String identity,
+                AiTranslationSettings.Profile speech, AiTranslationSettings.Profile translation,
+                String target, AiTranslationSettings.RequestOptions options) {
+            this.activity = new WeakReference<>(activity);
+            this.fragment = new WeakReference<>(fragment);
+            this.roomId = roomId;
+            this.streamUrl = streamUrl;
+            this.identity = identity;
+            translate = translation != null;
+            pipeline = new LiveCaptionPipeline(
+                    wav -> {
+                        if (!hasTranscript) update(panel -> panel.setRecognizing(true));
+                        String text = LiveSpeechClient.transcribe(speech, wav, 20000);
+                        if (!hasTranscript && text.isEmpty()) update(panel -> panel.setRecognizing(false));
+                        return text;
+                    },
+                    translate ? (text, speaker, context, remaining) ->
+                            AiTranslationClient.translateCaption(translation, text, speaker, context,
+                                    target, options, remaining) : null,
+                    AiTranslationSettings.concurrency(), options.timeoutMillis(), this);
+        }
+
+        boolean matches(Activity activity, Object fragment, long roomId, String stream, String identity) {
+            return this.activity.get() == activity && this.fragment.get() == fragment && this.roomId == roomId
+                    && java.util.Objects.equals(streamUrl, stream) && this.identity.equals(identity);
+        }
+
+        void finishStream() {
+            LiveSpeechBuffer tail = segmenter;
+            segmenter = null;
+            if (!isCurrent(this)) return;
+            pipeline.streamEnded();
+            if (tail != null) tail.flushTail();
+        }
+
+        void acceptPcm(ByteBuffer pcm, PcmFormat format, int bytes, long timestamp) {
+            if (!isCurrent(this) || format.channels < 1 || format.channels > 8 || format.sampleRate < 8000) return;
+            int totalSamples = Math.min(bytes, pcm.remaining()) / 2;
+            int frames = totalSamples / format.channels;
+            for (int frame = 0; frame < frames && isCurrent(this); frame++) {
+                int mixed = 0;
+                for (int channel = 0; channel < format.channels; channel++) mixed += pcm.getShort();
+                short mono = (short) (mixed / format.channels);
+                resamplePhase += LiveSpeechBuffer.RATE;
+                while (resamplePhase >= format.sampleRate) {
+                    resamplePhase -= format.sampleRate;
+                    block[partialSamples++] = mono;
+                    if (partialSamples == block.length) {
+                        partialSamples = 0;
+                        long now = android.os.SystemClock.uptimeMillis();
+                        long blockEnd = timestamp + (frame + 1L) * 1000L / format.sampleRate;
+                        if (segmenter.accept(block, blockEnd - 20, now) && !turnReported) {
+                            turnReported = true;
+                            RuntimeLog.log("LIVE audio captions: split on speaker change");
+                        }
+                        if (now >= nextMeter) {
+                            nextMeter = now + 125;
+                            float level = segmenter.meterLevel();
+                            update(panel -> {
+                                panel.showLevel(level);
+                                if (now >= nextRoster) {
+                                    nextRoster = now + 2000;
+                                    refreshMics(this);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        @Override public void recognitionFailed(Exception error) {
+            if (!isCurrent(this)) return;
+            if (error instanceof LiveSpeechClient.Timeout) {
+                LiveSpeechClient.Stage stage = ((LiveSpeechClient.Timeout) error).stage;
+                RuntimeLog.log("LIVE audio captions: transcription failed (timeout: " + stage.name() + ")");
+                update(panel -> panel.recognitionFailed(stage.message));
+                return;
+            }
+            RuntimeLog.log("LIVE audio captions: transcription failed (" + error.getClass().getSimpleName() + ")");
+            update(panel -> panel.recognitionFailed("语音识别暂时失败"));
+        }
+
+        @Override public void recognized(long id, String source, String speaker) {
+            if (!isCurrent(this)) return;
+            hasTranscript = true;
+            if (speaker != null && !labelReported) {
+                labelReported = true;
+                RuntimeLog.log("LIVE audio captions: matched mic activity");
+            }
+            boolean host = speakers.isHostLabel(speaker);
+            update(panel -> panel.append(id, source, translate, speaker, host));
+        }
+
+        @Override public void translated(long id, String target, Throwable error) {
+            if (!isCurrent(this)) return;
+            if (error != null) {
+                RuntimeLog.log("LIVE audio captions: translation failed (" + error.getClass().getSimpleName() + ")");
+            }
+            update(panel -> panel.finishTranslation(id, error == null ? target : ""));
+        }
+
+        void showError(String value) { update(panel -> panel.setStatus(value, true)); }
+
+        private void update(java.util.function.Consumer<LiveCaptionPanel> change) {
+            MAIN.post(() -> {
+                if (isCurrent(this) && panel != null) change.accept(panel);
+            });
+        }
+    }
+}

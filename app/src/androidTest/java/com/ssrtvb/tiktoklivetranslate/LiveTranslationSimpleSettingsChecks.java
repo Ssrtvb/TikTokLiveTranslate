@@ -83,31 +83,29 @@ final class LiveTranslationSimpleSettingsChecks {
                 saving.setBoolean(null, true);
                 check(Math.abs(activity.getResources().getConfiguration().fontScale - 1.3f) < .01f,
                         "English settings really use the scoped larger font");
-                TextView historyLabel = text(page(), "Translation history settings");
+                TextView historyLabel = text(page(), "Comment appearance");
                 check(historyLabel.getTextSize() > 16 * activity.getResources().getDisplayMetrics().density * 1.15f,
                         "larger font increases actual production label pixels");
-                for (String group : new String[]{"Incoming comments", "Composer translation", "Display and history", "General settings"})
+                for (String group : new String[]{"Translation", "Display and interaction", "Models and services", "Other"})
                     text(page(), group);
-                for (String control : new String[]{"Incoming model", "Outgoing model", "Translation text size", "Auto retry",
-                        "Quick actions"})
+                for (String control : new String[]{"Comments", "Composer", "LIVE captions", "Translation models",
+                        "Speech models", "Comment appearance", "Quick actions", "Advanced settings", "Backup and restore", "About"})
                     text(page(), control);
                 check(first(clickable(text(page(), "Quick actions")), Toggle.class) == null,
                         "English quick actions use a navigation entry");
                 check(clickable(text(page(), "Quick actions")).getParent()
-                                == clickable(text(page(), "Translation prompt")).getParent(),
-                        "English quick actions belong to General settings");
-                for (String label : new String[]{"Manual comment translation", "Manual retry", "Retranslate comments",
+                                == clickable(text(page(), "Comment appearance")).getParent(),
+                        "English quick actions belong to display and interaction");
+                for (String label : new String[]{"Manual translation", "Manual retry", "Retranslate",
                         "Copy translations", "Quick language switching"})
                     check(find(page(), label) == null, "English action switch belongs only to its submenu: " + label);
                 noHelp(page());
                 return null;
             });
             screenshot("main");
-            purposeInfo("Translate incoming comments");
-            purposeInfo("Translate my own comments");
-            purposeInfo("Composer translation button");
             quickActionControls();
-            click("Translation history settings");
+            click("Comments");
+            purposeInfo("Translate my own comments");
             ui(() -> {
                 text(page(), "Record limit");
                 text(page(), AiTranslationSettings.displayRecordLimit() + " records");
@@ -141,10 +139,11 @@ final class LiveTranslationSimpleSettingsChecks {
                 return null;
             });
             back();
-            click("Reveal translations gradually");
+            click("Translation animation");
             ui(() -> { noHelp(page()); layouts(page(), false); return null; });
             purposeInfo("Enable gradual reveal");
             back();
+            click("Advanced settings");
             click("Translation prompt");
             String savedPrompt = ui(AiTranslationSettings::promptTemplate);
             EditText editor = ui(() -> first(page(), EditText.class));
@@ -163,14 +162,22 @@ final class LiveTranslationSimpleSettingsChecks {
             screenshot("prompt");
             back();
             ui(() -> { check(savedPrompt.equals(AiTranslationSettings.promptTemplate()), "Back does not save a prompt draft"); return null; });
+            back();
+            click("Comments");
             click("Languages to skip");
             ui(() -> { noHelp(sheet()); layouts(sheet(), false); activity.onBackPressed(); return null; });
             retryControls();
+            back();
+            click("Comment appearance");
             textSizeControls();
+            back();
             separateModels();
-            click("More");
+            click("About");
+            ui(() -> { text(page(), "Version"); text(page(), "Project GitHub"); return null; });
+            back();
+            click("Backup and restore");
             ui(() -> {
-                for (String group : new String[]{"About", "Settings backup", "Reset"})
+                for (String group : new String[]{"Backup and restore", "Settings backup", "Reset"})
                     text(page(), group);
                 noHelp(page());
                 layouts(page(), true);
@@ -191,7 +198,7 @@ final class LiveTranslationSimpleSettingsChecks {
     }
 
     private void quickActionControls() throws Exception {
-        String[] labels = {"Manual comment translation", "Manual retry", "Retranslate comments",
+        String[] labels = {"Manual translation", "Manual retry", "Retranslate",
                 "Copy translations", "Quick language switching"};
         String[] keys = {"manual_translation_enabled", "manual_retry_enabled", "retranslation_enabled",
                 "copy_translation_enabled", "composer_language_shortcut_enabled"};
@@ -292,7 +299,7 @@ final class LiveTranslationSimpleSettingsChecks {
     private void retryControls() throws Exception {
         ui(() -> { AiTranslationSettings.setAutoRetryEnabled(true); AiTranslationSettings.setAutoRetryCount(1); return null; });
         instrumentation.waitForIdleSync();
-        click("Auto retry count");
+        click("Retry count");
         ui(() -> {
             check(first(sheet(), Toggle.class) == null, "retry count uses the existing radio selector");
             for (int count = 1; count <= 5; count++) {
@@ -309,13 +316,13 @@ final class LiveTranslationSimpleSettingsChecks {
         click("Auto retry");
         ui(() -> {
             check(!AiTranslationSettings.autoRetryEnabled(), "auto retry can be disabled");
-            TextView count = find(page(), "Auto retry count");
+            TextView count = find(page(), "Retry count");
             check(count == null || !count.isShown(), "disabled auto retry hides its count selector");
             return null;
         });
         click("Auto retry");
         ui(() -> { check(AiTranslationSettings.autoRetryEnabled(), "auto retry can be enabled again"); return null; });
-        click("Auto retry count");
+        click("Retry count");
         ui(() -> {
             check(clickable(text(sheet(), "5 retries")).isSelected(), "auto retry retains the selected count when reenabled");
             clickSheet("1 retry");
@@ -357,10 +364,13 @@ final class LiveTranslationSimpleSettingsChecks {
             return null;
         });
         instrumentation.waitForIdleSync();
-        click("Incoming model");
+        click("Comments");
+        click("Translation model");
         ui(() -> { clickSheet(incoming); return null; });
         instrumentation.waitForIdleSync();
-        click("Outgoing model");
+        back();
+        click("Composer");
+        click("Translation model");
         ui(() -> {
             clickSheet(outgoing);
             check(AiTranslationSettings.active(false).id.equals("compact-ui-incoming"), "incoming choice remains independent");
@@ -368,7 +378,9 @@ final class LiveTranslationSimpleSettingsChecks {
             return null;
         });
         instrumentation.waitForIdleSync();
-        click("Incoming model");
+        back();
+        click("Comments");
+        click("Translation model");
         ui(() -> {
             check(clickable(text(sheet(), incoming)).isSelected(), "incoming model selector preserves its selection");
             clickSheet(outgoing);
@@ -376,7 +388,7 @@ final class LiveTranslationSimpleSettingsChecks {
                     "both directions may intentionally use the same model");
             return null;
         });
-        instrumentation.waitForIdleSync();
+        back();
     }
 
     private View sheet() throws Exception {

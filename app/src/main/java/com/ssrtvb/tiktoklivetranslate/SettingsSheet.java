@@ -40,9 +40,9 @@ abstract class SettingsSheet {
             if (outgoing) AiTranslationSettings.setSendLanguage(code);
             else AiTranslationSettings.setReceiveLanguage(code);
         });
-        LinearLayout content = column();
-        heading(content, outgoing ? t("目标语言", "Target language") : t("接收目标语言", "Incoming language"));
-        LinearLayout list = column();
+        LinearLayout content = sheetColumn();
+        heading(content, t("目标语言", "Target language"));
+        LinearLayout list = sheetColumn();
         for (String code : TranslationLanguages.CODES) {
             choice(list, languageLabel(code), code.equals(current), () -> {
                 if (select.apply(code)) closeSheet();
@@ -68,32 +68,30 @@ abstract class SettingsSheet {
         shape.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
         panel.setBackground(shape);
         panel.setClickable(true);
-        panel.setPadding(0, dp(10), 0, dp(12) + bottomInset);
+        panelPadding(panel, bottomInset);
         View grab = new View(context);
         grab.setBackground(ModSettingsActivity.rounded(colors.textTertiary, dp(2)));
         grab.setAlpha(0.6f);
-        LinearLayout.LayoutParams grabParams = new LinearLayout.LayoutParams(dp(36), dp(4));
+        LinearLayout.LayoutParams grabParams = new LinearLayout.LayoutParams(dp(32), dp(4));
         grabParams.gravity = Gravity.CENTER_HORIZONTAL;
-        grabParams.bottomMargin = dp(10);
+        grabParams.bottomMargin = dp(12);
         panel.addView(grab, grabParams);
         panel.addView(content);
         return panel;
+    }
+
+    void panelPadding(View panel, int bottomInset) {
+        panel.setPadding(0, dp(10), 0, dp(8) + bottomInset);
     }
 
     void heading(LinearLayout content, String title) {
         TextView heading = new TextView(context);
         heading.setText(title);
         heading.setTextColor(colors.textPrimary);
-        heading.setTextSize(18);
+        heading.setTextSize(17);
         heading.setTypeface(Fonts.bold(context));
-        heading.setPadding(dp(18), 0, dp(18), 0);
+        heading.setPadding(dp(20), 0, dp(20), dp(6));
         content.addView(heading);
-        TextView line = new TextView(context);
-        line.setTextColor(colors.textSecondary);
-        line.setTextSize(13.5f);
-        line.setTypeface(Fonts.regular(context));
-        line.setPadding(dp(18), dp(4), dp(18), dp(12));
-        content.addView(line);
     }
 
     View capped(View body) {
@@ -115,8 +113,10 @@ abstract class SettingsSheet {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(54));
-        row.setPadding(dp(18), dp(11), dp(16), dp(11));
+        boolean sheet = card instanceof SheetColumn;
+        row.setMinimumHeight(dp(sheet ? 50 : 54));
+        if (sheet) row.setPadding(dp(20), dp(9), dp(20), dp(9));
+        else row.setPadding(dp(18), dp(11), dp(16), dp(11));
         row.setClipToPadding(false);
         // The card clips the press wash to its rounded corners.
         row.setBackground(new RippleDrawable(ColorStateList.valueOf(colors.pressed), null,
@@ -186,7 +186,7 @@ abstract class SettingsSheet {
     }
 
     void input(String title, String value, int type, Function<String, String> save) {
-        LinearLayout content = column();
+        LinearLayout content = sheetColumn();
         heading(content, title);
         EditText input = field(content, null, value, false, false);
         input.setInputType(type | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -257,6 +257,16 @@ abstract class SettingsSheet {
         if ("zh-Hant".equals(value)) return t("繁体中文", "Chinese (Traditional)");
         return TranslationLanguages.name(value);
     }
+
+    @android.annotation.SuppressLint("ViewConstructor")
+    private static final class SheetColumn extends LinearLayout {
+        SheetColumn(Context context) {
+            super(context);
+            setOrientation(VERTICAL);
+        }
+    }
+
+    LinearLayout sheetColumn() { return new SheetColumn(context); }
 
     LinearLayout column() {
         LinearLayout column = new LinearLayout(context);

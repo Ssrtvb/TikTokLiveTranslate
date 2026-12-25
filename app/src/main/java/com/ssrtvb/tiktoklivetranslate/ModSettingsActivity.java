@@ -20,6 +20,7 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -117,7 +118,7 @@ public final class ModSettingsActivity extends Activity {
             statusScrim.requestLayout();
             if (sheet != null) {
                 View panel = sheet.getChildAt(1);
-                panel.setPadding(0, dp(10), 0, dp(12) + bottomInset);
+                ui.panelPadding(panel, bottomInset);
                 panel.requestLayout();
             }
             return insets;
@@ -591,6 +592,54 @@ public final class ModSettingsActivity extends Activity {
             row.addView(toggle, params);
             row.setContentDescription(texts.getContentDescription());
             texts.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            bindSwitch(row, toggle, save);
+            return toggle;
+        }
+
+        TextView feature(LinearLayout card, String title, Runnable open, Toggle toggle,
+                         java.util.function.Consumer<Boolean> save) {
+            LinearLayout group = new LinearLayout(ModSettingsActivity.this);
+            group.setGravity(Gravity.CENTER_VERTICAL);
+            card.addView(group, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout left = column();
+            group.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView status = navigation(left, title, null, view -> open.run());
+            status.setTextSize(14);
+            status.setSingleLine(false);
+            status.setMaxLines(2);
+            status.setGravity(Gravity.END);
+            status.setMaxWidth(Math.min(dp(110), getResources().getDisplayMetrics().widthPixels / 3));
+            View row = (View) status.getParent();
+            row.setMinimumHeight(dp(58));
+            row.setPaddingRelative(dp(18), dp(10), dp(8), dp(10));
+            View divider = new View(ModSettingsActivity.this);
+            divider.setBackgroundColor(palette.hairline);
+            group.addView(divider, new LinearLayout.LayoutParams(Math.max(1, dp(.5f)), dp(22)));
+            FrameLayout target = new FrameLayout(ModSettingsActivity.this);
+            target.setContentDescription(title);
+            target.setFocusable(true);
+            target.addView(toggle, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            group.addView(target, new LinearLayout.LayoutParams(dp(76), -1));
+            bindSwitch(target, toggle, save);
+            return status;
+        }
+
+        void modelRow(LinearLayout card, String name, String uses, Runnable open) {
+            LinearLayout row = row(card);
+            texts(row, name, uses);
+            addChevron(row);
+            row.setOnClickListener(Safe.click("settings", v -> open.run()));
+        }
+
+        void animateRows(ViewGroup page) {
+            if (motion() && page.isLaidOut())
+                android.transition.TransitionManager.beginDelayedTransition(page,
+                        new android.transition.AutoTransition().setDuration(80));
+        }
+
+        void showInfo(String title, String text) { openSheet(infoSheet(title, text)); }
+
+        private void bindSwitch(View row, Toggle toggle, java.util.function.Consumer<Boolean> save) {
             // The switch reacts the moment the finger lands, not when it lifts.
             row.setOnTouchListener((view, event) -> {
                 switch (event.getActionMasked()) {
@@ -627,7 +676,6 @@ public final class ModSettingsActivity extends Activity {
                     setAccessibilityChecked(info, toggle.checked());
                 }
             });
-            return toggle;
         }
     }
 
@@ -665,7 +713,7 @@ public final class ModSettingsActivity extends Activity {
         search.setPaddingRelative(dp(8), 0, 0, 0);
         searchBox.addView(search, new LinearLayout.LayoutParams(0, dp(46), 1));
         LinearLayout.LayoutParams boxParams = new LinearLayout.LayoutParams(-1, dp(46));
-        boxParams.setMargins(dp(16), dp(10), dp(16), dp(12));
+        boxParams.setMargins(dp(20), dp(4), dp(20), dp(8));
         parent.addView(searchBox, boxParams);
         return search;
     }
@@ -750,7 +798,7 @@ public final class ModSettingsActivity extends Activity {
         header.setTextColor(palette.textTertiary);
         header.setTextSize(12.5f);
         header.setTypeface(Fonts.regular(this));
-        header.setPadding(dp(34), dp(24), dp(34), dp(8));
+        header.setPadding(dp(34), dp(16), dp(34), dp(8));
         if (Build.VERSION.SDK_INT >= 28) header.setAccessibilityHeading(true);
         parent.addView(header);
     }
@@ -786,17 +834,21 @@ public final class ModSettingsActivity extends Activity {
         valueParams.setMarginStart(dp(12));
         row.addView(end, valueParams);
         if (click != null) {
-            ImageView chevron = new ImageView(this);
-            chevron.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(20)));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(20), dp(20));
-            params.setMarginStart(dp(4));
-            row.addView(chevron, params);
+            addChevron(row);
             row.setOnClickListener(Safe.click("settings", click));
         } else {
             row.setClickable(false);
             row.setBackground(null);
         }
         return end;
+    }
+
+    private void addChevron(LinearLayout row) {
+        ImageView chevron = new ImageView(this);
+        chevron.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON, palette.chevron, dp(20)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(20), dp(20));
+        params.setMarginStart(dp(4));
+        row.addView(chevron, params);
     }
 
     static GradientDrawable rounded(int color, int radius) {
@@ -889,7 +941,7 @@ public final class ModSettingsActivity extends Activity {
                 toolbar.setPadding(0, top, 0, 0);
                 toolbar.getLayoutParams().height = top + dp(56);
                 toolbar.requestLayout();
-                scroll.setPadding(0, top + dp(56), 0, bottom + dp(96));
+                scroll.setPadding(0, top + dp(56), 0, bottom + dp(28));
             });
         }
     }

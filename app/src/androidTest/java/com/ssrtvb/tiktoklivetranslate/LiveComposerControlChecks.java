@@ -415,7 +415,7 @@ final class LiveComposerControlChecks {
         fixture.await("language picker offers a full touch target", () -> {
             Dialog dialog = languageDialog(target.composer());
             View row = dialog == null ? null : findChoice(dialog.getWindow().getDecorView(), name);
-            return dialog != null && dialog.isShowing() && row != null && row.getHeight() >= fixture.dp(44);
+            return dialog != null && dialog.isShowing() && row != null && row.getHeight() >= fixture.dp(48);
         });
         fixture.ui(() -> {
             Dialog dialog = languageDialog(target.composer());
@@ -425,7 +425,7 @@ final class LiveComposerControlChecks {
                     "language picker uses the settings title");
             check(row instanceof ViewGroup && row.isClickable() && row.isFocusable(),
                     "language choice is a full row action");
-            equal(fixture.dp(54), row.getMinimumHeight(), "language choice uses the settings row height");
+            equal(fixture.dp(50), row.getMinimumHeight(), "language choice uses the compact settings sheet height");
             String currentName = TranslationLanguages.name(AiTranslationSettings.sendLanguage());
             String custom = label("自定义", "Custom");
             check(findChoice(decor, custom) != null, "the settings custom language entry is available in the composer");

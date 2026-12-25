@@ -93,11 +93,13 @@ final class LiveTranslationHooks {
             @Override public void onActivityPaused(Activity activity) {
                 if (active.get() == activity) {
                     roomResumed = false;
+                    LiveAudioCaptions.roomStopped();
                     LiveTranslation.stopRuntime();
                 }
             }
             @Override public void onActivityDestroyed(Activity activity) {
                 if (active.get() == activity) {
+                    LiveAudioCaptions.roomStopped();
                     roomFragment.clear();
                     LiveTranslation.onRoomActivityDestroyed(activity.isFinishing(), activity.isChangingConfigurations());
                     roomResumed = false;
@@ -137,6 +139,7 @@ final class LiveTranslationHooks {
     }
 
     private static void discoverAnchors(ClassLoader loader) {
+        installMicActivity(loader);
         boolean messageFound = false;
         int count = 0;
         for (String name : MESSAGES) {
@@ -190,6 +193,23 @@ final class LiveTranslationHooks {
             RuntimeLog.log("LIVE translation: comment binder not found; incoming translation unavailable");
         } else {
             RuntimeLog.log("LIVE translation: waiting for LIVE component class loader");
+        }
+    }
+
+    private static void installMicActivity(ClassLoader loader) {
+        Class<?> presenter = Hooks.findClass(
+                "com.bytedance.android.live.liveinteract.multiguestv3.main.guest.MultiGuestV3GuestPresenter", loader);
+        if (presenter == null) return;
+        try {
+            Method update = presenter.getDeclaredMethod("handleUserTalkStateUpdated", List.class, List.class, List.class);
+            if (update.getReturnType() != void.class || INSTALLED.contains(update)) return;
+            if (Hooks.tryHook(update, new Hooks.Hook() {
+                @Override protected void after(Hooks.Call call) {
+                    if (!call.hasThrowable()) LiveAudioCaptions.micActivity(call.thisObject, call.args);
+                }
+            })) INSTALLED.add(update);
+        } catch (NoSuchMethodException | LinkageError ignored) {
+            // Optional on other versions. The stream's timestamped activity still works.
         }
     }
 
@@ -569,6 +589,7 @@ final class LiveTranslationHooks {
     private static void releaseRoomOwner() {
         // Prebound rows may belong to the next room. Wait for a confirmed ID before binding.
         roomFragment.clear();
+        LiveAudioCaptions.roomStopped();
         LiveTranslation.stopRuntime();
     }
 
@@ -586,6 +607,7 @@ final class LiveTranslationHooks {
             pruneVisible(true);
         }
         roomFragment = new WeakReference<>(fragment);
+        LiveAudioCaptions.roomVisible((Activity) owner, fragment, next);
         observeRoot(((Activity) owner).getWindow().getDecorView());
         refreshVisible();
     }

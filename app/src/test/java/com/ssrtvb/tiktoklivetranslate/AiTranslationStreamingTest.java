@@ -530,6 +530,25 @@ public class AiTranslationStreamingTest {
         }
     }
 
+    @Test public void streamingInlineChineseMentionsStayProtectedAndEmailsStayLiteral() throws Exception {
+        for (String protocol : PROTOCOLS) {
+            try (LocalServer server = new LocalServer((request, socket) -> {
+                String masked = userText(protocol, new JSONObject(request.body));
+                Matcher mention = MENTION.matcher(masked);
+                assertTrue(mention.find());
+                String token = mention.group();
+                assertFalse(mention.find());
+                assertTrue(masked.contains("apple@orange.com"));
+                assertFalse(masked.contains("@alice"));
+                reply(socket, protocol, true, masked.replace("\\u4f60\\u597d", "Hello"));
+            })) {
+                assertEquals(protocol, "Hello@alice, contact apple@orange.com",
+                        AiTranslationClient.translate(profile(protocol, server.base(), true),
+                                "\\u4f60\\u597d@alice, contact apple@orange.com", "en"));
+            }
+        }
+    }
+
     @Test public void mentionMarkersAcrossChunksAreRestoredAndBinaryZeroWidthBlocksAreRemoved() throws Exception {
         for (String protocol : PROTOCOLS) {
             try (LocalServer server = new LocalServer((request, socket) -> {

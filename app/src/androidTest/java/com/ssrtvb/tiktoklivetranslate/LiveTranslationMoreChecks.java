@@ -89,18 +89,22 @@ final class LiveTranslationMoreChecks {
                 originalSaving = field("saving").getBoolean(null);
                 savingCaptured = true;
                 field("saving").setBoolean(null, true);
-                click(page(), "更多");
-                text(page(), "更多");
+                click(page(), "关于");
+                text(page(), "关于");
                 text(page(), "版本");
                 text(page(), "v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")");
                 text(page(), "项目 GitHub");
+            });
+            projectLink();
+            ui(() -> {
+                activity.onBackPressed();
+                click(page(), "备份与恢复");
                 text(page(), "导出设置");
                 text(page(), "导入设置");
                 text(page(), "重置所有设置");
             });
             screenshot();
             noHelpNavigation();
-            projectLink();
             confirmationCancellation();
             File backup = exportSettings();
             importSettings(backup);
@@ -109,7 +113,8 @@ final class LiveTranslationMoreChecks {
             ui(() -> {
                 activity.onBackPressed();
                 text(page(), "直播翻译");
-                text(profileList(page()), fixture.name);
+                click(page(), "翻译模型");
+                text(page(), fixture.name);
             });
         } finally {
             ui(() -> {
@@ -150,9 +155,11 @@ final class LiveTranslationMoreChecks {
             }
             activity.onBackPressed();
             text(page(), "直播翻译");
-            text(profileList(page()), fixture.name);
-            click(page(), "更多");
-            text(page(), "更多");
+            click(page(), "翻译模型");
+            text(page(), fixture.name);
+            activity.onBackPressed();
+            click(page(), "备份与恢复");
+            text(page(), "备份与恢复");
             equal(settings, AiTranslationSettings.exportBackup(), "More navigation changes no settings or credentials");
         });
     }
@@ -456,22 +463,6 @@ final class LiveTranslationMoreChecks {
         Field field = ModSettingsActivity.class.getDeclaredField(name);
         field.setAccessible(true);
         return field;
-    }
-
-    private static View profileList(View view) throws Exception {
-        if (view instanceof LiveTranslationSettingsPage) {
-            Field profiles = LiveTranslationSettingsPage.class.getDeclaredField("profiles");
-            profiles.setAccessible(true);
-            return (View) profiles.get(view);
-        }
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            for (int index = 0; index < group.getChildCount(); index++) {
-                View profiles = profileList(group.getChildAt(index));
-                if (profiles != null) return profiles;
-            }
-        }
-        return null;
     }
 
     private static void click(View root, String label) {

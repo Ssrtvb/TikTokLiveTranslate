@@ -63,6 +63,7 @@ final class LiveTranslation {
     static void install(Application app, ClassLoader loader) {
         initialize(app);
         LiveTranslationHooks.install(app, loader);
+        LiveAudioCaptions.install();
     }
 
     static synchronized void initialize(Context context) {
@@ -91,6 +92,7 @@ final class LiveTranslation {
     }
 
     private static void settingsChanged() {
+        LiveAudioCaptions.settingsChanged();
         String next = configuration();
         boolean changed = !next.equals(configuration);
         boolean ownChanged = ownCommentsEnabled != AiTranslationSettings.translateOwnCommentsEnabled();

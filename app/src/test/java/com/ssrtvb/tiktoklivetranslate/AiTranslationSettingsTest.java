@@ -27,7 +27,7 @@ public class AiTranslationSettingsTest {
     private FakePreferences store;
 
     @Before @SuppressWarnings("unchecked") public void setup() throws Exception {
-        for (String name : new String[]{"preferences", "receive", "send", "composerLanguageShortcut", "manualTranslation", "manualRetry", "retranslation", "copyTranslation", "animatedTranslation", "revealAfterComplete", "revealDurationMillis", "revealByCharacter", "displayRecordLimit", "displayRetentionMode", "translateOwnComments", "receiveLanguage", "sendLanguage", "excludedReceiveLanguages", "selected", "selectedSend", "concurrency", "promptTemplate", "timeoutSeconds", "translationColor", "translationTextSizePercent", "autoRetryEnabled", "autoRetryCount"}) {
+        for (String name : new String[]{"preferences", "receive", "send", "composerLanguageShortcut", "manualTranslation", "manualRetry", "retranslation", "copyTranslation", "audioCaptions", "selectedCaption", "selectedSpeech", "captions", "animatedTranslation", "revealAfterComplete", "revealDurationMillis", "revealByCharacter", "displayRecordLimit", "displayRetentionMode", "translateOwnComments", "receiveLanguage", "sendLanguage", "excludedReceiveLanguages", "selected", "selectedSend", "concurrency", "promptTemplate", "timeoutSeconds", "translationColor", "translationTextSizePercent", "autoRetryEnabled", "autoRetryCount"}) {
             Field field = field(name);
             original.put(name, field.get(null));
         }
@@ -42,6 +42,10 @@ public class AiTranslationSettingsTest {
         field("manualRetry").set(null, true);
         field("retranslation").set(null, true);
         field("copyTranslation").set(null, true);
+        field("audioCaptions").set(null, false);
+        field("selectedCaption").set(null, "");
+        field("selectedSpeech").set(null, "");
+        field("captions").set(null, new AiTranslationSettings.CaptionOptions());
         field("animatedTranslation").set(null, true);
         field("revealAfterComplete").set(null, false);
         field("revealDurationMillis").set(null, AiTranslationSettings.DEFAULT_REVEAL_DURATION_MILLIS);
@@ -65,6 +69,7 @@ public class AiTranslationSettingsTest {
 
     @After public void restore() throws Exception {
         profiles.clear();
+        ((Map<?, ?>) field("SPEECH_PROFILES").get(null)).clear();
         for (Map.Entry<String, Object> entry : original.entrySet()) field(entry.getKey()).set(null, entry.getValue());
     }
 
@@ -118,6 +123,132 @@ public class AiTranslationSettingsTest {
             assertEquals(profileFingerprint, AiTranslationSettings.active().fingerprint());
             assertEquals(requestFingerprint, AiTranslationSettings.requestOptions().fingerprint());
         } finally { AiTranslationSettings.unlisten(listener); }
+    }
+
+    @Test public void independentSpeechAndCaptionChoicesRoundTripAndFallBackOnDelete() throws Exception {
+        AiTranslationSettings.saveSpeech(profile("one", "https://speech.example/v1", ""));
+        assertNull(AiTranslationSettings.active());
+        AiTranslationSettings.setCaptionOption("mode", "original");
+        assertNotNull(AiTranslationSettings.activeSpeech());
+        assertNull(AiTranslationSettings.activeCaption());
+        AiTranslationSettings.save(profile("one", "https://text.example/v1", ""));
+        AiTranslationSettings.save(profile("two", "https://other.example/v1", ""));
+        AiTranslationSettings.saveSpeech(profile("two", "https://speech2.example/v1", ""));
+        AiTranslationSettings.selectSpeech("two");
+        AiTranslationSettings.selectCaption("two");
+        String saved = AiTranslationSettings.exportBackup();
+        AiTranslationSettings.reset();
+        assertTrue(AiTranslationSettings.translateCaptions());
+        assertTrue(AiTranslationSettings.importBackup(saved));
+        assertFalse(AiTranslationSettings.translateCaptions());
+        assertEquals("https://speech2.example/v1", AiTranslationSettings.activeSpeech().baseUrl);
+        assertEquals("https://other.example/v1", AiTranslationSettings.activeCaption().baseUrl);
+        assertEquals("https://text.example/v1", AiTranslationSettings.active().baseUrl);
+        assertEquals(AiTranslationSettings.active(), AiTranslationSettings.active(true));
+        AiTranslationSettings.delete("two");
+        assertEquals(AiTranslationSettings.active(), AiTranslationSettings.activeCaption());
+        assertEquals("two", AiTranslationSettings.activeSpeech().id);
+        AiTranslationSettings.deleteSpeech("two");
+        assertEquals("one", AiTranslationSettings.activeSpeech().id);
+        assertEquals("", store.getString("selected_caption", "missing"));
+        assertEquals(1, AiTranslationSettings.profiles().size());
+        assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.selectCaption("unknown"));
+        assertThrows(IllegalArgumentException.class, () -> AiTranslationSettings.saveSpeech(
+                profile("bad", "https://speech.example/v1?key=not-allowed", "")));
+    }
+
+    @Test public void captionModesAndAppearanceSurviveBackupAndRejectInvalidImports() throws Exception {
+        JSONObject legacy = new JSONObject(AiTranslationSettings.exportBackup());
+        legacy.remove("caption_options");
+        legacy.put("translate_captions", false);
+        assertTrue(AiTranslationSettings.importBackup(legacy.toString()));
+        assertEquals("original", AiTranslationSettings.captions().mode);
+        AiTranslationSettings.setCaptionOption("mode", "translated");
+        assertEquals(55, AiTranslationSettings.captions().opacity);
+        assertEquals(78, AiTranslationSettings.captions().historyOpacity);
+        assertTrue(AiTranslationSettings.captions().medium);
+        AiTranslationSettings.setCaptionOption("history_opacity", 91);
+        AiTranslationSettings.setCaptionOption("medium", false);
+        AiTranslationSettings.setCaptionOption("seconds", 12);
+        AiTranslationSettings.setCaptionOption("source_size", 14);
+        AiTranslationSettings.setCaptionOption("target_size", 21);
+        AiTranslationSettings.setCaptionOption("opacity", 0);
+        AiTranslationSettings.setCaptionOption("limit", 1000);
+        AiTranslationSettings.setCaptionOption("source_color", "#abcdef");
+        String backup = AiTranslationSettings.exportBackup();
+        AiTranslationSettings.reset();
+        assertTrue(AiTranslationSettings.importBackup(backup));
+        assertTrue(AiTranslationSettings.translateCaptions());
+        assertEquals("translated", AiTranslationSettings.captions().mode);
+        assertEquals("#ABCDEF", AiTranslationSettings.captions().sourceColor);
+        assertEquals(0, AiTranslationSettings.captions().opacity);
+        assertEquals(91, AiTranslationSettings.captions().historyOpacity);
+        assertFalse(AiTranslationSettings.captions().medium);
+        assertEquals(1000, AiTranslationSettings.captions().limit);
+        JSONObject invalid = new JSONObject(backup);
+        invalid.getJSONObject("caption_options").put("limit", 1001);
+        assertFalse(AiTranslationSettings.importBackup(invalid.toString()));
+        assertEquals(backup, AiTranslationSettings.exportBackup());
+        invalid = new JSONObject(backup);
+        invalid.getJSONObject("caption_options").put("history_opacity", 101);
+        assertFalse(AiTranslationSettings.importBackup(invalid.toString()));
+        invalid.getJSONObject("caption_options").remove("history_opacity");
+        invalid.getJSONObject("caption_options").put("medium", "true");
+        assertFalse(AiTranslationSettings.importBackup(invalid.toString()));
+        assertEquals(backup, AiTranslationSettings.exportBackup());
+        invalid.getJSONObject("caption_options").remove("medium");
+        assertTrue(AiTranslationSettings.importBackup(invalid.toString()));
+        assertEquals(14, AiTranslationSettings.captions().sourceSize);
+        assertEquals(21, AiTranslationSettings.captions().targetSize);
+        assertEquals("#ABCDEF", AiTranslationSettings.captions().sourceColor);
+        assertEquals(78, AiTranslationSettings.captions().historyOpacity);
+        assertTrue(AiTranslationSettings.captions().medium);
+        AiTranslationSettings.resetCaptionStyle();
+        assertEquals(13, AiTranslationSettings.captions().sourceSize);
+        assertEquals(15, AiTranslationSettings.captions().targetSize);
+        assertEquals("#C5C8CE", AiTranslationSettings.captions().sourceColor);
+        assertEquals(55, AiTranslationSettings.captions().opacity);
+        assertEquals(12, AiTranslationSettings.captions().seconds);
+        assertEquals(1000, AiTranslationSettings.captions().limit);
+        assertEquals("translated", AiTranslationSettings.captions().mode);
+    }
+
+    @Test public void legacySpeechSnapshotMigratesWithoutSharingKeysAcrossServices() throws Exception {
+        JSONObject legacy = new JSONObject(AiTranslationSettings.exportBackup());
+        legacy.remove("speech_profiles");
+        legacy.remove("caption_options");
+        legacy.put("speech_api_base_url", "https://speech.example/v1/").put("speech_model", "whisper");
+        assertTrue(AiTranslationSettings.importBackup(legacy.toString()));
+        assertTrue(AiTranslationSettings.translateCaptions());
+        assertEquals("https://speech.example/v1", AiTranslationSettings.activeSpeech().baseUrl);
+        assertEquals("whisper", AiTranslationSettings.activeSpeech().model);
+        @SuppressWarnings("unchecked")
+        Map<String, AiTranslationSettings.Profile> speech =
+                (Map<String, AiTranslationSettings.Profile>) field("SPEECH_PROFILES").get(null);
+        speech.put("legacy", profile("legacy", "https://speech.example/v1", "speech-secret"));
+        JSONObject snapshot = new JSONObject(AiTranslationSettings.exportPublic());
+        assertFalse(snapshot.toString().contains("speech-secret"));
+        assertTrue(AiTranslationSettings.exportBackup().contains("speech-secret"));
+        snapshot.getJSONArray("speech_profiles").getJSONObject(0).put("base_url", "https://new.example/v1");
+        assertTrue(AiTranslationSettings.importPublic(snapshot.toString()));
+        assertEquals("", AiTranslationSettings.activeSpeech().apiKey);
+        assertEquals("https://new.example/v1", AiTranslationSettings.activeSpeech().baseUrl);
+    }
+
+    @Test public void fullSpeechBackupAcceptsLegacyMissingKeyAndRejectsMalformedKeyBeforeMutation() throws Exception {
+        String snapshot = AiTranslationSettings.exportBackup();
+        JSONObject missingKey = new JSONObject(snapshot);
+        missingKey.remove("speech_api_key");
+        int writes = store.writes;
+        assertTrue(AiTranslationSettings.importBackup(missingKey.toString()));
+        assertEquals(snapshot, AiTranslationSettings.exportBackup());
+        assertEquals(writes + 1, store.writes);
+        writes = store.writes;
+
+        JSONObject wrongKey = new JSONObject(AiTranslationSettings.exportBackup()).put("speech_api_key", 123);
+        assertFalse(AiTranslationSettings.importBackup(wrongKey.toString()));
+        assertEquals(snapshot, AiTranslationSettings.exportBackup());
+        assertEquals(writes, store.writes);
     }
 
     @Test public void actionSwitchesRoundTripBothBackupsAndDefaultOlderFiles() throws Exception {
@@ -1218,6 +1349,7 @@ public class AiTranslationSettingsTest {
             assertFalse(publicSnapshot.getJSONArray("profiles").getJSONObject(index).has("api_key"));
         }
         backup.put("version", 1);
+        backup.remove("speech_api_key");
         for (int index = 0; index < saved.length(); index++) saved.getJSONObject(index).remove("api_key");
         assertEquals(publicSnapshot.toString(), backup.toString());
     }
