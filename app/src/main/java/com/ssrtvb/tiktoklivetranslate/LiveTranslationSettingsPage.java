@@ -209,7 +209,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             });
             ui.header(page, t("翻译记录", "Translation history"));
             LinearLayout history = ui.card(page);
-            page.option(history, t("保留数量", "Record limit"), () -> chooseHistoryRecordLimit(page::refresh), this::historyLimitLabel);
+            page.option(history, t("保留数量", "Record limit"), this::chooseHistoryRecordLimit, this::historyLimitLabel);
             String clear = t("清理方式", "When to clear");
             page.option(history, clear, () -> choose(clear,
                     new String[]{AiTranslationSettings.DISPLAY_RETENTION_CLEAR_ON_EXIT, AiTranslationSettings.DISPLAY_RETENTION_PROCESS},
@@ -274,7 +274,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
     private void chooseProfile(boolean outgoing) {
         List<AiTranslationSettings.Profile> available = AiTranslationSettings.profiles();
-        if (available.isEmpty()) { edit(null); return; }
+        if (available.isEmpty()) { edit(null, false); return; }
         AiTranslationSettings.Profile current = AiTranslationSettings.active(outgoing);
         chooseProfile(t("翻译模型", "Translation model"),
                 available, current == null ? "" : current.id, null, id -> AiTranslationSettings.select(id, outgoing));
@@ -313,7 +313,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         String current = Integer.toString(AiTranslationSettings.translationTextSizePercent());
         Function<String, String> saveSize = numberSaver(60, 150,
                 t("请输入 60–150 之间的整数", "Enter a whole number from 60 to 150"),
-                AiTranslationSettings::setTranslationTextSizePercent, this::refresh);
+                AiTranslationSettings::setTranslationTextSizePercent);
         choose(t("译文字号", "Translation text size"), values, labels,
                 index(values, current) < 0 ? "custom" : current, value -> {
                     if (!"custom".equals(value)) { saveSize.apply(value); return; }
@@ -378,7 +378,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         String title = t("字幕翻译模型", "Caption translation model");
         TextView translationModel = navigation(models, title, () -> {
             List<AiTranslationSettings.Profile> available = AiTranslationSettings.profiles();
-            if (available.isEmpty()) edit(null);
+            if (available.isEmpty()) edit(null, false);
             else chooseProfile(title, available, AiTranslationSettings.captionSelection(), follow, AiTranslationSettings::selectCaption);
         });
         page.updates.add(() -> {
@@ -460,11 +460,13 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         backdrop.setCornerRadius(dp(18));
         sample.setBackground(backdrop);
         page.preview.addView(sample, new LayoutParams(-1, -2));
-        page.updates.add(() -> {
-            int color = TranslationAppearance.resolveColor(AiTranslationSettings.translationColor());
+        IntConsumer render = color -> {
             SpannableStringBuilder text = new SpannableStringBuilder("Alex  ");
             text.setSpan(new ForegroundColorSpan(0xffbec6d3), 0, 4, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            int originalStart = text.length();
             text.append(t("How are you today?", "你今天过得怎么样？"));
+            text.setSpan(new ForegroundColorSpan(0xffffffff), originalStart, text.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             if (AiTranslationSettings.manualTranslationEnabled())
                 new TranslationIcon.Translate(0xffffffff, t("翻译这条评论", "Translate this comment")).appendTo(text);
             text.append('\n');
@@ -478,32 +480,24 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             if (AiTranslationSettings.copyTranslationEnabled())
                 new TranslationCopyIcon(color, t("复制译文", "Copy translation")).appendTo(text);
             sample.setText(text);
-        });
+        };
+        page.updates.add(() -> render.accept(TranslationAppearance.resolveColor(AiTranslationSettings.translationColor())));
         LinearLayout fields = ui.card(page);
         page.option(fields, t("译文字号", "Translation text size"), this::chooseTranslationTextSize,
                 () -> AiTranslationSettings.translationTextSizePercent() + "%");
-        EditText color = addColorControls(page, AiTranslationSettings.translationColor(), "",
-                t("译文颜色", "Translation color"), sample);
+        ui.header(page, t("译文颜色", "Translation color"));
+        EditText color = addColorControls(ui.card(page), AiTranslationSettings.translationColor(), "", render,
+                value -> {
+                    if (!value.equals(AiTranslationSettings.translationColor())) {
+                        save(() -> AiTranslationSettings.setTranslationColor(value));
+                    }
+                });
         LinearLayout reset = ui.card(page);
         ((LayoutParams) reset.getLayoutParams()).topMargin = dp(16);
         navigation(reset, t("恢复默认样式", "Reset style"), () -> {
             if (save(AiTranslationSettings::resetCommentStyle)) {
                 color.setText("");
-                page.refresh();
                 toast(t("已恢复默认样式", "Style reset"));
-            }
-        });
-        ui.button(page, t("保存", "Save"), () -> {
-            String normalized;
-            try { normalized = TranslationAppearance.normalizeColor(color.getText().toString()); }
-            catch (IllegalArgumentException error) {
-                color.setError(t("请输入 #RRGGBB 格式的颜色", "Enter a color in #RRGGBB format"));
-                color.requestFocus();
-                return;
-            }
-            if (save(() -> AiTranslationSettings.setTranslationColor(normalized))) {
-                color.setText(normalized);
-                page.refresh();
             }
         });
         ui.openPage(t("评论外观", "Comment appearance"), page);
@@ -628,17 +622,14 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
         private void number(LinearLayout fields, String title, String key, int min, int max, String unit,
                             int[] choices, java.util.function.IntSupplier current) {
-            TextView row = navigation(fields, title, () -> { });
-            Runnable refresh = () -> row.setText(String.format(java.util.Locale.getDefault(), "%d%s", current.getAsInt(), unit));
-            updates.add(refresh);
-            ((View) row.getParent()).setOnClickListener(Safe.click("settings", view -> {
+            option(fields, title, () -> {
                 if ("opacity".equals(key)) showSample(false);
                 if ("history_opacity".equals(key)) showSample(true);
                 String[] values = new String[choices.length + 1];
                 String[] names = new String[values.length];
                 for (int i = 0; i < choices.length; i++) {
                     values[i] = Integer.toString(choices[i]);
-                    names[i] = String.format(java.util.Locale.getDefault(), "%d%s", choices[i], unit);
+                    names[i] = String.format(Locale.getDefault(), "%d%s", choices[i], unit);
                 }
                 values[choices.length] = "custom";
                 names[choices.length] = t("自定义", "Custom");
@@ -646,23 +637,17 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 String range = min + "–" + max;
                 Function<String, String> accept = numberSaver(min, max,
                         t("请输入整数 ", "Enter an integer from ") + range,
-                        number -> AiTranslationSettings.setCaptionOption(key, number), refresh);
+                        number -> AiTranslationSettings.setCaptionOption(key, number));
                 choose(title, values, names, index(values, value) < 0 ? "custom" : value, choice -> {
                     if (choice.equals("custom")) ui.input(title + " (" + range + ")", value, InputType.TYPE_CLASS_NUMBER, accept);
                     else accept.apply(choice);
                 });
-            }));
+            }, () -> String.format(Locale.getDefault(), "%d%s", current.getAsInt(), unit));
         }
 
         private void color(LinearLayout fields, String title, String key, String fallback,
                            java.util.function.Supplier<String> current) {
-            TextView row = navigation(fields, title, () -> { });
-            updates.add(() -> row.setText(current.get()));
-            ((View) row.getParent()).setOnClickListener(Safe.click("settings", view ->
-                    editColor(title, row.getText().toString(), fallback, selected -> {
-                        String value = selected.isEmpty() ? fallback : selected;
-                        AiTranslationSettings.setCaptionOption(key, value);
-                    })));
+            option(fields, title, () -> editCaptionColor(title, key, current.get(), fallback), current);
         }
     }
 
@@ -709,46 +694,39 @@ final class LiveTranslationSettingsPage extends LinearLayout {
     }
 
     private void editAnimationSettings() {
-        LinearLayout page = ui.column();
+        DetailPage page = new DetailPage();
         page.setPadding(0, dp(8), 0, 0);
         LinearLayout master = ui.card(page);
         LinearLayout options = ui.column();
-        ui.toggle(master, t("启用翻译动画", "Enable gradual reveal"),
-                t("让评论和字幕译文逐字或逐段出现。", "Let comment translations appear character by character or in small chunks."),
-                AiTranslationSettings::animatedTranslationEnabled, value -> {
-                    save(() -> AiTranslationSettings.setAnimatedTranslationEnabled(value));
-                    options.setVisibility(AiTranslationSettings.animatedTranslationEnabled() ? VISIBLE : GONE);
-                });
+        Toggle enabled = ui.toggle(master, t("启用翻译动画", "Enable gradual reveal"),
+                t("让评论和字幕译文逐字或逐段出现。", "Reveal translated comments and captions character by character or in small chunks."),
+                AiTranslationSettings::animatedTranslationEnabled,
+                value -> save(() -> AiTranslationSettings.setAnimatedTranslationEnabled(value)));
+        page.updates.add(() -> {
+            sync(enabled, AiTranslationSettings.animatedTranslationEnabled());
+            options.setVisibility(enabled.checked() ? VISIBLE : GONE);
+        });
         page.addView(options, new LayoutParams(-1, -2));
         ui.header(options, t("动画设置", "Animation settings"));
         LinearLayout fields = ui.card(options);
-        TextView timing = navigation(fields, t("显示时机", "When to reveal"), () -> { });
-        TextView duration = navigation(fields, t("播放时长", "Playback duration"), () -> { });
-        TextView style = navigation(fields, t("显示方式", "Reveal style"), () -> { });
-        Runnable update = () -> {
-            options.setVisibility(AiTranslationSettings.animatedTranslationEnabled() ? VISIBLE : GONE);
-            timing.setText(revealTimingLabel());
-            duration.setText(revealDurationLabel(AiTranslationSettings.revealDurationMillis()));
-            style.setText(revealStyleLabel());
-        };
-        ((View) timing.getParent()).setOnClickListener(Safe.click("settings", view ->
-                choose(t("显示时机", "When to reveal"), new String[]{"live", "complete"},
-                        new String[]{t("边接收边显示", "As text arrives"), t("完整返回后播放", "After the complete result")},
-                        AiTranslationSettings.revealAfterComplete() ? "complete" : "live", value -> {
-                            if (save(() -> AiTranslationSettings.setRevealAfterComplete("complete".equals(value)))) update.run();
-                        })));
-        ((View) duration.getParent()).setOnClickListener(Safe.click("settings", view -> chooseRevealDuration(update)));
-        ((View) style.getParent()).setOnClickListener(Safe.click("settings", view ->
-                choose(t("显示方式", "Reveal style"), new String[]{"character", "chunks"},
-                        new String[]{t("逐字", "Character by character"), t("小段（默认）", "Small chunks (default)")},
-                        AiTranslationSettings.revealByCharacter() ? "character" : "chunks", value -> {
-                            if (save(() -> AiTranslationSettings.setRevealByCharacter("character".equals(value)))) update.run();
-                        })));
-        update.run();
+        String timing = t("显示时机", "When to reveal");
+        page.option(fields, timing, () -> choose(timing, new String[]{"live", "complete"},
+                new String[]{t("边接收边显示", "As text arrives"), t("完整返回后播放", "After the complete result")},
+                AiTranslationSettings.revealAfterComplete() ? "complete" : "live",
+                value -> save(() -> AiTranslationSettings.setRevealAfterComplete("complete".equals(value)))),
+                this::revealTimingLabel);
+        page.option(fields, t("播放时长", "Playback duration"), this::chooseRevealDuration,
+                () -> revealDurationLabel(AiTranslationSettings.revealDurationMillis()));
+        String style = t("显示方式", "Reveal style");
+        page.option(fields, style, () -> choose(style, new String[]{"character", "chunks"},
+                new String[]{t("逐字", "Character by character"), t("小段（默认）", "Small chunks (default)")},
+                AiTranslationSettings.revealByCharacter() ? "character" : "chunks",
+                value -> save(() -> AiTranslationSettings.setRevealByCharacter("character".equals(value)))),
+                this::revealStyleLabel);
         ui.openPage(t("翻译动画", "Translation animation"), page);
     }
 
-    private void chooseHistoryRecordLimit(Runnable update) {
+    private void chooseHistoryRecordLimit() {
         String defaultLimit = Integer.toString(AiTranslationSettings.DEFAULT_DISPLAY_RECORD_LIMIT);
         String[] values = {"100", "200", "500", defaultLimit, "custom"};
         String[] labels = {"100", "200", "500", defaultLimit + t("（默认）", " (default)"), t("自定义", "Custom")};
@@ -756,7 +734,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         Function<String, String> saveLimit = numberSaver(
                 AiTranslationSettings.MIN_DISPLAY_RECORD_LIMIT, AiTranslationSettings.MAX_DISPLAY_RECORD_LIMIT,
                 t("请输入 100–50000 之间的整数", "Enter a whole number from 100 to 50000"),
-                AiTranslationSettings::setDisplayRecordLimit, update);
+                AiTranslationSettings::setDisplayRecordLimit);
         choose(t("保留数量", "Record limit"), values, labels,
                 index(values, current) < 0 ? "custom" : current, value -> {
                     if (!"custom".equals(value)) {
@@ -768,7 +746,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 });
     }
 
-    private void chooseRevealDuration(Runnable update) {
+    private void chooseRevealDuration() {
         String[] values = {"300", "600", "1200", "custom"};
         String[] labels = {revealDurationLabel(300), revealDurationLabel(600) + t("（默认）", " (default)"),
                 revealDurationLabel(1200), t("自定义", "Custom")};
@@ -776,7 +754,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         Function<String, String> saveDuration = numberSaver(
                 AiTranslationSettings.MIN_REVEAL_DURATION_MILLIS, AiTranslationSettings.MAX_REVEAL_DURATION_MILLIS,
                 t("请输入 100–5000 之间的整数毫秒数", "Enter a whole number from 100 to 5000 ms"),
-                AiTranslationSettings::setRevealDurationMillis, update);
+                AiTranslationSettings::setRevealDurationMillis);
         choose(t("播放时长", "Playback duration"), values, labels,
                 index(values, current) < 0 ? "custom" : current, value -> {
                     if (!"custom".equals(value)) {
@@ -788,14 +766,13 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 });
     }
 
-    private Function<String, String> numberSaver(int min, int max, String invalid, IntConsumer setter, Runnable update) {
+    private Function<String, String> numberSaver(int min, int max, String invalid, IntConsumer setter) {
         return text -> {
             int value;
             try { value = Integer.parseInt(text); }
             catch (NumberFormatException error) { return invalid; }
             if (value < min || value > max || !text.matches("[0-9]+")) return invalid;
             if (!save(() -> setter.accept(value))) return t("无法保存设置", "Could not save settings");
-            update.run();
             return null;
         };
     }
@@ -913,12 +890,10 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         ui.openPage(t("翻译提示词", "Translation prompt"), page);
     }
 
-    private void editColor(String title, String current, String fallback, Consumer<String> apply) {
+    private void editCaptionColor(String title, String key, String current, String fallback) {
         LinearLayout page = ui.column();
         page.setPadding(0, dp(8), 0, 0);
-        TextView preview = note(page, fallback.isEmpty()
-                ? t("译文预览：欢迎来到直播间！ @viewer", "Translation preview: Welcome to the live room! @viewer")
-                : t("字幕预览：欢迎来到我的直播间！", "Caption preview: Welcome to my stream!"));
+        TextView preview = note(page, t("字幕预览：欢迎来到我的直播间！", "Caption preview: Welcome to my stream!"));
         preview.setTextSize(16);
         preview.setPadding(dp(16), dp(16), dp(16), dp(16));
         android.graphics.drawable.GradientDrawable surface = new android.graphics.drawable.GradientDrawable();
@@ -928,7 +903,9 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         LayoutParams previewParams = (LayoutParams) preview.getLayoutParams();
         previewParams.setMargins(dp(16), dp(4), dp(16), dp(12));
         preview.setLayoutParams(previewParams);
-        EditText hex = addColorControls(page, current, fallback, title, preview);
+        LinearLayout fields = ui.card(page);
+        ui.header(fields, title);
+        EditText hex = addColorControls(fields, current, fallback, preview::setTextColor, null);
         ui.button(page, t("保存", "Save"), () -> {
             String normalized;
             try { normalized = TranslationAppearance.normalizeColor(hex.getText().toString()); }
@@ -937,15 +914,14 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 hex.requestFocus();
                 return;
             }
-            if (save(() -> apply.accept(normalized))) ui.closePage();
+            String value = normalized.isEmpty() ? fallback : normalized;
+            if (save(() -> AiTranslationSettings.setCaptionOption(key, value))) ui.closePage();
         });
         ui.openPage(title, page);
     }
 
-    private EditText addColorControls(LinearLayout page, String current, String fallback,
-                                      String title, TextView preview) {
-        LinearLayout fields = ui.card(page);
-        ui.header(fields, title);
+    private EditText addColorControls(LinearLayout fields, String current, String fallback,
+                                      IntConsumer preview, Consumer<String> autoSave) {
         EditText hex = ui.field(fields, t("自定义 HEX 颜色", "Custom HEX color"), current, false, false);
         hex.setHint("#RRGGBB");
         // Let an eight-digit pasted color remain visible so validation can reject it,
@@ -953,9 +929,9 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         hex.setFilters(new InputFilter[]{new InputFilter.LengthFilter(32)});
         ColorPicker picker = new ColorPicker(color -> hex.setText(String.format(Locale.ROOT, "#%06X", color & 0xFFFFFF)));
         fields.addView(picker, new LayoutParams(-1, -2));
-        LinearLayout choices = ui.card(page);
+        LinearLayout choices = ui.column();
+        fields.addView(choices, new LayoutParams(-1, -2));
         choices.setPadding(dp(6), dp(6), dp(6), dp(6));
-        choices.setShowDividers(SHOW_DIVIDER_NONE);
         String[] colors = {"", "#76E4BC", "#FFD166", "#FF9FC9", "#FFFFFF", "#C4B5FD"};
         String[] names = {fallback.isEmpty() ? t("默认（浅蓝）", "Default (light blue)") : t("默认", "Default"), t("薄荷绿", "Mint green"),
                 t("暖黄", "Warm yellow"), t("粉色", "Pink"), t("白色", "White"), t("淡紫", "Lavender")};
@@ -976,10 +952,14 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         Runnable refreshPreview = () -> {
             String normalized;
             try { normalized = TranslationAppearance.normalizeColor(hex.getText().toString()); }
-            catch (IllegalArgumentException error) { return; }
+            catch (IllegalArgumentException error) {
+                if (autoSave != null) hex.setError(t("请输入 #RRGGBB 格式的颜色", "Enter a color in #RRGGBB format"));
+                return;
+            }
             hex.setError(null);
             int color = TranslationAppearance.resolveColor(normalized.isEmpty() ? fallback : normalized);
-            applyColorPreview(preview, color);
+            preview.accept(color);
+            if (autoSave != null && !picker.tracking) autoSave.accept(normalized);
             picker.setColor(color);
             for (int i = 0; i < colors.length; i++) {
                 TextView preset = presets[i];
@@ -995,35 +975,10 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 }
             }
         };
+        if (autoSave != null) picker.onRelease = refreshPreview;
         hex.addTextChangedListener(watcher(refreshPreview));
         refreshPreview.run();
         return hex;
-    }
-
-    private static void applyColorPreview(TextView preview, int color) {
-        CharSequence value = preview.getText();
-        if (!(value instanceof Spanned)) {
-            preview.setTextColor(color);
-            return;
-        }
-        Spanned text = (Spanned) value;
-        ForegroundColorSpan[] spans = text.getSpans(0, text.length(), ForegroundColorSpan.class);
-        ForegroundColorSpan latest = null;
-        int latestStart = -1;
-        for (ForegroundColorSpan span : spans) {
-            int start = text.getSpanStart(span);
-            if (start > latestStart) { latest = span; latestStart = start; }
-        }
-        if (latest == null) {
-            preview.setTextColor(color);
-            return;
-        }
-        SpannableStringBuilder updated = new SpannableStringBuilder(text);
-        int end = updated.getSpanEnd(latest);
-        int flags = updated.getSpanFlags(latest);
-        updated.removeSpan(latest);
-        updated.setSpan(new ForegroundColorSpan(color), latestStart, end, flags);
-        preview.setText(updated);
     }
 
     private TextView colorPreset(String name, int color, Runnable pick) {
@@ -1060,7 +1015,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         private final android.graphics.drawable.GradientDrawable[] tracks = new android.graphics.drawable.GradientDrawable[3];
         private final TextView[] values = new TextView[3];
         private final Consumer<Integer> picked;
-        private boolean updating;
+        private boolean updating, tracking;
+        private Runnable onRelease;
 
         ColorPicker(Consumer<Integer> picked) {
             super(activity);
@@ -1112,10 +1068,13 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                         if (!updating && fromUser) ColorPicker.this.picked.accept(currentColor());
                     }
                     @Override public void onStartTrackingTouch(SeekBar seekBar) {
+                        tracking = true;
                         getParent().requestDisallowInterceptTouchEvent(true);
                     }
                     @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                        tracking = false;
                         getParent().requestDisallowInterceptTouchEvent(false);
+                        if (onRelease != null) onRelease.run();
                     }
                 });
             }
@@ -1157,8 +1116,6 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         content.addView(ui.capped(list));
         ui.openSheet(content);
     }
-
-    private void edit(AiTranslationSettings.Profile previous) { edit(previous, false); }
 
     private void edit(AiTranslationSettings.Profile previous, boolean speech) {
         Draft draft = new Draft(previous);
@@ -1376,7 +1333,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             action(content, t("用于字幕翻译", "Use for captions"), () -> save(() -> AiTranslationSettings.selectCaption(profile.id)));
         }
         action(content, t("编辑", "Edit"), () -> edit(profile, speech));
-        if (!speech) action(content, t("测试翻译", "Test translation"), () -> test(profile));
+        String testTitle = speech ? t("测试语音识别", "Test speech recognition") : t("测试翻译", "Test translation");
+        action(content, testTitle, () -> test(profile, speech, testTitle));
         action(content, t("删除", "Delete"), () -> {
             LinearLayout confirm = ui.sheetColumn();
             heading(confirm, t("删除配置？", "Delete configuration?"));
@@ -1392,17 +1350,30 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         ui.openSheet(content);
     }
 
-    private void test(AiTranslationSettings.Profile profile) {
+    private void test(AiTranslationSettings.Profile profile, boolean speech, String title) {
         LinearLayout content = ui.sheetColumn();
-        heading(content, t("测试翻译", "Test translation"));
-        TextView result = note(content, t("正在请求翻译…", "Requesting a translation…"));
+        heading(content, title);
+        if (speech) note(content, t("内置测试语音  Hello everyone.", "Test audio  Hello everyone."));
+        TextView result = note(content, speech ? t("正在识别…", "Transcribing…") : t("正在请求翻译…", "Requesting a translation…"));
         result.setTextIsSelectable(true);
         ui.openSheet(content);
-        TranslationDispatcher.Cancelable task = LiveTranslation.translateTest(profile,
-                "Hello, welcome to the live room.", AiTranslationSettings.receiveLanguage(), (value, error) ->
-                        activity.runOnUiThread(() -> {
-                            if (!activity.isDestroyed() && content.isAttachedToWindow()) result.setText(error == null ? value : requestError(error, false));
-                        }));
+        long start = android.os.SystemClock.elapsedRealtime();
+        LiveTranslation.Callback completed = (value, error) -> {
+            long elapsed = android.os.SystemClock.elapsedRealtime() - start;
+            activity.runOnUiThread(() -> {
+                if (activity.isDestroyed() || !content.isAttachedToWindow()) return;
+                if (error != null) {
+                    result.setText(speech ? LiveSpeechClient.failure(error, chinese) : requestError(error, false));
+                    return;
+                }
+                String answer = speech ? t("识别结果  ", "Transcript  ") + value : value;
+                result.setText(String.format(Locale.ROOT, t("%s\n\n响应耗时  %.2f 秒", "%s\n\nResponse time  %.2f s"),
+                        answer, elapsed / 1000.0));
+            });
+        };
+        TranslationDispatcher.Cancelable task = speech ? LiveTranslation.speechTest(profile, completed)
+                : LiveTranslation.translateTest(profile, "Hello, welcome to the live room.",
+                        AiTranslationSettings.receiveLanguage(), completed);
         content.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) { }
             @Override public void onViewDetachedFromWindow(View view) { task.cancel(); }
@@ -1527,8 +1498,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 return t("服务不支持 Chat Completions（HTTP 400）。请改用 OpenAI Responses，并检查地址、重新填写 API Key。",
                         "The service does not support Chat Completions (HTTP 400). Use OpenAI Responses, check the URL and re-enter the API key.");
             }
-            if (status == 401 || status == 403) return t("鉴权失败，请检查 API Key", "Authentication failed. Check the API key");
-            if (status == 429) return t("服务限流或额度不足，请稍后重试", "Rate limit or quota reached. Try again later");
+            String guidance = failure.guidance(chinese);
+            if (guidance != null) return status == 0 ? guidance : guidance + " (HTTP " + status + ")";
             if (status > 0) return t("请求失败，HTTP 状态：", "Request failed. HTTP status: ") + status;
         }
         if (error instanceof java.net.SocketTimeoutException) return models

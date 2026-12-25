@@ -11,11 +11,14 @@ import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.text.TextUtils;
+import android.util.Size;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -45,7 +48,7 @@ final class LiveCaptionPanel extends FrameLayout {
     private final ViewGroup root;
     private final SharedPreferences prefs;
     private final float density;
-    private final TextView collapse, cc, emptyMessage;
+    private final TextView collapse, cc, emptyMessage, historyError;
     private final ImageButton latest;
     private final LinearLayout header, empty;
     private final FrameLayout historyBody;
@@ -58,9 +61,13 @@ final class LiveCaptionPanel extends FrameLayout {
     private final ArrayList<Entry> history = new ArrayList<>();
     private final HistoryAdapter adapter = new HistoryAdapter();
     private final Map<String, Integer> speakerColors = new HashMap<>();
-    private final OnLayoutChangeListener relayout = (v, l, t, r, b, ol, ot, or, ob) -> {
-        if (l != ol || t != ot || r != or || b != ob) place();
-    };
+    private final Rect viewport = new Rect();
+    private final int[] location = new int[2];
+    private final ViewTreeObserver.OnGlobalLayoutListener relayout = this::updateViewport;
+    private int composerTop = Integer.MAX_VALUE;
+    private int fullBottom;
+    private Size historyAnchor;
+    private boolean landscape;
     private final Runnable expire = this::fadeOut;
     private final Runnable follow = this::scrollToLatest;
     private CaptionOptions options = AiTranslationSettings.captions();
@@ -130,6 +137,11 @@ final class LiveCaptionPanel extends FrameLayout {
         header = new LinearLayout(getContext());
         header.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
         header.setPadding(dp(12), 0, dp(4), 0);
+        historyError = label(12, SECONDARY);
+        historyError.setMaxLines(2);
+        historyError.setEllipsize(TextUtils.TruncateAt.END);
+        historyError.setVisibility(GONE);
+        header.addView(historyError, new LinearLayout.LayoutParams(0, -2, 1f));
         collapse = label(22, SECONDARY);
         collapse.setText("−");
         collapse.setContentDescription("收起字幕");
@@ -258,7 +270,8 @@ final class LiveCaptionPanel extends FrameLayout {
         addView(grip, new LayoutParams(dp(32), dp(32), Gravity.BOTTOM | Gravity.END));
         int start = root.getLayoutDirection() == LAYOUT_DIRECTION_RTL ? Gravity.END : Gravity.START;
         root.addView(this, new LayoutParams(1, 1, Gravity.TOP | start));
-        root.addOnLayoutChangeListener(relayout);
+        root.getViewTreeObserver().addOnGlobalLayoutListener(relayout);
+        landscape = isLandscape();
         switchTo(prefs.getBoolean("folded", false) ? Mode.MINI : Mode.LIVE);
     }
 
@@ -282,7 +295,8 @@ final class LiveCaptionPanel extends FrameLayout {
         }
         removeCallbacks(follow);
         removeCallbacks(expire);
-        root.removeOnLayoutChangeListener(relayout);
+        root.getViewTreeObserver().removeOnGlobalLayoutListener(relayout);
+        removeCallbacks(insetsChanged);
         root.removeView(outside);
         root.removeView(this);
     }
@@ -349,6 +363,10 @@ final class LiveCaptionPanel extends FrameLayout {
             waveform.invalidate();
             if (!TextUtils.equals(emptyMessage.getText(), title)) emptyMessage.setText(title);
         }
+        boolean showWarning = failed && !history.isEmpty();
+        historyError.setVisibility(showWarning ? VISIBLE : GONE);
+        if (showWarning) historyError.setText(message);
+        handle.setAlpha(showWarning ? 0f : .42f);
         cc.setPadding(0, 0, error ? 0 : dp(14), 0);
         cc.setText(error ? "CC !" : "CC");
         if (mode == Mode.IDLE && !touching) setAlpha(error ? 1f : .55f);
@@ -404,6 +422,10 @@ final class LiveCaptionPanel extends FrameLayout {
     }
 
     void finishTranslation(long id, String text) {
+        finishTranslation(id, text, "翻译暂时失败");
+    }
+
+    void finishTranslation(long id, String text, String failure) {
         if (history.isEmpty()) return;
         // IDs are consecutive within this room and trimming only removes a prefix.
         long index = id - history.get(0).id;
@@ -415,7 +437,10 @@ final class LiveCaptionPanel extends FrameLayout {
         boolean newest = index == history.size() - 1;
         boolean translatedOnly = CaptionOptions.TRANSLATED.equals(options.mode);
         boolean advance = translatedOnly && (shown == null || entry.id > shown.id);
-        if (text.isEmpty() && newest) setStatus("翻译暂时失败", true);
+        if (text.isEmpty()) {
+            entry.failure = failure;
+            if (newest) setStatus(failure, true);
+        }
         if (text.isEmpty() || !(advance || shown == entry)) {
             // A late result updates its history row without replaying the latest caption.
             changed(false);
@@ -540,16 +565,8 @@ final class LiveCaptionPanel extends FrameLayout {
         if (!(raw instanceof LayoutParams) || startWidth < 2 || startHeight < 2) return;
         LayoutParams params = (LayoutParams) raw;
         int endWidth = params.width, endHeight = params.height;
-        float endX = getTranslationX(), endY = getTranslationY();
-        if (next == Mode.HISTORY && previous == Mode.LIVE && !prefs.contains("vertical")) {
-            endX = Math.max(bounds.left, Math.min(bounds.right - endWidth, startX - (endWidth - startWidth) / 2f));
-            endY = Math.max(bounds.top, Math.min(bounds.bottom - endHeight, startY + startHeight - endHeight));
-            setTranslationX(endX);
-            setTranslationY(endY);
-        }
         if (endWidth < 2 || endHeight < 2) return;
-        final float targetX = endX;
-        final float targetY = endY;
+        final float targetX = getTranslationX(), targetY = getTranslationY();
         params.width = startWidth;
         params.height = startHeight;
         setLayoutParams(params);
@@ -631,10 +648,12 @@ final class LiveCaptionPanel extends FrameLayout {
         live.setVisibility(mode == Mode.LIVE ? VISIBLE : GONE);
         cc.setVisibility(card || mode == Mode.LIVE ? GONE : VISIBLE);
         updateBackground(false, previous != null && previous != next);
-        horizontal = prefs.getFloat(prefix() + "horizontal", card || mode == Mode.LIVE ? .5f : .06f);
-        vertical = prefs.getFloat(prefix() + "vertical", card ? .17f : .57f);
-        preferredWidth = dp(prefs.getInt("width", 0));
-        preferredHeight = dp(prefs.getInt("height", 196));
+        if (card && previous == Mode.LIVE && !prefs.contains(prefix() + "vertical")) {
+            // Keep the live caption's relative position, even if the IME has pushed it up.
+            historyAnchor = new Size(getWidth(), getHeight());
+        } else {
+            loadGeometry();
+        }
         scheduleExpiry();
         setStatus(title, error);
         if (mode == Mode.LIVE && shown != null) render(false);
@@ -658,7 +677,22 @@ final class LiveCaptionPanel extends FrameLayout {
     }
 
     private String prefix() {
-        return mode == Mode.HISTORY ? "" : mode == Mode.LIVE ? "live_" : "cc_";
+        return orientationKey() + (mode == Mode.HISTORY ? "" : mode == Mode.LIVE ? "live_" : "cc_");
+    }
+
+    private boolean isLandscape() {
+        return getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    private String orientationKey() { return landscape ? "land_" : ""; }
+
+    private void loadGeometry() {
+        historyAnchor = null;
+        boolean card = mode == Mode.HISTORY;
+        horizontal = prefs.getFloat(prefix() + "horizontal", card || mode == Mode.LIVE ? .5f : .06f);
+        vertical = prefs.getFloat(prefix() + "vertical", card ? .17f : .57f);
+        preferredWidth = dp(prefs.getInt(orientationKey() + "width", 0));
+        preferredHeight = dp(prefs.getInt(orientationKey() + "height", 196));
     }
 
     private void scheduleFollow() {
@@ -744,6 +778,7 @@ final class LiveCaptionPanel extends FrameLayout {
         String source;
         String target;
         String revealedTarget;
+        String failure;
         Entry(long id, String source, boolean translate, String speaker, int speakerColor) {
             this.id = id;
             this.source = source;
@@ -783,7 +818,7 @@ final class LiveCaptionPanel extends FrameLayout {
         }
         String translation = entry.revealedTarget == null ? entry.target : entry.revealedTarget;
         if (entry.target != null && entry.target.isEmpty()) {
-            translation = line == live ? null : "翻译暂时失败";
+            translation = line == live ? null : entry.failure;
         }
         line.bind(options, showSpeaker ? entry.speaker : null, entry.speakerColor, entry.source,
                 translation, entry.translate && entry.target == null);
@@ -808,18 +843,77 @@ final class LiveCaptionPanel extends FrameLayout {
 
     private int dp(int value) { return Math.round(density * value); }
 
+    private final Runnable insetsChanged = this::updateViewport;
+
+    @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        removeCallbacks(insetsChanged);
+        post(insetsChanged);
+        return super.onApplyWindowInsets(insets);
+    }
+
+    void setComposerTop(int screenY) {
+        if (composerTop == screenY) return;
+        composerTop = screenY;
+        updateViewport();
+    }
+
+    private void updateViewport() {
+        if (mode == null || getParent() == null || !readViewport()) return;
+        if (modeAnimator != null) modeAnimator.end();
+        if (mode == Mode.HISTORY && !following) rememberScrollAnchor();
+        placeInBounds();
+        if (mode == Mode.HISTORY && !following) restoreScrollAnchor();
+    }
+
+    // Read the visible frame even when a fullscreen host keeps its root at the same size.
+    private boolean readViewport() {
+        if (root.getWidth() <= 0 || root.getHeight() <= 0) return false;
+        boolean rotated = landscape != isLandscape();
+        if (rotated) {
+            landscape = isLandscape();
+            fullBottom = 0;
+            loadGeometry();
+        }
+        root.getLocationOnScreen(location);
+        root.getWindowVisibleDisplayFrame(viewport);
+        viewport.offset(-location[0], -location[1]);
+        if (!viewport.intersect(0, 0, root.getWidth(), root.getHeight())) {
+            viewport.set(0, 0, root.getWidth(), root.getHeight());
+        }
+        int rootTop = location[1];
+        int rootLeft = location[0];
+        WindowInsets insets = root.getRootWindowInsets();
+        boolean keyboard = false;
+        if (Build.VERSION.SDK_INT >= 30 && insets != null) {
+            View window = root.getRootView();
+            window.getLocationOnScreen(location);
+            int x = location[0] - rootLeft, y = location[1] - rootTop;
+            android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.systemGestures() | WindowInsets.Type.ime());
+            keyboard = insets.isVisible(WindowInsets.Type.ime());
+            if (!viewport.intersect(x + safe.left, y + safe.top,
+                    x + window.getWidth() - safe.right, y + window.getHeight() - safe.bottom)) return false;
+        }
+        viewport.inset(dp(8), dp(6));
+        int previousBottom = fullBottom;
+        if (fullBottom == 0 || (!keyboard && composerTop == Integer.MAX_VALUE)) fullBottom = viewport.bottom;
+        if (composerTop != Integer.MAX_VALUE && composerTop - rootTop >= viewport.top + dp(46)) {
+            viewport.bottom = Math.min(viewport.bottom, composerTop - rootTop - dp(6));
+        }
+        if (viewport.width() < dp(80) || viewport.height() < dp(40)) return false;
+        if (!rotated && viewport.equals(bounds) && previousBottom == fullBottom) return false;
+        bounds.set(viewport);
+        return true;
+    }
+
     private void place() {
         if (modeAnimator != null) return;
-        if (root.getWidth() <= 0 || root.getHeight() <= 0) return;
-        int[] location = new int[2];
-        root.getLocationOnScreen(location);
-        root.getWindowVisibleDisplayFrame(bounds);
-        bounds.offset(-location[0], -location[1]);
-        if (!bounds.intersect(0, 0, root.getWidth(), root.getHeight())) {
-            bounds.set(0, 0, root.getWidth(), root.getHeight());
-        }
-        bounds.inset(dp(8), dp(6));
-        if (bounds.width() < dp(80) || bounds.height() < dp(40)) return;
+        readViewport();
+        placeInBounds();
+    }
+
+    private void placeInBounds() {
+        if (bounds.isEmpty()) return;
         int width, height;
         if (mode == Mode.HISTORY) {
             int expandedWidth = preferredWidth > 0 ? preferredWidth : Math.min(dp(560), Math.round(bounds.width() * .92f));
@@ -834,12 +928,19 @@ final class LiveCaptionPanel extends FrameLayout {
             width = dp(60);
             height = dp(36);
         }
-        int left = bounds.left + Math.round((bounds.width() - width) * horizontal);
-        int top = bounds.top + Math.round((bounds.height() - height) * vertical);
+        // Expand around the live caption's bottom center, then clamp to the current viewport.
+        int anchorWidth = historyAnchor == null ? width : historyAnchor.getWidth();
+        int anchorHeight = historyAnchor == null ? height : historyAnchor.getHeight();
+        int left = bounds.left + Math.round((bounds.width() - anchorWidth) * horizontal + (anchorWidth - width) / 2f);
+        int top = bounds.top + Math.round((fullBottom - bounds.top - anchorHeight) * vertical) + anchorHeight - height;
         position(left, top, width, height);
     }
 
     private void position(int left, int top, int width, int height) {
+        width = Math.min(bounds.width(), Math.max(1, width));
+        height = Math.min(bounds.height(), Math.max(1, height));
+        left = Math.max(bounds.left, Math.min(bounds.right - width, left));
+        top = Math.max(bounds.top, Math.min(bounds.bottom - height, top));
         LayoutParams params = (LayoutParams) getLayoutParams();
         if (params.width != width || params.height != height) {
             params.width = width;
@@ -899,8 +1000,7 @@ final class LiveCaptionPanel extends FrameLayout {
                         position(left, top, Math.min(bounds.right - left, Math.max(dp(224), width + dx)),
                                 Math.min(bounds.bottom - top, Math.max(dp(120), height + dy)));
                     } else {
-                        position(Math.max(bounds.left, Math.min(bounds.right - width, left + dx)),
-                                Math.max(bounds.top, Math.min(bounds.bottom - height, top + dy)), width, height);
+                        position(left + dx, top + dy, width, height);
                     }
                     return true;
                 case MotionEvent.ACTION_UP:
@@ -927,14 +1027,15 @@ final class LiveCaptionPanel extends FrameLayout {
                     }
                     LayoutParams params = (LayoutParams) getLayoutParams();
                     horizontal = fraction(getTranslationX() - bounds.left, bounds.width() - params.width);
-                    vertical = fraction(getTranslationY() - bounds.top, bounds.height() - params.height);
+                    historyAnchor = null;
+                    vertical = fraction(getTranslationY() - bounds.top, fullBottom - bounds.top - params.height);
                     SharedPreferences.Editor edit = prefs.edit().putFloat(prefix() + "horizontal", horizontal)
                             .putFloat(prefix() + "vertical", vertical);
                     if (resize) {
                         preferredWidth = params.width;
                         preferredHeight = params.height;
-                        edit.putInt("width", Math.round(preferredWidth / density))
-                                .putInt("height", Math.round(preferredHeight / density));
+                        edit.putInt(orientationKey() + "width", Math.round(preferredWidth / density))
+                                .putInt(orientationKey() + "height", Math.round(preferredHeight / density));
                     }
                     edit.apply();
                     if (mode == Mode.LIVE) {
@@ -962,7 +1063,8 @@ final class LiveCaptionPanel extends FrameLayout {
     private void resetCurrentGeometry() {
         performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
         prefs.edit().remove(prefix() + "horizontal").remove(prefix() + "vertical")
-                .remove("width").remove("height").apply();
+                .remove(orientationKey() + "width").remove(orientationKey() + "height").apply();
+        historyAnchor = null;
         preferredWidth = 0;
         preferredHeight = dp(196);
         horizontal = mode == Mode.MINI || mode == Mode.IDLE ? .06f : .5f;

@@ -16,6 +16,30 @@ import java.util.UUID;
 final class LiveSpeechClient {
     private LiveSpeechClient() { }
 
+    static final int TIMEOUT_MILLIS = 20000;
+
+    static final class EmptyTranscript extends IOException { }
+
+    private static final class InvalidResponse extends IOException {
+        InvalidResponse(String message) { super(message); }
+    }
+
+    static String failure(Throwable error, boolean chinese) {
+        if (error instanceof AiTranslationClient.TranslationException) {
+            AiTranslationClient.TranslationException failure = (AiTranslationClient.TranslationException) error;
+            String message = failure.guidance(chinese);
+            return (message == null ? (chinese ? "请求失败" : "Request failed") : message)
+                    + " (HTTP " + failure.status + ")";
+        }
+        if (error instanceof Timeout && chinese) return ((Timeout) error).stage.message;
+        if (error instanceof SocketTimeoutException) return chinese ? "语音识别超时" : "Speech recognition timed out.";
+        if (error instanceof EmptyTranscript) return chinese ? "未识别出测试语音，请检查模型" : "No speech recognized. Check the model.";
+        if (error instanceof InvalidResponse) return chinese ? "识别结果格式异常，请检查接口和模型" : "Invalid transcription response. Check the endpoint and model.";
+        if (error instanceof javax.net.ssl.SSLException) return chinese ? "安全连接失败，请检查证书" : "TLS failed. Check the certificate.";
+        if (error instanceof IOException) return chinese ? "无法连接语音服务，请检查地址和网络" : "Cannot connect. Check the URL and network.";
+        return chinese ? "语音识别暂时失败" : "Speech recognition failed.";
+    }
+
     enum Stage {
         CONNECT("语音识别服务连接超时"), UPLOAD("语音上传超时"), RESPONSE("等待语音识别结果超时");
 
@@ -65,15 +89,19 @@ final class LiveSpeechClient {
             }
             stage = Stage.RESPONSE;
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) throw new IOException("Speech API returned HTTP " + status);
+            if (status < 200 || status >= 300) {
+                throw AiTranslationClient.httpFailure(connection, status, "Speech API returned HTTP " + status, false);
+            }
             try (InputStream input = connection.getInputStream()) {
                 final String result;
                 try {
-                    result = new JSONObject(read(input)).optString("text", "").trim();
+                    Object text = new JSONObject(read(input)).opt("text");
+                    if (!(text instanceof String)) throw new InvalidResponse("Speech API returned no text field");
+                    result = ((String) text).trim();
                 } catch (org.json.JSONException error) {
-                    throw new IOException("Speech API returned invalid JSON", error);
+                    throw new InvalidResponse("Speech API returned invalid JSON");
                 }
-                if (result.length() > 4096) throw new IOException("Speech API response is too long");
+                if (result.length() > 4096) throw new InvalidResponse("Speech API response is too long");
                 return result;
             }
         } catch (SocketTimeoutException timeout) {
@@ -90,7 +118,7 @@ final class LiveSpeechClient {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         byte[] buffer = new byte[4096];
         for (int count; (count = input.read(buffer)) != -1;) {
-            if (output.size() + count > 64 * 1024) throw new IOException("Speech API response is too large");
+            if (output.size() + count > 64 * 1024) throw new InvalidResponse("Speech API response is too large");
             output.write(buffer, 0, count);
         }
         return output.toString("UTF-8");

@@ -105,16 +105,7 @@ final class AiTranslationClient {
             try (OutputStream out = connection.getOutputStream()) { out.write(payload); }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
-                ServiceHint hint = ServiceHint.NONE;
-                // Only map a known migration code to local guidance. Never retain provider text,
-                // which may echo credentials or comments, and never retry with another protocol.
-                if (status == 400 && AiTranslationSettings.OPENAI.equals(profile.protocol)) {
-                    try (InputStream error = connection.getErrorStream()) {
-                        hint = serviceHint(error);
-                    } catch (IOException ignored) { /* Keep the original HTTP failure. */ }
-                }
-                throw new TranslationException(status, errorMessage(status),
-                        status == 429 ? retryAfter(connection.getHeaderField("Retry-After"), System.currentTimeMillis()) : 0, hint);
+                throw httpFailure(connection, status, errorMessage(status), AiTranslationSettings.OPENAI.equals(profile.protocol));
             }
             String translated;
             try (InputStream in = connection.getInputStream()) {
@@ -429,12 +420,7 @@ final class AiTranslationClient {
 
     static Request request(AiTranslationSettings.Profile profile, String text, String target,
                            AiTranslationSettings.RequestOptions options) throws IOException {
-        return request(profile, new ProtectedText(text), target, options);
-    }
-
-    private static Request request(AiTranslationSettings.Profile profile, ProtectedText protectedText, String target,
-                                   AiTranslationSettings.RequestOptions options) throws IOException {
-        return request(profile, protectedText, target, options, null, null);
+        return request(profile, new ProtectedText(text), target, options, null, null);
     }
 
     private static Request request(AiTranslationSettings.Profile profile, ProtectedText protectedText, String target,
@@ -1085,7 +1071,19 @@ final class AiTranslationClient {
         }
     }
 
-    enum ServiceHint { NONE, USE_RESPONSES }
+    enum ServiceHint { NONE, USE_RESPONSES, QUOTA, MODEL, KEY, RATE_LIMIT }
+
+    static TranslationException httpFailure(HttpURLConnection connection, int status, String message, boolean chat) {
+        ServiceHint hint = ServiceHint.NONE;
+        if (status == 400 || status == 402 || status == 403 || status == 404 || status == 429) {
+            try (InputStream error = connection.getErrorStream()) {
+                hint = serviceHint(error);
+            } catch (IOException ignored) { /* The received HTTP status still applies. */ }
+        }
+        if (hint == ServiceHint.USE_RESPONSES && (!chat || status != 400)) hint = ServiceHint.NONE;
+        long retry = status == 429 ? retryAfter(connection.getHeaderField("Retry-After"), System.currentTimeMillis()) : 0;
+        return new TranslationException(status, message, retry, hint);
+    }
 
     /** Bounded, allowlisted diagnostics: no provider-controlled text escapes this method. */
     static ServiceHint serviceHint(InputStream in) {
@@ -1099,7 +1097,20 @@ final class AiTranslationClient {
                 out.write(buffer, 0, count);
             }
             JSONObject error = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8)).optJSONObject("error");
-            if (error != null && "chat_completions_disabled".equals(error.opt("code"))) return ServiceHint.USE_RESPONSES;
+            if (error == null) return ServiceHint.NONE;
+            if ("chat_completions_disabled".equals(error.opt("code"))) return ServiceHint.USE_RESPONSES;
+            for (String field : new String[]{"code", "type"}) {
+                switch (error.optString(field, "")) {
+                    case "insufficient_quota":
+                    case "insufficient_balance":
+                    case "billing_hard_limit_reached": return ServiceHint.QUOTA;
+                    case "model_not_found":
+                    case "invalid_model":
+                    case "unsupported_model": return ServiceHint.MODEL;
+                    case "invalid_api_key": return ServiceHint.KEY;
+                    case "rate_limit_exceeded": return ServiceHint.RATE_LIMIT;
+                }
+            }
         } catch (IOException | JSONException ignored) { /* Missing or untrusted diagnostics. */ }
         return ServiceHint.NONE;
     }
@@ -1110,12 +1121,42 @@ final class AiTranslationClient {
         final ServiceHint hint;
         final boolean retryable;
 
+        boolean requiresConfiguration() {
+            return status == 401 || status == 402 || status == 403 || status == 404
+                    || hint == ServiceHint.KEY || hint == ServiceHint.MODEL || hint == ServiceHint.QUOTA
+                    || hint == ServiceHint.USE_RESPONSES;
+        }
+
+        String guidance(boolean chinese) {
+            if (hint == ServiceHint.QUOTA || status == 402)
+                return chinese ? "服务额度不足，请检查余额或配额" : "Insufficient quota. Check your balance or quota.";
+            if (hint == ServiceHint.MODEL)
+                return chinese ? "模型不可用，请检查模型 ID 和权限" : "Model unavailable. Check the model ID and permissions.";
+            if (hint == ServiceHint.KEY || status == 401)
+                return chinese ? "鉴权失败，请检查 API Key" : "Authentication failed. Check the API key.";
+            if (status == 403)
+                return chinese ? "没有访问权限，请检查服务和模型权限" : "Access denied. Check service and model permissions.";
+            if (status == 404)
+                return chinese ? "接口或模型不存在，请检查 API 地址和模型 ID" : "Endpoint or model not found. Check the URL and model ID.";
+            if (status == 429 || hint == ServiceHint.RATE_LIMIT)
+                return chinese ? "请求过于频繁，请稍后重试" : "Too many requests. Try again later.";
+            if (status == 408 || status == 504) return chinese ? "服务响应超时" : "Service timed out.";
+            if (status >= 500) return chinese ? "服务暂不可用，请稍后重试" : "Service unavailable. Try again later.";
+            if (status >= 300 && status < 400) return chinese ? "请使用重定向后的 API 地址" : "Use the final API URL.";
+            if (status == 400 || status == 422)
+                return chinese ? "请求参数不受支持，请检查接口和模型" : "Unsupported request. Check the endpoint and model.";
+            if (status == 0 && retryable) return chinese ? "无法连接服务，请检查地址和网络" : "Cannot connect. Check the URL and network.";
+            return null;
+        }
+
         TranslationException(int status, String message, long retryAfterMillis) {
             this(status, message, retryAfterMillis, ServiceHint.NONE);
         }
 
         TranslationException(int status, String message, long retryAfterMillis, ServiceHint hint) {
-            this(status, message, retryAfterMillis, hint, status == 408 || status == 429 || status >= 500 && status <= 599);
+            this(status, message, retryAfterMillis, hint, status == 408
+                    || status == 429 && (hint == ServiceHint.NONE || hint == ServiceHint.RATE_LIMIT)
+                    || status >= 500 && status <= 599);
         }
 
         TranslationException(int status, String message, long retryAfterMillis, ServiceHint hint, boolean retryable) {

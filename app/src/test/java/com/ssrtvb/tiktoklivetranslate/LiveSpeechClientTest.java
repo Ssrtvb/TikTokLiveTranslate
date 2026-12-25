@@ -100,6 +100,57 @@ public final class LiveSpeechClientTest {
         }
     }
 
+    @Test public void quotaAndRateLimitHaveDifferentRecoveryAndSafeMessages() throws Exception {
+        for (String code : new String[]{"insufficient_quota", "rate_limit_exceeded", "unknown_code"}) {
+            String body = "{\"error\":{\"code\":\"" + code + "\",\"message\":\"private diagnostic\"}}";
+            try (LocalServer server = new LocalServer(429, body)) {
+                try {
+                    LiveSpeechClient.transcribe(profile(server.base(), "secret-token"), WAV, 2000);
+                    fail("non-success status should fail");
+                } catch (AiTranslationClient.TranslationException failure) {
+                    boolean quota = "insufficient_quota".equals(code);
+                    assertEquals(quota, failure.requiresConfiguration());
+                    assertEquals(!quota, RetryPolicy.retryable(failure));
+                    String message = LiveSpeechClient.failure(failure, true);
+                    assertTrue(message.contains(quota ? "额度不足" : "请求过于频繁"));
+                    assertFalse(message.contains("private diagnostic"));
+                    assertFalse(message.contains("secret-token"));
+                }
+            }
+        }
+    }
+
+    @Test public void distinguishesMissingModelAndWrongEndpoint() throws Exception {
+        for (String body : new String[]{"{\"error\":{\"code\":\"model_not_found\"}}", "<html>missing</html>"}) {
+            try (LocalServer server = new LocalServer(404, body)) {
+                try {
+                    LiveSpeechClient.transcribe(profile(server.base(), ""), WAV, 2000);
+                    fail("missing model or API should fail");
+                } catch (AiTranslationClient.TranslationException failure) {
+                    assertTrue(failure.requiresConfiguration());
+                    String message = LiveSpeechClient.failure(failure, true);
+                    assertTrue(message.contains(body.startsWith("{") ? "模型不可用" : "API 地址"));
+                }
+            }
+        }
+    }
+
+    @Test public void invalidSuccessBodyDoesNotMasqueradeAsSilence() throws Exception {
+        for (String body : new String[]{"{}", "{\"text\":null}", "{\"text\":[1]}", "invalid"}) {
+            try (LocalServer server = new LocalServer(200, body)) {
+                try {
+                    LiveSpeechClient.transcribe(profile(server.base(), ""), WAV, 2000);
+                    fail("invalid transcript should fail");
+                } catch (IOException error) {
+                    assertTrue(LiveSpeechClient.failure(error, true).contains("格式异常"));
+                }
+            }
+        }
+        try (LocalServer server = new LocalServer(200, "{\"text\":\"\"}")) {
+            assertEquals("", LiveSpeechClient.transcribe(profile(server.base(), ""), WAV, 2000));
+        }
+    }
+
     @Test public void rejectsOversizedSpeechResponse() throws Exception {
         StringBuilder response = new StringBuilder("{\"text\":\"");
         while (response.length() <= 65 * 1024) response.append('x');

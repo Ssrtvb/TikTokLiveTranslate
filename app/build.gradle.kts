@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 import org.gradle.api.tasks.testing.Test
 
@@ -21,6 +22,11 @@ android {
         targetSdk = 36
         versionCode = 15
         versionName = "1.2.2"
+
+        // The injected module runs with TikTok's resources. Keep the short synthetic
+        // “Hello everyone” sample in the module DEX so both loaders can run the probe.
+        val probe = providers.fileContents(layout.projectDirectory.file("samples/hello-everyone.wav")).asBytes.get()
+        buildConfigField("String", "SPEECH_SAMPLE", "\"${Base64.getEncoder().encodeToString(probe)}\"")
         testInstrumentationRunner = "com.ssrtvb.tiktoklivetranslate.LiveTranslationInstrumentation"
     }
     buildFeatures {

@@ -325,12 +325,83 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 AiTranslationSettings.setRevealByCharacter(true);
                 AiTranslationSettings.setRevealDurationMillis(1200);
             });
+            if (Build.VERSION.SDK_INT >= 30) {
+                captionKeyboardAvoidance(geometry, false);
+                captionKeyboardAvoidance(geometry, true);
+            }
             emptyCaptionHistory();
             populatedCaptionHistory();
         } finally {
             geometry.edit().clear().apply();
             ui(() -> check(AiTranslationSettings.importPublic(before), "restore caption options"));
         }
+    }
+
+    @android.annotation.TargetApi(30)
+    private void captionKeyboardAvoidance(android.content.SharedPreferences geometry, boolean savedHistory) throws Exception {
+        android.view.inputmethod.InputMethodManager ime = activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+        int keyboard = android.view.WindowInsets.Type.ime();
+        int softMode = activity.getWindow().getAttributes().softInputMode;
+        geometry.edit().putFloat("live_vertical", 1f).putFloat("cc_vertical", 1f).apply();
+        if (savedHistory) geometry.edit().putFloat("vertical", 1f).putFloat("horizontal", 1f).apply();
+        LiveCaptionPanel panel = uiValue(() -> {
+            activity.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+            AiTranslationSettings.setCaptionOption("seconds", 30);
+            return new LiveCaptionPanel(activity.findViewById(android.R.id.content), "Keyboard test");
+        });
+        try {
+            View live = (View) Reflect.get(panel, "live");
+            View cc = (View) Reflect.get(panel, "cc");
+            await("caption at bottom before typing", () -> panel.getHeight() > 1 && panel.getTranslationY() > dp(200));
+            int originalBottom = uiValue(() -> screenBottom(panel));
+            ui(() -> {
+                activity.composer.setShowSoftInputOnFocus(true);
+                activity.composer.requestFocus();
+                ime.showSoftInput(activity.composer, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            });
+            await("keyboard opens above an unresized root", () -> panel.getRootWindowInsets().isVisible(keyboard)
+                    && panel.getRootWindowInsets().getInsets(keyboard).bottom > dp(80));
+            int keyboardTop = uiValue(() -> screenBottom(panel.getRootView()) - panel.getRootWindowInsets().getInsets(keyboard).bottom);
+            await("live caption clears keyboard", () -> screenBottom(panel) <= keyboardTop - dp(5));
+            ui(live::performClick);
+            await("history fits above keyboard", () -> Reflect.get(panel, "modeAnimator") == null
+                    && !live.isShown() && screenBottom(panel) <= keyboardTop - dp(5));
+            int toolbar = keyboardTop - dp(100);
+            ui(() -> panel.setComposerTop(toolbar));
+            await("dialog input toolbar also avoided", () -> screenBottom(panel) <= toolbar - dp(5));
+            if (savedHistory) {
+                ui(() -> ((View) Reflect.get(panel, "collapse")).performClick());
+                await("folded CC clears the toolbar", () -> cc.isShown() && Reflect.get(panel, "modeAnimator") == null
+                        && screenBottom(panel) <= toolbar - dp(5));
+            }
+            ui(() -> {
+                panel.setComposerTop(Integer.MAX_VALUE);
+                ime.hideSoftInputFromWindow(activity.composer.getWindowToken(), 0);
+            });
+            String surface = savedHistory ? "folded CC" : "first expanded history";
+            await("keyboard closes and " + surface + " returns to the same bottom edge", () ->
+                    !panel.getRootWindowInsets().isVisible(keyboard) && cc.isShown() == savedHistory
+                            && !live.isShown() && Math.abs(screenBottom(panel) - originalBottom) <= 1);
+            check(geometry.getFloat("cc_vertical", 0) == 1f && geometry.getFloat("live_vertical", 0) == 1f,
+                    "temporary avoidance keeps saved live and CC positions");
+            check(savedHistory ? geometry.getFloat("vertical", 0) == 1f : !geometry.contains("vertical"),
+                    "temporary avoidance preserves the user's history position preference");
+        } finally {
+            ui(() -> {
+                ime.hideSoftInputFromWindow(activity.composer.getWindowToken(), 0);
+                activity.composer.setShowSoftInputOnFocus(false);
+                activity.getWindow().setSoftInputMode(softMode);
+                panel.detach();
+                AiTranslationSettings.setCaptionOption("seconds", 1);
+            });
+            geometry.edit().clear().apply();
+        }
+    }
+
+    private static int screenBottom(View view) {
+        int[] xy = new int[2];
+        view.getLocationOnScreen(xy);
+        return xy[1] + view.getHeight();
     }
 
     private void emptyCaptionHistory() throws Exception {
@@ -3977,7 +4048,9 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             try (Socket connection = client) {
                 connection.setSoTimeout((int) WAIT_MS);
                 InputStream in = connection.getInputStream();
-                equal("POST /v1/chat/completions HTTP/1.1", line(in), "real client uses the configured operation URL");
+                String operation = line(in);
+                boolean speech = operation.equals("POST /v1/audio/transcriptions HTTP/1.1");
+                if (!speech) equal("POST /v1/chat/completions HTTP/1.1", operation, "real client uses the configured operation URL");
                 Map<String, String> headers = new LinkedHashMap<>();
                 String line;
                 while (!(line = line(in)).isEmpty()) {
@@ -3994,6 +4067,18 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                     int next = in.read(bytes, count, length - count);
                     if (next < 0) throw new IOException("Truncated mock request");
                     count += next;
+                }
+                if (speech) {
+                    String form = new String(bytes, StandardCharsets.ISO_8859_1);
+                    check(form.contains("test-asr") && form.contains("RIFF") && form.contains("WAVEfmt ")
+                            && bytes.length > 32000, "model test uploads the bundled WAV with the speech model ID");
+                    byte[] answer = new JSONObject().put("text", "hello from mock").toString().getBytes(StandardCharsets.UTF_8);
+                    OutputStream reply = connection.getOutputStream();
+                    reply.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                            + answer.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    reply.write(answer);
+                    reply.flush();
+                    return;
                 }
                 JSONObject request = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
                 equal("test-translation-model", request.getString("model"), "configured model is used");

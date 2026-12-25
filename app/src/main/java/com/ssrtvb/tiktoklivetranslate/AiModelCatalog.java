@@ -138,8 +138,7 @@ final class AiModelCatalog {
         try {
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
-                throw new AiTranslationClient.TranslationException(status, "Could not fetch models (HTTP " + status + ")",
-                        status == 429 ? AiTranslationClient.retryAfter(connection.getHeaderField("Retry-After"), System.currentTimeMillis()) : 0);
+                throw AiTranslationClient.httpFailure(connection, status, "Could not fetch models (HTTP " + status + ")", false);
             }
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (InputStream input = connection.getInputStream()) {

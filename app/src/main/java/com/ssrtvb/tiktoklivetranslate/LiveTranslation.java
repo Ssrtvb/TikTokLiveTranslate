@@ -148,6 +148,16 @@ final class LiveTranslation {
                 && (!focused || view.hasFocus()) && view.getGlobalVisibleRect(bounds);
     }
 
+    static TranslationDispatcher.Cancelable speechTest(AiTranslationSettings.Profile profile, Callback callback) {
+        return REQUESTS.submit("speech-test:" + profile.fingerprint(), true, () -> true,
+                LiveSpeechClient.TIMEOUT_MILLIS, remaining -> {
+                    byte[] sample = android.util.Base64.decode(BuildConfig.SPEECH_SAMPLE, android.util.Base64.DEFAULT);
+                    String text = LiveSpeechClient.transcribe(profile, sample, (int) remaining);
+                    if (text.isEmpty()) throw new LiveSpeechClient.EmptyTranscript();
+                    return text;
+                }, callback::completed);
+    }
+
     static TranslationDispatcher.Cancelable translateTest(AiTranslationSettings.Profile profile,
             String text, String target, Callback callback) {
         AtomicBoolean active = new AtomicBoolean(true);
@@ -213,7 +223,7 @@ final class LiveTranslation {
             catch (AiTranslationClient.TranslationException failure) {
                 AiTranslationSettings.Profile active = AiTranslationSettings.active(outgoing);
                 // Apply throttling even if the row was recycled and its callback was cancelled.
-                if (failure.status == 429 && active != null && profile != null
+                if (failure.status == 429 && failure.retryable && active != null && profile != null
                         && active.fingerprint().equals(profile.fingerprint())
                         && options.fingerprint().equals(AiTranslationSettings.requestOptions().fingerprint())) {
                     REQUESTS.pauseIncoming(Math.max(1000, failure.retryAfterMillis));
@@ -1328,26 +1338,33 @@ final class LiveTranslation {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
     static void toast(Context context, String text) { Toast.makeText(context, text, Toast.LENGTH_SHORT).show(); }
+
     private static String incomingFailure(Context context, Throwable error) {
-        if (error instanceof SocketTimeoutException) return label(context, "翻译超时", "Translation timed out");
-        if (error instanceof java.util.concurrent.RejectedExecutionException) {
+        return failureMessage(context, error, false);
+    }
+
+    static String failureMessage(Context context, Throwable error, boolean draft) {
+        if (error instanceof SocketTimeoutException) return draft
+                ? label(context, "翻译超时，原文已保留", "Translation timed out; your draft is unchanged")
+                : label(context, "翻译超时", "Translation timed out");
+        if (!draft && error instanceof java.util.concurrent.RejectedExecutionException) {
             return label(context, "翻译繁忙", "Translation busy");
         }
         if (error instanceof AiTranslationClient.TranslationException) {
-            int status = ((AiTranslationClient.TranslationException) error).status;
-            if (status == 429) return label(context, "翻译服务限流", "Translation rate limited");
-            if (status == 401 || status == 403) return label(context, "翻译服务授权失败", "Translation authorization failed");
+            AiTranslationClient.TranslationException failure = (AiTranslationClient.TranslationException) error;
+            int status = failure.status;
+            if (failure.hint == AiTranslationClient.ServiceHint.QUOTA || status == 402)
+                return label(context, "翻译服务额度不足", "Translation quota exhausted");
+            if (failure.hint == AiTranslationClient.ServiceHint.MODEL || status == 404)
+                return label(context, "翻译接口或模型不可用", "Translation endpoint or model unavailable");
+            if (failure.hint == AiTranslationClient.ServiceHint.KEY || status == 401 || status == 403) return draft
+                    ? label(context, "请检查 AI 密钥和访问权限", "Check the AI key and access permissions")
+                    : label(context, "翻译服务授权失败", "Translation authorization failed");
+            if (failure.hint == AiTranslationClient.ServiceHint.RATE_LIMIT || status == 429) return draft
+                    ? label(context, "AI 服务请求过多，请稍后重试", "AI service rate limit; try again later")
+                    : label(context, "翻译服务限流", "Translation rate limited");
         }
-        return label(context, "翻译失败", "Translation failed");
-    }
-
-    static String failure(Context context, Throwable error) {
-        if (error instanceof SocketTimeoutException) return label(context, "翻译超时，原文已保留", "Translation timed out; your draft is unchanged");
-        if (error instanceof AiTranslationClient.TranslationException) {
-            int status = ((AiTranslationClient.TranslationException) error).status;
-            if (status == 429) return label(context, "AI 服务请求过多，请稍后重试", "AI service rate limit; try again later");
-            if (status == 401 || status == 403) return label(context, "请检查 AI 密钥和访问权限", "Check the AI key and access permissions");
-        }
-        return label(context, "翻译失败，原文已保留", "Translation failed; your draft is unchanged");
+        return draft ? label(context, "翻译失败，原文已保留", "Translation failed; your draft is unchanged")
+                : label(context, "翻译失败", "Translation failed");
     }
 }

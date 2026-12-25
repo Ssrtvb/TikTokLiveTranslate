@@ -185,7 +185,7 @@ final class LiveAudioCaptions {
 
     private static void startReader(Session session) {
         synchronized (session) {
-            if (!isCurrent(session) || session.readerRunning || session.streamUrl == null) return;
+            if (!isCurrent(session) || session.paused || session.readerRunning || session.streamUrl == null) return;
             session.readerRunning = true;
         }
         Thread worker = new Thread(() -> readLive(session), "tlt-live-audio-" + session.roomId);
@@ -196,6 +196,7 @@ final class LiveAudioCaptions {
     private static void readLive(Session session) {
         HttpURLConnection connection = null;
         MediaCodec decoder = null;
+        boolean ready = false;
         try {
             if (!isCurrent(session)) return;
             connection = (HttpURLConnection) new URL(session.streamUrl).openConnection();
@@ -212,12 +213,11 @@ final class LiveAudioCaptions {
             int response = connection.getResponseCode();
             if (response < 200 || response >= 300) throw new IOException("LIVE stream HTTP " + response);
             if (!isCurrent(session)) return;
-            boolean ready = false;
             try (InputStream input = connection.getInputStream()) {
                 LiveFlvReader reader = new LiveFlvReader(input, session.speakers);
                 session.speakers.reset();
                 byte[] frame;
-                while (isCurrent(session) && (frame = reader.nextAacFrame()) != null) {
+                while (isCurrent(session) && !session.paused && (frame = reader.nextAacFrame()) != null) {
                     byte[] config = reader.audioSpecificConfig();
                     if (config == null) continue;
                     if (decoder == null || !Arrays.equals(config, session.decoderConfig)) {
@@ -239,7 +239,9 @@ final class LiveAudioCaptions {
                         ready = true;
                         RuntimeLog.log("LIVE audio captions: AAC decoder ready rate=" + reader.sampleRate()
                                 + " channels=" + reader.channelCount());
-                        session.update(panel -> panel.setConnected(true));
+                        session.update(panel -> {
+                            if (!session.paused) panel.setConnected(true);
+                        });
                     }
                 }
             }
@@ -248,7 +250,14 @@ final class LiveAudioCaptions {
                 RuntimeLog.log("LIVE audio captions: stream ended (" + error.getClass().getSimpleName() + ")");
             }
         } finally {
-            if (isCurrent(session)) session.update(panel -> panel.setConnected(false));
+            if (isCurrent(session) && !session.paused) {
+                boolean hadAudio = ready;
+                session.update(panel -> {
+                    if (session.paused) return;
+                    panel.setConnected(false);
+                    if (!hadAudio) panel.setStatus("直播音轨连接失败，正在重试…", true);
+                });
+            }
             session.finishStream();
             if (decoder != null) try { decoder.stop(); decoder.release(); } catch (Throwable ignored) { }
             if (connection != null) connection.disconnect();
@@ -256,7 +265,7 @@ final class LiveAudioCaptions {
                 if (session.liveConnection == connection) session.liveConnection = null;
             }
             synchronized (session) { session.readerRunning = false; }
-            if (isCurrent(session)) {
+            if (isCurrent(session) && !session.paused) {
                 long delay = Math.min(15000, 1000L << Math.min(4, session.reconnects++));
                 MAIN.postDelayed(() -> refreshAndReconnect(session), delay);
             }
@@ -407,6 +416,21 @@ final class LiveAudioCaptions {
         }
     }
 
+    // TikTok may put its composer in a separate dialog with its own IME insets.
+    static void composerChanged(View input, View top) {
+        Session session = current;
+        if (session == null || session.panel == null || input == null) return;
+        if (top == null) {
+            if (session.composer.get() != input) return;
+            session.composer.clear();
+            session.panel.setComposerTop(Integer.MAX_VALUE);
+        } else {
+            if (session.composer.get() != input) session.composer = new WeakReference<>(input);
+            top.getLocationOnScreen(session.composerLocation);
+            session.panel.setComposerTop(session.composerLocation[1]);
+        }
+    }
+
     private static void attachPanel(Session session, String initialStatus) {
         MAIN.post(() -> {
             if (!isCurrent(session)) return;
@@ -430,10 +454,14 @@ final class LiveAudioCaptions {
         final String streamUrl, identity;
         final boolean translate;
         final LiveCaptionPipeline pipeline;
-        volatile boolean cancelled;
+        volatile boolean cancelled, paused;
+        private volatile AiTranslationClient.TranslationException blockedTranslation;
+        private long nextSpeechRequest;
         volatile boolean readerRunning;
         volatile HttpURLConnection liveConnection;
         LiveCaptionPanel panel;
+        WeakReference<View> composer = new WeakReference<>(null);
+        final int[] composerLocation = new int[2];
         volatile byte[] decoderConfig;
         volatile int reconnects;
         volatile int resamplePhase;
@@ -457,14 +485,22 @@ final class LiveAudioCaptions {
             translate = translation != null;
             pipeline = new LiveCaptionPipeline(
                     wav -> {
+                        if (paused || android.os.SystemClock.elapsedRealtime() < nextSpeechRequest) return "";
                         if (!hasTranscript) update(panel -> panel.setRecognizing(true));
-                        String text = LiveSpeechClient.transcribe(speech, wav, 20000);
+                        String text = LiveSpeechClient.transcribe(speech, wav, LiveSpeechClient.TIMEOUT_MILLIS);
                         if (!hasTranscript && text.isEmpty()) update(panel -> panel.setRecognizing(false));
                         return text;
                     },
-                    translate ? (text, speaker, context, remaining) ->
-                            AiTranslationClient.translateCaption(translation, text, speaker, context,
-                                    target, options, remaining) : null,
+                    translate ? (text, speaker, context, remaining) -> {
+                        if (blockedTranslation != null) throw blockedTranslation;
+                        try {
+                            return AiTranslationClient.translateCaption(translation, text, speaker, context,
+                                    target, options, remaining);
+                        } catch (AiTranslationClient.TranslationException failure) {
+                            if (failure.requiresConfiguration()) blockedTranslation = failure;
+                            throw failure;
+                        }
+                    } : null,
                     AiTranslationSettings.concurrency(), options.timeoutMillis(), this);
         }
 
@@ -519,14 +555,21 @@ final class LiveAudioCaptions {
 
         @Override public void recognitionFailed(Exception error) {
             if (!isCurrent(this)) return;
-            if (error instanceof LiveSpeechClient.Timeout) {
-                LiveSpeechClient.Stage stage = ((LiveSpeechClient.Timeout) error).stage;
-                RuntimeLog.log("LIVE audio captions: transcription failed (timeout: " + stage.name() + ")");
-                update(panel -> panel.recognitionFailed(stage.message));
-                return;
+            String message = LiveSpeechClient.failure(error, true);
+            if (error instanceof AiTranslationClient.TranslationException) {
+                AiTranslationClient.TranslationException failure = (AiTranslationClient.TranslationException) error;
+                if (failure.requiresConfiguration()) {
+                    paused = true;
+                    pipeline.close();
+                    update(panel -> panel.setStatus("识别已暂停 · " + message, true));
+                    return;
+                }
+                if (failure.status == 429) {
+                    nextSpeechRequest = android.os.SystemClock.elapsedRealtime() + Math.max(5000L, failure.retryAfterMillis);
+                }
             }
             RuntimeLog.log("LIVE audio captions: transcription failed (" + error.getClass().getSimpleName() + ")");
-            update(panel -> panel.recognitionFailed("语音识别暂时失败"));
+            update(panel -> panel.recognitionFailed(message));
         }
 
         @Override public void recognized(long id, String source, String speaker) {
@@ -542,10 +585,18 @@ final class LiveAudioCaptions {
 
         @Override public void translated(long id, String target, Throwable error) {
             if (!isCurrent(this)) return;
-            if (error != null) {
-                RuntimeLog.log("LIVE audio captions: translation failed (" + error.getClass().getSimpleName() + ")");
+            if (error == null) {
+                update(panel -> panel.finishTranslation(id, target));
+                return;
             }
-            update(panel -> panel.finishTranslation(id, error == null ? target : ""));
+            String detail = null;
+            if (error instanceof AiTranslationClient.TranslationException) {
+                detail = ((AiTranslationClient.TranslationException) error).guidance(true);
+            } else if (error instanceof java.net.SocketTimeoutException) {
+                detail = "翻译超时";
+            }
+            String reason = detail == null ? "翻译暂时失败" : "翻译 · " + detail;
+            update(panel -> panel.finishTranslation(id, "", reason));
         }
 
         void showError(String value) { update(panel -> panel.setStatus(value, true)); }

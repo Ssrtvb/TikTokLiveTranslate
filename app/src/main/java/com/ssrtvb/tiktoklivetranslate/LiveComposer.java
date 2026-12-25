@@ -312,6 +312,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     void unwatch() {
+        LiveAudioCaptions.composerChanged(input.get(), null);
         ViewTreeObserver previous = observer.get();
         if (previous != null && previous.isAlive()) previous.removeOnPreDrawListener(this);
         observer.clear();
@@ -362,6 +363,8 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
             toolbar.stop();
             if (busy) cancel();
         }
+        View boundary = toolbar.isShown() && toolbar.getHeight() > 0 ? toolbar : edit;
+        LiveAudioCaptions.composerChanged(edit, visible && edit.hasFocus() ? boundary : null);
         return true;
     }
 
@@ -466,7 +469,10 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                         draft.cancelPending();
                         return;
                     }
-                    if (error != null) { toast(current.getContext(), failure(current.getContext(), error)); return; }
+                    if (error != null) {
+                        toast(current.getContext(), failureMessage(current.getContext(), error, true));
+                        return;
+                    }
                     String translated = prefix + value;
                     if (!draft.accept(original, current.getText().toString(), translated)) return;
                     if (original.equals(translated)) {
