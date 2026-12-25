@@ -482,12 +482,29 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         LinearLayout fields = ui.card(page);
         page.option(fields, t("译文字号", "Translation text size"), this::chooseTranslationTextSize,
                 () -> AiTranslationSettings.translationTextSizePercent() + "%");
-        page.option(fields, t("译文颜色", "Translation color"), this::editTranslationColor,
-                () -> AiTranslationSettings.translationColor().isEmpty() ? t("默认", "Default") : AiTranslationSettings.translationColor());
+        EditText color = addColorControls(page, AiTranslationSettings.translationColor(), "",
+                t("译文颜色", "Translation color"), sample);
         LinearLayout reset = ui.card(page);
         ((LayoutParams) reset.getLayoutParams()).topMargin = dp(16);
         navigation(reset, t("恢复默认样式", "Reset style"), () -> {
-            if (save(AiTranslationSettings::resetCommentStyle)) toast(t("已恢复默认样式", "Style reset"));
+            if (save(AiTranslationSettings::resetCommentStyle)) {
+                color.setText("");
+                page.refresh();
+                toast(t("已恢复默认样式", "Style reset"));
+            }
+        });
+        ui.button(page, t("保存", "Save"), () -> {
+            String normalized;
+            try { normalized = TranslationAppearance.normalizeColor(color.getText().toString()); }
+            catch (IllegalArgumentException error) {
+                color.setError(t("请输入 #RRGGBB 格式的颜色", "Enter a color in #RRGGBB format"));
+                color.requestFocus();
+                return;
+            }
+            if (save(() -> AiTranslationSettings.setTranslationColor(normalized))) {
+                color.setText(normalized);
+                page.refresh();
+            }
         });
         ui.openPage(t("评论外观", "Comment appearance"), page);
     }
@@ -896,11 +913,6 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         ui.openPage(t("翻译提示词", "Translation prompt"), page);
     }
 
-    private void editTranslationColor() {
-        editColor(t("译文颜色", "Translation color"), AiTranslationSettings.translationColor(), "",
-                AiTranslationSettings::setTranslationColor);
-    }
-
     private void editColor(String title, String current, String fallback, Consumer<String> apply) {
         LinearLayout page = ui.column();
         page.setPadding(0, dp(8), 0, 0);
@@ -916,7 +928,24 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         LayoutParams previewParams = (LayoutParams) preview.getLayoutParams();
         previewParams.setMargins(dp(16), dp(4), dp(16), dp(12));
         preview.setLayoutParams(previewParams);
+        EditText hex = addColorControls(page, current, fallback, title, preview);
+        ui.button(page, t("保存", "Save"), () -> {
+            String normalized;
+            try { normalized = TranslationAppearance.normalizeColor(hex.getText().toString()); }
+            catch (IllegalArgumentException error) {
+                hex.setError(t("请输入 #RRGGBB 格式的颜色", "Enter a color in #RRGGBB format"));
+                hex.requestFocus();
+                return;
+            }
+            if (save(() -> apply.accept(normalized))) ui.closePage();
+        });
+        ui.openPage(title, page);
+    }
+
+    private EditText addColorControls(LinearLayout page, String current, String fallback,
+                                      String title, TextView preview) {
         LinearLayout fields = ui.card(page);
+        ui.header(fields, title);
         EditText hex = ui.field(fields, t("自定义 HEX 颜色", "Custom HEX color"), current, false, false);
         hex.setHint("#RRGGBB");
         // Let an eight-digit pasted color remain visible so validation can reject it,
@@ -950,7 +979,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             catch (IllegalArgumentException error) { return; }
             hex.setError(null);
             int color = TranslationAppearance.resolveColor(normalized.isEmpty() ? fallback : normalized);
-            preview.setTextColor(color);
+            applyColorPreview(preview, color);
             picker.setColor(color);
             for (int i = 0; i < colors.length; i++) {
                 TextView preset = presets[i];
@@ -968,17 +997,33 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         };
         hex.addTextChangedListener(watcher(refreshPreview));
         refreshPreview.run();
-        ui.button(page, t("保存", "Save"), () -> {
-            String normalized;
-            try { normalized = TranslationAppearance.normalizeColor(hex.getText().toString()); }
-            catch (IllegalArgumentException error) {
-                hex.setError(t("请输入 #RRGGBB 格式的颜色", "Enter a color in #RRGGBB format"));
-                hex.requestFocus();
-                return;
-            }
-            if (save(() -> apply.accept(normalized))) ui.closePage();
-        });
-        ui.openPage(title, page);
+        return hex;
+    }
+
+    private static void applyColorPreview(TextView preview, int color) {
+        CharSequence value = preview.getText();
+        if (!(value instanceof Spanned)) {
+            preview.setTextColor(color);
+            return;
+        }
+        Spanned text = (Spanned) value;
+        ForegroundColorSpan[] spans = text.getSpans(0, text.length(), ForegroundColorSpan.class);
+        ForegroundColorSpan latest = null;
+        int latestStart = -1;
+        for (ForegroundColorSpan span : spans) {
+            int start = text.getSpanStart(span);
+            if (start > latestStart) { latest = span; latestStart = start; }
+        }
+        if (latest == null) {
+            preview.setTextColor(color);
+            return;
+        }
+        SpannableStringBuilder updated = new SpannableStringBuilder(text);
+        int end = updated.getSpanEnd(latest);
+        int flags = updated.getSpanFlags(latest);
+        updated.removeSpan(latest);
+        updated.setSpan(new ForegroundColorSpan(color), latestStart, end, flags);
+        preview.setText(updated);
     }
 
     private TextView colorPreset(String name, int color, Runnable pick) {
@@ -1138,8 +1183,12 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             url.addTextChangedListener(watcher(updateKeyHint));
             if (protocol != null) protocol.addTextChangedListener(watcher(updateKeyHint));
         }
-        TextView model = navigation(fields, t("模型", "Model"), () -> { });
-        model.setText(draft.model.isEmpty() ? t("选择", "Select") : draft.model);
+        TextView model = speech ? null : navigation(fields, t("模型", "Model"), () -> { });
+        EditText speechModel = speech
+                ? ui.field(fields, t("语音识别模型 ID", "Speech recognition model ID"), draft.model, false, false)
+                : null;
+        if (speechModel != null) speechModel.setHint(t("填写服务商支持的语音转文字模型", "Enter a speech-to-text model supported by your provider"));
+        if (model != null) model.setText(draft.model.isEmpty() ? t("选择", "Select") : draft.model);
         EditText ua = ui.field(fields, "User-Agent", draft.ua, false, false);
         ua.setHint(t("默认", "Default"));
         Runnable sync = () -> {
@@ -1147,6 +1196,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             draft.url = url.getText().toString().trim();
             draft.key = key.getText().toString().trim();
             draft.ua = ua.getText().toString().trim();
+            if (speechModel != null) draft.model = speechModel.getText().toString().trim();
         };
         if (protocol != null) ((View) protocol.getParent()).setOnClickListener(Safe.click("settings", view ->
                 choose(t("接口协议", "Protocol"), PROTOCOLS, PROTOCOL_NAMES, draft.protocol, value -> {
@@ -1156,9 +1206,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                     draft.protocol = value;
                     protocol.setText(protocolName(value));
                 })));
-        ((View) model.getParent()).setOnClickListener(Safe.click("settings", view -> {
+        if (model != null) ((View) model.getParent()).setOnClickListener(Safe.click("settings", view -> {
             sync.run();
-            if (speech && !validSpeechUrl(draft, url)) return;
             models(draft, value -> {
                 draft.model = value;
                 model.setText(value);

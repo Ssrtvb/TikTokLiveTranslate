@@ -83,7 +83,6 @@ final class LiveTranslationSettingsChecks {
                 animationStateCaptured = true;
                 saving.setBoolean(null, true);
                 click(page(), "评论外观");
-                click(page(), "译文颜色");
                 input(page(), "自定义 HEX 颜色").clearFocus();
                 activity.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(
                         activity.getWindow().getDecorView().getWindowToken(), 0);
@@ -718,17 +717,15 @@ final class LiveTranslationSettingsChecks {
                 equal("https://api.openai.com/v1", input(page(), "API 地址").getText().toString(), "speech defaults to OpenAI");
                 input(page(), "配置名称").setText("Speech fixture");
                 input(page(), "API 地址").setText("http://127.0.0.1:1/v1/audio/transcriptions");
-                click(page(), "模型");
-                click(nativeSheet(), "自定义模型 ID");
-                first(nativeSheet(), EditText.class).setText("test-asr");
-                click(nativeSheet(), "保存");
+                check(textViews(page(), "模型", true).isEmpty(), "speech profile has no model discovery picker");
+                input(page(), "语音识别模型 ID").setText("test-asr");
                 click(page(), "保存");
                 onlyText(page(), "Speech fixture");
                 activity.onBackPressed();
                 click(page(), "直播音频字幕");
                 click(page(), "语音识别模型");
                 click(nativeSheet(), "Speech fixture");
-                equal("test-asr", AiTranslationSettings.activeSpeech().model, "speech model chosen");
+                equal("test-asr", AiTranslationSettings.activeSpeech().model, "speech model entered directly");
                 equal("http://127.0.0.1:1/v1", AiTranslationSettings.activeSpeech().baseUrl, "single endpoint suffix");
                 equal("ui-incoming-choice", AiTranslationSettings.active().id, "speech settings preserve incoming model");
                 equal("ui-outgoing-choice", AiTranslationSettings.active(true).id, "speech settings preserve outgoing model");
@@ -1457,7 +1454,6 @@ final class LiveTranslationSettingsChecks {
                 activity.translationUi().closeSheet();
                 activity.onBackPressed();
                 click(page(), "评论外观");
-                click(page(), "译文颜色");
             });
             await("translation color editor opens", () -> !textViews(page(), "自定义 HEX 颜色", true).isEmpty());
             ui(() -> {
@@ -1471,28 +1467,26 @@ final class LiveTranslationSettingsChecks {
                 equal(originalColor, hex.getText().toString(), "color editor opens the stored value");
                 colorSlidersMatch(page(), TranslationAppearance.resolveColor(originalColor));
                 hex.setText("#12abef");
-                TextView preview = onlyText(page(), "译文预览：欢迎来到直播间！ @viewer");
-                equal(0xff12abef, preview.getCurrentTextColor(), "custom color previews immediately");
+                equal(0xff12abef, commentPreviewColor(page()), "custom color previews immediately");
                 colorSlidersMatch(page(), 0xff12abef);
                 equal(originalColor, AiTranslationSettings.translationColor(), "color preview does not save before confirmation");
                 setColorChannel(page(), "红色 R", 52);
                 setColorChannel(page(), "绿色 G", 86);
                 setColorChannel(page(), "蓝色 B", 120);
                 equal("#345678", hex.getText().toString(), "RGB picker updates the HEX editor through real user actions");
-                equal(0xff345678, preview.getCurrentTextColor(), "RGB picker updates the preview immediately");
+                equal(0xff345678, commentPreviewColor(page()), "RGB picker updates the preview immediately");
                 colorSlidersMatch(page(), 0xff345678);
                 equal(originalColor, AiTranslationSettings.translationColor(), "RGB changes wait for Save");
                 activity.onBackPressed();
                 equal(originalColor, AiTranslationSettings.translationColor(), "Back discards RGB picker changes");
-                click(page(), "译文颜色");
+                click(page(), "评论外观");
                 hex = input(page(), "自定义 HEX 颜色");
                 equal(originalColor, hex.getText().toString(), "cancelled RGB changes do not reappear");
                 colorSlidersMatch(page(), TranslationAppearance.resolveColor(originalColor));
                 hex.setText("#12abef");
                 click(page(), "保存");
                 equal("#12ABEF", AiTranslationSettings.translationColor(), "custom color saves in canonical HEX form");
-                onlyText(clickable(onlyText(page(), "译文颜色")), "#12ABEF");
-                click(page(), "译文颜色");
+                equal("#12ABEF", input(page(), "自定义 HEX 颜色").getText().toString(), "saved color remains visible inline");
                 hex = input(page(), "自定义 HEX 颜色");
                 equal("#12ABEF", hex.getText().toString(), "saved custom color reopens");
                 colorSlidersMatch(page(), 0xff12abef);
@@ -1506,7 +1500,7 @@ final class LiveTranslationSettingsChecks {
                 equal("#12ABEF", AiTranslationSettings.translationColor(), "alpha input leaves the saved color unchanged");
                 click(page(), "暖黄");
                 equal("#FFD166", hex.getText().toString(), "preset fills the HEX editor");
-                equal(0xffffd166, onlyText(page(), "译文预览：欢迎来到直播间！ @viewer").getCurrentTextColor(),
+                equal(0xffffd166, commentPreviewColor(page()),
                         "preset previews immediately");
                 colorSlidersMatch(page(), 0xffffd166);
                 check(clickable(onlyText(page(), "暖黄")).isSelected(), "chosen color preset has its selected state");
@@ -1516,29 +1510,26 @@ final class LiveTranslationSettingsChecks {
             ui(() -> {
                 click(page(), "保存");
                 equal("#FFD166", AiTranslationSettings.translationColor(), "color preset saves");
-                click(page(), "译文颜色");
                 input(page(), "自定义 HEX 颜色").setText("#FF9FC9");
                 colorSlidersMatch(page(), 0xffff9fc9);
                 activity.onBackPressed();
                 equal("#FFD166", AiTranslationSettings.translationColor(), "Back discards color edits");
-                click(page(), "译文颜色");
+                click(page(), "评论外观");
                 click(page(), "淡紫");
                 equal("#C4B5FD", input(page(), "自定义 HEX 颜色").getText().toString(), "lavender preset fills HEX");
                 colorSlidersMatch(page(), 0xffc4b5fd);
-                equal(0xffc4b5fd, onlyText(page(), "译文预览：欢迎来到直播间！ @viewer").getCurrentTextColor(),
+                equal(0xffc4b5fd, commentPreviewColor(page()),
                         "lavender preset updates the preview");
                 check(onlyText(page(), "淡紫").isSelected(), "lavender preset is selected");
                 equal("#FFD166", AiTranslationSettings.translationColor(), "lavender selection waits for Save");
                 click(page(), "保存");
                 equal("#C4B5FD", AiTranslationSettings.translationColor(), "lavender preset saves");
-                click(page(), "译文颜色");
                 check(onlyText(page(), "淡紫").isSelected(), "saved lavender preset reopens selected");
                 click(page(), "默认（浅蓝）");
                 equal("", input(page(), "自定义 HEX 颜色").getText().toString(), "default preset keeps the empty override");
                 colorSlidersMatch(page(), TranslationAppearance.resolveColor(""));
                 click(page(), "保存");
                 equal("", AiTranslationSettings.translationColor(), "default color clears the custom override");
-                onlyText(clickable(onlyText(page(), "译文颜色")), "默认");
             });
         } finally {
             ui(() -> {
@@ -1550,6 +1541,45 @@ final class LiveTranslationSettingsChecks {
                 equal(originalColor, AiTranslationSettings.translationColor(), "original color restored after checks");
             });
         }
+    }
+
+    private static int commentPreviewColor(View root) {
+        if (root instanceof TextView && !(root instanceof EditText)) {
+            TextView preview = (TextView) root;
+            CharSequence value = preview.getText();
+            if (value instanceof android.text.Spanned && value.toString().contains("Alex")) {
+                android.text.Spanned text = (android.text.Spanned) value;
+                android.text.style.ForegroundColorSpan[] spans = text.getSpans(0, text.length(),
+                        android.text.style.ForegroundColorSpan.class);
+                int translationStart = text.toString().lastIndexOf('\n');
+                int latestStart = translationStart - 1;
+                int color = 0;
+                for (android.text.style.ForegroundColorSpan span : spans) {
+                    int start = text.getSpanStart(span);
+                    if (start >= translationStart && start > latestStart) {
+                        latestStart = start;
+                        color = span.getForegroundColor();
+                    }
+                }
+                check(latestStart >= translationStart, "comment preview exposes its translation color: " + value);
+                return color;
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                View child = group.getChildAt(index);
+                if (child instanceof TextView && !(child instanceof EditText)
+                        && ((TextView) child).getText().toString().contains("Alex")) {
+                    return commentPreviewColor(child);
+                }
+                if (child instanceof ViewGroup) {
+                    try { return commentPreviewColor(child); }
+                    catch (AssertionError ignored) { }
+                }
+            }
+        }
+        throw new AssertionError("comment preview text is present");
     }
 
     private static void colorSlidersMatch(View root, int color) {
