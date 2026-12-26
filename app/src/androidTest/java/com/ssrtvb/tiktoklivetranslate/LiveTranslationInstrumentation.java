@@ -329,6 +329,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 captionKeyboardAvoidance(geometry, false);
                 captionKeyboardAvoidance(geometry, true);
             }
+            captionSideEdges(geometry);
             emptyCaptionHistory();
             populatedCaptionHistory();
         } finally {
@@ -396,6 +397,75 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             });
             geometry.edit().clear().apply();
         }
+    }
+
+    private void captionSideEdges(android.content.SharedPreferences geometry) throws Exception {
+        View root = activity.findViewById(android.R.id.content);
+        LiveCaptionPanel panel = uiValue(() -> {
+            AiTranslationSettings.setCaptionOption("seconds", 30);
+            return new LiveCaptionPanel(activity.findViewById(android.R.id.content), "Ready");
+        });
+        try {
+            View live = (View) Reflect.get(panel, "live");
+            await("short live caption fits its text", () -> panel.getWidth() > 1 && panel.getWidth() < root.getWidth() / 2);
+            dragToCaptionEdge(panel, live, root, false);
+            ui(() -> panel.append(1, "A much longer caption should wrap and stay at the chosen edge when the next sentence arrives.", false, null, false));
+            await("long caption stays left and leaves room to drag", () -> panel.getWidth() > root.getWidth() / 2
+                    && panel.getX() <= dp(4) && panel.getWidth() <= Math.max(dp(224), root.getWidth() - dp(64)));
+            dragToCaptionEdge(panel, live, root, true);
+            captionTap(live);
+            View handle = (View) Reflect.get(panel, "handle");
+            await("history ready for a sideways drag", () -> handle.isShown() && Reflect.get(panel, "modeAnimator") == null);
+            ui(() -> check(root.getWidth() - panel.getX() - panel.getWidth() <= dp(4), "history follows live caption to right edge"));
+            dragToCaptionEdge(panel, handle, root, false);
+            dragToCaptionEdge(panel, handle, root, true);
+            captionDrag(handle, 0, -dp(48));
+            int historyBottom = uiValue(() -> screenBottom(panel));
+            captionTap((View) Reflect.get(panel, "collapse"));
+            View cc = (View) Reflect.get(panel, "cc");
+            await("CC ready for a sideways drag", () -> cc.isShown() && Reflect.get(panel, "modeAnimator") == null);
+            ui(() -> check(root.getWidth() - panel.getX() - panel.getWidth() <= dp(4)
+                    && Math.abs(screenBottom(panel) - historyBottom) <= 1, "CC follows the moved history card"));
+            dragToCaptionEdge(panel, cc, root, false);
+            captionDrag(cc, 0, dp(72));
+            int ccBottom = uiValue(() -> screenBottom(panel));
+            captionTap(cc);
+            await("history reopens at the dragged CC", () -> handle.isShown() && Reflect.get(panel, "modeAnimator") == null
+                    && panel.getX() <= dp(4) && Math.abs(screenBottom(panel) - ccBottom) <= 1);
+            ui(() -> uiOutsideTap(panel));
+            await("live follows CC after closing history", () -> live.isShown() && Reflect.get(panel, "modeAnimator") == null
+                    && panel.getX() <= dp(4) && Math.abs(screenBottom(panel) - ccBottom) <= 1);
+            captionDrag(live, dp(30), -dp(24), true);
+            float center = uiValue(() -> panel.getX() + panel.getWidth() / 2f);
+            int bottom = uiValue(() -> screenBottom(panel));
+            ui(() -> panel.append(2, "Short", false, null, false));
+            await("shorter live line stays anchored", () -> panel.getWidth() < root.getWidth() / 2
+                    && Math.abs(panel.getX() + panel.getWidth() / 2f - center) <= 1 && Math.abs(screenBottom(panel) - bottom) <= 1);
+            captionTap(live);
+            await("history stays anchored away from edges", () -> handle.isShown() && Reflect.get(panel, "modeAnimator") == null
+                    && Math.abs(panel.getX() + panel.getWidth() / 2f - center) <= 1 && Math.abs(screenBottom(panel) - bottom) <= 1);
+        } finally {
+            ui(() -> {
+                panel.detach();
+                AiTranslationSettings.setCaptionOption("seconds", 1);
+            });
+            geometry.edit().clear().apply();
+        }
+    }
+
+    private void dragToCaptionEdge(LiveCaptionPanel panel, View control, View root, boolean right) throws Exception {
+        int dx = uiValue(() -> {
+            int[] start = new int[2], origin = new int[2];
+            control.getLocationOnScreen(start);
+            root.getLocationOnScreen(origin);
+            return origin[0] + (right ? root.getWidth() - 2 : 2) - start[0] - control.getWidth() / 2;
+        });
+        captionDrag(control, dx, 0, control == Reflect.get(panel, "live"));
+        ui(() -> {
+            float gap = right ? root.getWidth() - panel.getX() - panel.getWidth() : panel.getX();
+            check(gap >= 0 && gap <= dp(4), "caption " + Reflect.get(panel, "mode")
+                    + (right ? " right" : " left") + " gap=" + gap + "px, width=" + panel.getWidth());
+        });
     }
 
     private static int screenBottom(View view) {
@@ -495,7 +565,10 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                         "translation is larger, white and separated from the transcript");
                 check("你好".contentEquals(translation.getText()), "translation is added to the same caption");
             });
-            await("idle CC appears", cc::isShown);
+            await("idle CC appears", () -> cc.isShown() && Reflect.get(panel, "modeAnimator") == null);
+            captionDrag(cc, dp(36), -dp(50));
+            float idleCenter = uiValue(() -> panel.getX() + panel.getWidth() / 2f);
+            int idleBottom = uiValue(() -> screenBottom(panel));
             ui(() -> {
                 AiTranslationSettings.setCaptionOption("seconds", 5);
                 AiTranslationSettings.setAnimatedTranslationEnabled(true);
@@ -503,6 +576,9 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 panel.append(sequence.incrementAndGet(), "Animation source", true, "Alex", true);
                 panel.finishTranslation(sequence.get(), "abcdefghij");
             });
+            await("live caption follows the dragged idle CC", () -> live.isShown()
+                    && Math.abs(panel.getX() + panel.getWidth() / 2f - idleCenter) <= 1
+                    && Math.abs(screenBottom(panel) - idleBottom) <= 1);
             await("translation reveals a partial character prefix", () -> translation.getText().length() > 0
                     && translation.getText().length() < "abcdefghij".length());
             await("translation finishes the configured reveal", () -> "abcdefghij".contentEquals(translation.getText()));
@@ -694,6 +770,10 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     }
 
     private void captionDrag(View view, int dx, int dy) throws Exception {
+        captionDrag(view, dx, dy, false);
+    }
+
+    private void captionDrag(View view, int dx, int dy, boolean hold) throws Exception {
         int[] start = uiValue(() -> {
             int[] point = new int[2];
             view.getLocationOnScreen(point);
@@ -710,6 +790,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
             try { sendPointerSync(event); }
             finally { event.recycle(); }
+            if (i == 0 && hold) SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 40L);
             waitForIdleSync();
         }
     }

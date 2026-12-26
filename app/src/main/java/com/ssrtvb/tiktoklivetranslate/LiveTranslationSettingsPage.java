@@ -391,8 +391,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         ui.header(page, t("使用帮助", "Help"));
         String help = t("字幕操作说明", "Using captions");
         navigation(ui.card(page), help, () -> ui.showInfo(help, t(
-                "开启后，直播音频片段会发送到所选语音识别服务。字幕目标语言跟随评论翻译。\n\n点字幕或淡色 CC 回看，点底部下箭头回到最新字幕。长按字幕可移动。拖动顶部横条移动记录，双击横条恢复位置和大小。拖动右下角调整大小。点减号收起，点 CC 恢复。",
-                "Audio clips go to the selected speech service. Captions use the comment language.\n\nTap captions or the faded CC to review history. Tap the down arrow at the bottom to return to the latest caption. Hold to move. Drag the handle to move history or double-tap it to reset. Drag the bottom corner to resize. Tap minus to minimize and CC to resume.")));
+                "开启后，直播音频片段会发送到所选语音识别服务。字幕目标语言跟随评论翻译。\n\n点字幕或淡色 CC 回看，点底部下箭头回到最新字幕。点减号收起，点 CC 恢复。\n\n实时字幕、历史框和 CC 共用位置。长按拖动字幕，或直接拖动顶部横条、CC。拖动右下角调整大小，双击横条恢复默认位置和大小。",
+                "Audio clips go to the selected speech service. Captions use the comment language.\n\nTap captions or the faded CC to review history. Tap the down arrow to return to the latest caption. Tap minus to minimize and CC to resume.\n\nCaptions, history and CC share a position. Hold and drag captions, or drag the top handle or CC directly. Drag the bottom corner to resize. Double-tap the handle to reset position and size.")));
         ui.openPage(t("直播音频字幕", "LIVE captions"), page);
     }
 
