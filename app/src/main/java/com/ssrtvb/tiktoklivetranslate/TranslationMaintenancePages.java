@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.widget.LinearLayout;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+
 /** Settings transfer, reset and project information. */
 final class TranslationMaintenancePages {
     private final LiveTranslationSettingsPage host;

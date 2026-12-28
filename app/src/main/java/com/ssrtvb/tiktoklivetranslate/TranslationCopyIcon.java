@@ -4,7 +4,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 
-final class TranslationCopyIcon extends TranslationIcon {
+public final class TranslationCopyIcon extends TranslationIcon {
     private static final Path BACK_PAGE = new Path();
 
     static {

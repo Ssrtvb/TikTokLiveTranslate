@@ -12,7 +12,7 @@ import android.widget.TextView;
 import com.ssrtvb.tiktoklivetranslate.ui.LiveTheme;
 
 @android.annotation.SuppressLint("ViewConstructor")
-final class TranslationBubble extends TextView {
+public final class TranslationBubble extends TextView {
     private static final int HOLD_MS = 1500;
     final TranslationIcon icon;
     private final ViewGroup root;

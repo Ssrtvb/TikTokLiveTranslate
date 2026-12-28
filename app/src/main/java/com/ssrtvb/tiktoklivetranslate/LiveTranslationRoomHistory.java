@@ -1,7 +1,7 @@
 package com.ssrtvb.tiktoklivetranslate;
 
 /** Tracks confirmed room identity independently from temporary Activity/Fragment ownership. */
-final class LiveTranslationRoomHistory {
+public final class LiveTranslationRoomHistory {
     private long activeRoomId;
     private long lastConfirmedRoomId;
 
@@ -12,7 +12,7 @@ final class LiveTranslationRoomHistory {
     void finishRoom() { activeRoomId = lastConfirmedRoomId = 0; }
 
     /** Unknown IDs and a rebuilt View of the same room cannot count as leaving a room. */
-    boolean selectRoom(long next, boolean clearOnExit) {
+    public boolean selectRoom(long next, boolean clearOnExit) {
         if (next <= 0) {
             clearActiveRoom();
             return false;

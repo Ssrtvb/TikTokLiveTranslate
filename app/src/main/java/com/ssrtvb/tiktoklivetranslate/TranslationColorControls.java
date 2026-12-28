@@ -9,6 +9,8 @@ import android.widget.LinearLayout.LayoutParams;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.settings.TranslationAppearance;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;
 

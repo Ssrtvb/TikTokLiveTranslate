@@ -33,6 +33,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Glyph;
 import com.ssrtvb.tiktoklivetranslate.ui.Palette;
@@ -56,8 +57,8 @@ import java.util.Locale;
  * The controls, palette, insets and transitions are retained from the original translation UI.
  */
 public final class ModSettingsActivity extends Activity {
-    static final String EXTRA = "com.ssrtvb.tiktoklivetranslate.SETTINGS";
-    static final String EXTRA_DARK = "com.ssrtvb.tiktoklivetranslate.DARK";
+    public static final String EXTRA = "com.ssrtvb.tiktoklivetranslate.SETTINGS";
+    public static final String EXTRA_DARK = "com.ssrtvb.tiktoklivetranslate.DARK";
 
     private final ArrayDeque<View> pages = new ArrayDeque<>();
     private Palette palette;
@@ -357,7 +358,7 @@ public final class ModSettingsActivity extends Activity {
         return page.root;
     }
 
-    TranslationUi translationUi() { return ui; }
+    public TranslationUi translationUi() { return ui; }
 
     private String t(String chinese, String english) {
         return "zh".equals(locale.getLanguage()) ? chinese : english;
@@ -554,7 +555,7 @@ public final class ModSettingsActivity extends Activity {
 
     private interface Insettable { void apply(int top, int bottom); }
 
-    final class TranslationUi extends SettingsSheet {
+    public final class TranslationUi extends SettingsSheet {
         TranslationUi() { super(ModSettingsActivity.this, ModSettingsActivity.this.palette, locale); }
 
         @Override int verticalInsets() { return topInset + bottomInset; }
@@ -565,7 +566,7 @@ public final class ModSettingsActivity extends Activity {
         }
         EditText searchBox(LinearLayout parent) { return ModSettingsActivity.this.searchBox(parent); }
         @Override void openSheet(View content) { ModSettingsActivity.this.openSheet(content); }
-        @Override void closeSheet() { ModSettingsActivity.this.closeSheet(); }
+        @Override public void closeSheet() { ModSettingsActivity.this.closeSheet(); }
 
         void openPage(String title, View content) {
             hideKeyboard(root);
@@ -574,7 +575,7 @@ public final class ModSettingsActivity extends Activity {
             push(page.root, true);
         }
 
-        void closePage() { pop(); }
+        public void closePage() { pop(); }
 
         Toggle toggle(LinearLayout card, String title, String description,
                 java.util.function.BooleanSupplier current, java.util.function.Consumer<Boolean> save) {

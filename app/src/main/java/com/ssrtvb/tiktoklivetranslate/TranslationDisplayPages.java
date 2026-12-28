@@ -13,9 +13,11 @@ import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionStyle;
 import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionOptions;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionStyle;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.settings.TranslationAppearance;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;

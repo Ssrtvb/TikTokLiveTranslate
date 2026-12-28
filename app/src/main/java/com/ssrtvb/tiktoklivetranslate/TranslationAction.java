@@ -17,7 +17,7 @@ import android.widget.TextView;
 import java.lang.ref.WeakReference;
 
 /** Routes inline taps without replacing native links, keys or view flags. */
-final class TranslationAction implements MovementMethod {
+public final class TranslationAction implements MovementMethod {
     private final WeakReference<TextView> view;
     private final LivePinnedComment pin;
     private final Object[] targets;
@@ -151,7 +151,7 @@ final class TranslationAction implements MovementMethod {
 
     // The LIVE widget may dispatch its own text buffer and then invoke TextView again.
     // Claim only our icon gesture before either path. Native links keep normal dispatch.
-    static boolean pinnedTouch(TextView widget, MotionEvent event) {
+    public static boolean pinnedTouch(TextView widget, MotionEvent event) {
         MovementMethod movement = widget.getMovementMethod();
         if (!(movement instanceof TranslationAction)) return false;
         TranslationAction action = (TranslationAction) movement;

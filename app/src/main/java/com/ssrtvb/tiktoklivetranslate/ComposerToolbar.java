@@ -25,13 +25,14 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.ui.LiveTheme;
 
 /** A compact composer surface with full-height touch targets and independent artwork. */
-final class ComposerToolbar extends LinearLayout {
-    final TextView translate;
-    final TextView undo;
-    final TextView language;
+public final class ComposerToolbar extends LinearLayout {
+    public final TextView translate;
+    public final TextView undo;
+    public final TextView language;
     private final LineIcon translationIcon;
     private final LineIcon undoIcon;
     private final LineIcon languageIcon;
@@ -147,7 +148,7 @@ final class ComposerToolbar extends LinearLayout {
                 + name);
     }
 
-    boolean isDark() { return theme.dark; }
+    public boolean isDark() { return theme.dark; }
 
     void stop() {
         if (progress != null) {

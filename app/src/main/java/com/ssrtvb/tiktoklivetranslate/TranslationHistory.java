@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /** Successful translations and per-message reveal history. All access belongs to the UI thread. */
-final class TranslationHistory {
+public final class TranslationHistory {
     static final long DEFAULT_TEXT_BYTES = 32L * 1024 * 1024;
     private static final int TRIM_BATCH = 128;
 
@@ -32,7 +32,7 @@ final class TranslationHistory {
     private long generation;
     private int limit;
 
-    TranslationHistory(int limit) { this(limit, DEFAULT_TEXT_BYTES); }
+    public TranslationHistory(int limit) { this(limit, DEFAULT_TEXT_BYTES); }
 
     TranslationHistory(int limit, long maxTextBytes) {
         if (maxTextBytes <= 0) throw new IllegalArgumentException("Text budget must be positive");
@@ -46,7 +46,7 @@ final class TranslationHistory {
         trimBatchInternal();
     }
 
-    int size() { drainCollected(); return records.size(); }
+    public int size() { drainCollected(); return records.size(); }
     long textBytes() { drainCollected(); return textBytes; }
     long generation() { return generation; }
 
@@ -83,14 +83,14 @@ final class TranslationHistory {
     }
 
     /** A content lookup does not refresh every message sharing that result. */
-    String find(ContentKey key) {
+    public String find(ContentKey key) {
         drainCollected();
         SharedResult result = key == null || key.room <= 0 ? null : results.get(key);
         return result == null ? null : result.text;
     }
 
     /** Composer successes share the same record budget, but have no message reveal clock. */
-    void acceptDraft(ContentKey key, String text) {
+    public void acceptDraft(ContentKey key, String text) {
         drainCollected();
         if (key == null || key.room <= 0 || text == null) return;
         RecordKey lookup = new RecordKey(null, key);
@@ -502,10 +502,10 @@ final class TranslationHistory {
         }
     }
 
-    static final class ContentKey {
+    public static final class ContentKey {
         final long room;
-        final String configuration, original;
-        ContentKey(long room, String configuration, String original) {
+        public final String configuration, original;
+        public ContentKey(long room, String configuration, String original) {
             this.room = room;
             this.configuration = Objects.requireNonNull(configuration);
             this.original = Objects.requireNonNull(original);

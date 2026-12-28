@@ -1,4 +1,6 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.translation;
+
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 
 import org.json.JSONArray;
 import org.json.JSONException;

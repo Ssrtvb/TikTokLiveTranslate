@@ -1,4 +1,7 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.translation;
+
+import com.ssrtvb.tiktoklivetranslate.LiveCaptionPipeline;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -25,15 +28,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Provider adapters with provisional progress and validated results. Call from a worker. */
-final class AiTranslationClient {
-    interface Progress { void updated(String value); }
+public final class AiTranslationClient {
+    public interface Progress { void updated(String value); }
 
     private static final int MAX_ERROR_BYTES = 16 * 1024;
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlines();
 
     private AiTranslationClient() { }
 
-    static List<String> fetchModels(AiTranslationSettings.Profile profile) throws IOException {
+    public static List<String> fetchModels(AiTranslationSettings.Profile profile) throws IOException {
         return AiModelCatalog.fetch(profile);
     }
 
@@ -47,13 +50,13 @@ final class AiTranslationClient {
         return translate(profile, text, target, options, remainingMillis, null);
     }
 
-    static String translate(AiTranslationSettings.Profile profile, String text, String target,
+    public static String translate(AiTranslationSettings.Profile profile, String text, String target,
                             AiTranslationSettings.RequestOptions options, long remainingMillis,
                             Progress progress) throws IOException {
         return translate(profile, text, target, options, remainingMillis, progress, null, null);
     }
 
-    static String translateCaption(AiTranslationSettings.Profile profile, String text, String speaker,
+    public static String translateCaption(AiTranslationSettings.Profile profile, String text, String speaker,
                                    List<LiveCaptionPipeline.ContextLine> context, String target,
                                    AiTranslationSettings.RequestOptions options, long remainingMillis) throws IOException {
         return translate(profile, text, target, options, remainingMillis, null, speaker,
@@ -147,15 +150,15 @@ final class AiTranslationClient {
         return TranslationProtocol.request(profile, new ProtectedText(text), target, options, null, null);
     }
 
-    static boolean protectedField(String key) {
+    public static boolean protectedField(String key) {
         return TranslationProtocol.protectedField(key);
     }
 
-    static URL endpoint(AiTranslationSettings.Profile profile) {
+    public static URL endpoint(AiTranslationSettings.Profile profile) {
         return TranslationProtocol.endpoint(profile);
     }
 
-    static String parseResponse(String protocol, String response) throws IOException {
+    public static String parseResponse(String protocol, String response) throws IOException {
         return TranslationResponse.parseResponse(protocol, response);
     }
 
@@ -201,9 +204,9 @@ final class AiTranslationClient {
         }
     }
 
-    enum ServiceHint { NONE, USE_RESPONSES, QUOTA, MODEL, KEY, RATE_LIMIT }
+    public enum ServiceHint { NONE, USE_RESPONSES, QUOTA, MODEL, KEY, RATE_LIMIT }
 
-    static TranslationException httpFailure(HttpURLConnection connection, int status, String message, boolean chat) {
+    public static TranslationException httpFailure(HttpURLConnection connection, int status, String message, boolean chat) {
         ServiceHint hint = ServiceHint.NONE;
         if (status == 400 || status == 402 || status == 403 || status == 404 || status == 429) {
             try (InputStream error = connection.getErrorStream()) {
@@ -245,19 +248,19 @@ final class AiTranslationClient {
         return ServiceHint.NONE;
     }
 
-    static final class TranslationException extends IOException {
-        final int status;
-        final long retryAfterMillis;
-        final ServiceHint hint;
-        final boolean retryable;
+    public static final class TranslationException extends IOException {
+        public final int status;
+        public final long retryAfterMillis;
+        public final ServiceHint hint;
+        public final boolean retryable;
 
-        boolean requiresConfiguration() {
+        public boolean requiresConfiguration() {
             return status == 401 || status == 402 || status == 403 || status == 404
                     || hint == ServiceHint.KEY || hint == ServiceHint.MODEL || hint == ServiceHint.QUOTA
                     || hint == ServiceHint.USE_RESPONSES;
         }
 
-        String guidance(boolean chinese) {
+        public String guidance(boolean chinese) {
             if (hint == ServiceHint.QUOTA || status == 402)
                 return chinese ? "服务额度不足，请检查余额或配额" : "Insufficient quota. Check your balance or quota.";
             if (hint == ServiceHint.MODEL)

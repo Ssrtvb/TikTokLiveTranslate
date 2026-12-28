@@ -1,5 +1,8 @@
 package com.ssrtvb.tiktoklivetranslate;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
+
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;

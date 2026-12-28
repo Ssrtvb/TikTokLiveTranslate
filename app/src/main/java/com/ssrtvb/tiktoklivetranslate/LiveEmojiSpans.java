@@ -14,13 +14,13 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Reuses host-rendered emoji artwork without moving spans or sharing mutable bounds. */
-final class LiveEmojiSpans {
+public final class LiveEmojiSpans {
     private final Map<String, Drawable> images = new LinkedHashMap<>();
     private final Resources resources;
 
     private LiveEmojiSpans(Resources resources) { this.resources = resources; }
 
-    static LiveEmojiSpans capture(CharSequence source, Resources resources) {
+    public static LiveEmojiSpans capture(CharSequence source, Resources resources) {
         LiveEmojiSpans captured = new LiveEmojiSpans(resources);
         if (!(source instanceof Spanned)) return captured;
         Spanned spans = (Spanned) source;
@@ -40,7 +40,7 @@ final class LiveEmojiSpans {
         return captured;
     }
 
-    CharSequence render(String value) {
+    public CharSequence render(String value) {
         if (images.isEmpty()) return value;
         SpannableStringBuilder result = new SpannableStringBuilder(value);
         apply(result);
@@ -48,7 +48,7 @@ final class LiveEmojiSpans {
     }
 
     /** Preserve spans that TikTok's own watcher already restored while inserting the text. */
-    void apply(Spannable text) {
+    public void apply(Spannable text) {
         if (images.isEmpty()) return;
         String value = text.toString();
         for (int start = 0; start < text.length();) {

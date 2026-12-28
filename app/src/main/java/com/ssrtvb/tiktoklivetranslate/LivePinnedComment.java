@@ -14,7 +14,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /** The exact native row and fields observed at bind time, revalidated before every update. */
-final class LivePinnedComment {
+public final class LivePinnedComment {
     private final WeakReference<Object> holder;
     private final WeakReference<Object> wrapper;
     private final WeakReference<Object> model;
@@ -53,7 +53,7 @@ final class LivePinnedComment {
         return candidate;
     }
 
-    static LivePinnedComment from(Object holder, Object wrapper, Class<?>... chatTypes) {
+    public static LivePinnedComment from(Object holder, Object wrapper, Class<?>... chatTypes) {
         return holder == null ? null : bind(holder, wrapper, bodyGetter(holder.getClass()), chatTypes);
     }
 
@@ -134,11 +134,11 @@ final class LivePinnedComment {
         }
     }
 
-    TextView view() { return body.get(); }
-    Object message() { return message.get(); }
+    public TextView view() { return body.get(); }
+    public Object message() { return message.get(); }
     boolean belongsTo(Object owner) { return holder.get() == owner; }
 
-    boolean current() {
+    public boolean current() {
         Object owner = holder.get();
         Object item = wrapper.get();
         Object pinModel = model.get();

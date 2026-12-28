@@ -9,6 +9,13 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.settings.TranslationAppearance;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
+import com.ssrtvb.tiktoklivetranslate.translation.LiveTranslationLanguagePolicy;
+import com.ssrtvb.tiktoklivetranslate.translation.RetryPolicy;
+import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
+
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;

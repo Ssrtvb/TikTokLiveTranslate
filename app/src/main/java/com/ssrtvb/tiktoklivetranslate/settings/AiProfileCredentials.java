@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;

@@ -1,8 +1,8 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.content.SharedPreferences;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.Profile;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.Profile;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -14,10 +14,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static com.ssrtvb.tiktoklivetranslate.AiProfileStore.legacySpeech;
-import static com.ssrtvb.tiktoklivetranslate.AiProfileStore.publicProfile;
-import static com.ssrtvb.tiktoklivetranslate.AiProfileStore.publicProfiles;
-import static com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.*;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiProfileStore.legacySpeech;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiProfileStore.publicProfile;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiProfileStore.publicProfiles;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.*;
 
 /** Parse and validate the entire backup before replacing any settings on disk or in memory. */
 final class AiSettingsBackup {

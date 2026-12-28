@@ -22,13 +22,14 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
 import com.ssrtvb.tiktoklivetranslate.LiveCaptionHistory.Entry;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionOptions;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.ui.Glyph;
 
 /** One visible room owns the text. Only the panel's geometry survives leaving a room. */
 @android.annotation.SuppressLint("ViewConstructor")
-final class LiveCaptionPanel extends FrameLayout {
+public final class LiveCaptionPanel extends FrameLayout {
     enum Mode { LIVE, HISTORY, IDLE, MINI }
     static final int ACCENT = 0xff90ebd7;
     private static final int SECONDARY = 0xffcbd3db;
@@ -60,7 +61,7 @@ final class LiveCaptionPanel extends FrameLayout {
     private String title;
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
-    LiveCaptionPanel(ViewGroup root, String initialStatus) {
+    public LiveCaptionPanel(ViewGroup root, String initialStatus) {
         super(root.getContext());
         this.root = root;
         density = getResources().getDisplayMetrics().density;
@@ -210,7 +211,7 @@ final class LiveCaptionPanel extends FrameLayout {
         switchTo(prefs.getBoolean("folded", false) ? Mode.MINI : Mode.LIVE);
     }
 
-    void detach() {
+    public void detach() {
         if (surfaceAnimator != null) surfaceAnimator.cancel();
         history.detach();
         historyBody.animate().cancel();
@@ -229,7 +230,7 @@ final class LiveCaptionPanel extends FrameLayout {
         root.removeView(this);
     }
 
-    void refresh() {
+    public void refresh() {
         CaptionOptions next = AiTranslationSettings.captions();
         if (next == options) return;
         boolean modeChanged = !options.mode.equals(next.mode);
@@ -245,7 +246,7 @@ final class LiveCaptionPanel extends FrameLayout {
         history.restoreScrollAnchor();
     }
 
-    void showLevel(float level) {
+    public void showLevel(float level) {
         if (error || (cc.getVisibility() != VISIBLE && !history.isEmpty())) return;
         // Ignore the same low background noise as the speech segmenter.
         if (level < .037f) level = 0;
@@ -257,19 +258,19 @@ final class LiveCaptionPanel extends FrameLayout {
         if (history.isEmpty() && mode == Mode.HISTORY) waveform.invalidate();
     }
 
-    void setConnected(boolean ready) {
+    public void setConnected(boolean ready) {
         connected = ready;
         if (!ready) java.util.Arrays.fill(meter, 0);
         setStatus(ready ? "等待主播说话…" : "正在重新连接…", false);
     }
 
-    void setRecognizing(boolean pending) {
+    public void setRecognizing(boolean pending) {
         if (connected && history.isEmpty()) {
             setStatus(pending ? "正在识别语音…" : "等待主播说话…", false);
         }
     }
 
-    void recognitionFailed(String message) {
+    public void recognitionFailed(String message) {
         // A previous request may finish while the stream is reconnecting.
         if (connected) setStatus(message, true);
     }
@@ -304,7 +305,7 @@ final class LiveCaptionPanel extends FrameLayout {
         }
     }
 
-    void append(long id, String original, boolean translate, String speaker, boolean host) {
+    public void append(long id, String original, boolean translate, String speaker, boolean host) {
         Entry tail = history.tail();
         if (tail != null && id <= tail.id) {
             if (!history.extend(id, original) || shown != tail || touching) return;
@@ -334,7 +335,7 @@ final class LiveCaptionPanel extends FrameLayout {
         }
     }
 
-    void finishTranslation(long id, String text) {
+    public void finishTranslation(long id, String text) {
         finishTranslation(id, text, "翻译暂时失败");
     }
 
@@ -582,7 +583,7 @@ final class LiveCaptionPanel extends FrameLayout {
         return super.onApplyWindowInsets(insets);
     }
 
-    void setComposerTop(int screenY) {
+    public void setComposerTop(int screenY) {
         if (geometry.setComposerTop(screenY)) updateViewport();
     }
 

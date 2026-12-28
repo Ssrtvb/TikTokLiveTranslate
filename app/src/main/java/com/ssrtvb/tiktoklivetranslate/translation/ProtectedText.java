@@ -1,6 +1,7 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.translation;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationClient.TranslationException;
+import com.ssrtvb.tiktoklivetranslate.LiveEmojiCodes;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.TranslationException;
 
 import java.io.IOException;
 import java.util.LinkedHashMap;

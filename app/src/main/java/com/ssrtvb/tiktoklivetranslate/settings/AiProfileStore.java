@@ -1,8 +1,8 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.content.SharedPreferences;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.Profile;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.Profile;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -10,11 +10,11 @@ import org.json.JSONObject;
 
 import java.util.Map;
 
-import static com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.OPENAI;
-import static com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.RESPONSES;
-import static com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.normalizeSpeechBaseUrl;
-import static com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.validate;
-import static com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.validateSpeech;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.OPENAI;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.RESPONSES;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.normalizeSpeechBaseUrl;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.validate;
+import static com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.validateSpeech;
 
 /** Persists profile metadata separately from the credentials bound to each profile ID. */
 final class AiProfileStore {

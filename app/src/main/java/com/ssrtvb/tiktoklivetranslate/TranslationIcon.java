@@ -17,9 +17,9 @@ import android.widget.TextView;
 import java.lang.ref.WeakReference;
 
 /** Inline actions share the original copy icon's baseline and tap area. */
-abstract class TranslationIcon extends ReplacementSpan {
+public abstract class TranslationIcon extends ReplacementSpan {
     // A word joiner keeps each action with the preceding word, emoji or icon.
-    static final String SUFFIX = "\u2060\ufffc";
+    public static final String SUFFIX = "\u2060\ufffc";
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Redraw redraw;
     private long releasedAt, busySince;
@@ -126,7 +126,7 @@ abstract class TranslationIcon extends ReplacementSpan {
 
     abstract void drawGlyph(Canvas canvas, Paint ink);
 
-    static final class Translate extends TranslationIcon {
+    public static final class Translate extends TranslationIcon {
         private static final Path GLYPH = new Path();
 
         static {
@@ -151,7 +151,7 @@ abstract class TranslationIcon extends ReplacementSpan {
         @Override void drawGlyph(Canvas canvas, Paint ink) { canvas.drawPath(GLYPH, ink); }
     }
 
-    static final class Retranslate extends TranslationIcon {
+    public static final class Retranslate extends TranslationIcon {
         private static final Path ARROW = new Path();
 
         static {

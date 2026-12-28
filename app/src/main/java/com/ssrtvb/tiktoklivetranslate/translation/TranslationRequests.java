@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.translation;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -15,7 +15,7 @@ import java.util.function.Consumer;
  * in-flight group disappears. Public operations, including cancellation, belong to that thread.
  * Validity predicates retain the dispatcher contract: quick and safe on any thread.
  */
-final class TranslationRequests {
+public final class TranslationRequests {
     private static final int SUBSCRIBER_LIMIT = 128;
     private static final AtomicLong NEXT_EXECUTION = new AtomicLong();
     private final TranslationDispatcher dispatcher;
@@ -23,14 +23,14 @@ final class TranslationRequests {
     private final Map<Object, Job> inFlight = new LinkedHashMap<>();
     private long generation;
 
-    TranslationRequests(TranslationDispatcher dispatcher, Consumer<Runnable> postToUi) {
+    public TranslationRequests(TranslationDispatcher dispatcher, Consumer<Runnable> postToUi) {
         if (dispatcher == null || postToUi == null) throw new NullPointerException();
         this.dispatcher = dispatcher;
         this.postToUi = postToUi;
     }
 
     /** The first subscriber owns the work and its queue-inclusive timeout budget. */
-    TranslationDispatcher.Cancelable request(Object key, boolean outgoing, BooleanSupplier valid,
+    public TranslationDispatcher.Cancelable request(Object key, boolean outgoing, BooleanSupplier valid,
             long timeoutMillis, TranslationDispatcher.ProgressWork work, TranslationDispatcher.Callback callback) {
         if (key == null || valid == null || work == null || callback == null) {
             throw new IllegalArgumentException("Translation requires a key, validity, work and callback");
@@ -81,13 +81,13 @@ final class TranslationRequests {
     }
 
     /** A settings test must execute work and cannot join any business or previous test request. */
-    TranslationDispatcher.Cancelable requestIsolated(boolean outgoing, BooleanSupplier valid, long timeoutMillis,
+    public TranslationDispatcher.Cancelable requestIsolated(boolean outgoing, BooleanSupplier valid, long timeoutMillis,
             TranslationDispatcher.ProgressWork work, TranslationDispatcher.Callback callback) {
         return request(new Object(), outgoing, valid, timeoutMillis, work, callback);
     }
 
     /** Cancels runtime only; the caller owns and retains successful history independently. */
-    void clear() {
+    public void clear() {
         generation++;
         List<Job> jobs = new ArrayList<>(inFlight.values());
         // Invalidate every group before cancelling any scheduler subscription. Cancellation can

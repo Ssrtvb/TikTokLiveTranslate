@@ -1,5 +1,7 @@
 package com.ssrtvb.tiktoklivetranslate;
 
+import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -16,7 +18,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /** One ordered transcript per room. Translation can finish in any order. */
-final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoCloseable {
+public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoCloseable {
     // Recording a short continuation includes the trailing 900 ms of quiet.
     private static final long CAPTURE_TIMEOUT_MS = 3000;
     private static final long ASR_GRACE_MS = 1500;
@@ -41,10 +43,10 @@ final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoCloseable 
                          long remainingMillis) throws Exception;
     }
 
-    static final class ContextLine {
-        final String speaker;
-        final String source;
-        ContextLine(String speaker, String source) {
+    public static final class ContextLine {
+        public final String speaker;
+        public final String source;
+        public ContextLine(String speaker, String source) {
             this.speaker = speaker;
             int points = source.codePointCount(0, source.length());
             this.source = points <= 800 ? source : source.substring(0, source.offsetByCodePoints(0, 800));

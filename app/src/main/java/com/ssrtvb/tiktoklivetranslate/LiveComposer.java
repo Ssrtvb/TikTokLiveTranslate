@@ -21,6 +21,8 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
 import com.ssrtvb.tiktoklivetranslate.ui.Palette;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;
 
@@ -31,15 +33,15 @@ import java.util.List;
 import static com.ssrtvb.tiktoklivetranslate.LiveTranslation.*;
 
 /** Owns one native draft and its translation toolbar without changing the host send action. */
-final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
+public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         View.OnAttachStateChangeListener, TextWatcher {
     private static final DraftRestorationStore<LiveEmojiSpans> RESTORATIONS = new DraftRestorationStore<>();
     final WeakReference<EditText> input;
     WeakReference<FrameLayout> root;
     WeakReference<ViewTreeObserver> observer = new WeakReference<>(null);
-    final ComposerToolbar toolbar;
-    final TextView translate;
-    final TextView undo;
+    public final ComposerToolbar toolbar;
+    public final TextView translate;
+    public final TextView undo;
     final LiveTranslationPolicy.Draft draft = new LiveTranslationPolicy.Draft();
     private long restorationOwner = RESTORATIONS.newOwner();
     private LiveEmojiSpans originalEmoji;
@@ -64,9 +66,9 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     int anchorRight, previousAnchorRight;
     int anchorNodesRemaining;
     volatile boolean visible;
-    volatile long revision;
+    public volatile long revision;
     TranslationDispatcher.Cancelable pending;
-    boolean busy;
+    public boolean busy;
     boolean changing;
     boolean removed;
 
@@ -105,7 +107,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     /** The native send operation can leave its old characters visible until dismissal. */
-    void sentDraft() {
+    public void sentDraft() {
         RESTORATIONS.clear();
         invalidateDraft();
         restoreOnNextLayout = false;
@@ -121,14 +123,14 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     /** These two narrow hooks bracket the host's own saved-draft initialization. */
-    void beginHostDraft() {
+    public void beginHostDraft() {
         hostRestoring = true;
         // The host may reuse an older editor after a newer one has owned the draft.
         // Its explicit initialization is a new claim; old layout callbacks are not.
         restorationOwner = RESTORATIONS.newOwner();
     }
 
-    void restoreHostDraft() {
+    public void restoreHostDraft() {
         hostRestoring = hostClosing = false;
         EditText edit = input.get();
         if (edit == null || removed) return;
@@ -141,13 +143,13 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     /** TikTok clears its Editable while dismissing after saving the draft elsewhere. */
-    void beginHostClose() {
+    public void beginHostClose() {
         retainForReopening();
         hostClosing = true;
         cancel();
     }
 
-    void finishHostClose() {
+    public void finishHostClose() {
         visible = false;
         restoreOnNextLayout = true;
         draft.invalidate();
@@ -508,7 +510,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         else submitted.cancel();
     }
 
-    boolean replace(EditText edit, String value, LiveEmojiSpans emoji) {
+    public boolean replace(EditText edit, String value, LiveEmojiSpans emoji) {
         String previous = edit.getText().toString();
         if (previous.equals(value)) return true;
         LiveEmojiSpans previousEmoji = LiveEmojiSpans.capture(edit.getText(), edit.getResources());
@@ -608,7 +610,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         refresh();
     }
 
-    void remove() {
+    public void remove() {
         retainForReopening();
         removed = true;
         visible = false;

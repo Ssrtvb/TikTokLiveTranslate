@@ -1,7 +1,10 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
+import com.ssrtvb.tiktoklivetranslate.translation.LiveTranslationLanguagePolicy;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -17,31 +20,31 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** LIVE translation settings. Secrets stay encrypted at rest and enter only explicit full backups. */
-final class AiTranslationSettings {
-    static final String OPENAI = "openai";
-    static final String RESPONSES = "openai_responses";
-    static final String CLAUDE = "claude";
-    static final String GEMINI = "gemini";
+public final class AiTranslationSettings {
+    public static final String OPENAI = "openai";
+    public static final String RESPONSES = "openai_responses";
+    public static final String CLAUDE = "claude";
+    public static final String GEMINI = "gemini";
     static final int DEFAULT_TIMEOUT_SECONDS = 15;
-    static final int MIN_TIMEOUT_SECONDS = 5;
-    static final int MAX_TIMEOUT_SECONDS = 120;
+    public static final int MIN_TIMEOUT_SECONDS = 5;
+    public static final int MAX_TIMEOUT_SECONDS = 120;
     static final int DEFAULT_REVEAL_DURATION_MILLIS = 600;
-    static final int MIN_REVEAL_DURATION_MILLIS = 100;
-    static final int MAX_REVEAL_DURATION_MILLIS = 5000;
-    static final int DEFAULT_DISPLAY_RECORD_LIMIT = 1_000;
-    static final int MIN_DISPLAY_RECORD_LIMIT = 100;
-    static final int MAX_DISPLAY_RECORD_LIMIT = 50_000;
+    public static final int MIN_REVEAL_DURATION_MILLIS = 100;
+    public static final int MAX_REVEAL_DURATION_MILLIS = 5000;
+    public static final int DEFAULT_DISPLAY_RECORD_LIMIT = 1_000;
+    public static final int MIN_DISPLAY_RECORD_LIMIT = 100;
+    public static final int MAX_DISPLAY_RECORD_LIMIT = 50_000;
     static final int DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT = 90;
     static final int MIN_TRANSLATION_TEXT_SIZE_PERCENT = 60;
     static final int MAX_TRANSLATION_TEXT_SIZE_PERCENT = 150;
     static final int DEFAULT_AUTO_RETRY_COUNT = 1;
     static final int MIN_AUTO_RETRY_COUNT = 1;
     static final int MAX_AUTO_RETRY_COUNT = 5;
-    static final String DISPLAY_RETENTION_CLEAR_ON_EXIT = "room_exit";
-    static final String DISPLAY_RETENTION_PROCESS = "process";
-    static final int MAX_PROMPT_LENGTH = 8000;
-    static final int MAX_BACKUP_BYTES = 1024 * 1024;
-    static final String DEFAULT_PROMPT_TEMPLATE = "Translate this TikTok LIVE chat comment into the target language. "
+    public static final String DISPLAY_RETENTION_CLEAR_ON_EXIT = "room_exit";
+    public static final String DISPLAY_RETENTION_PROCESS = "process";
+    public static final int MAX_PROMPT_LENGTH = 8000;
+    public static final int MAX_BACKUP_BYTES = 1024 * 1024;
+    public static final String DEFAULT_PROMPT_TEMPLATE = "Translate this TikTok LIVE chat comment into the target language. "
             + "If it is already in that language, return it unchanged. Use natural, conversational chat wording.\n"
             + "Translate everything, including mixed-language parts. Preserve all meaning (negation, questions, "
             + "conditions, time, quantity, uncertainty) and tone (emotion, humor, irony, profanity intensity, "
@@ -136,7 +139,7 @@ final class AiTranslationSettings {
 
     private AiTranslationSettings() { }
 
-    static synchronized void init(Context context) {
+    public static synchronized void init(Context context) {
         if (preferences != null || context == null) return;
         preferences = context.getSharedPreferences("tlt_live_translation", Context.MODE_PRIVATE);
         receive = preferences.getBoolean("receive", false);
@@ -187,49 +190,49 @@ final class AiTranslationSettings {
         selectedSpeech = selectedOrFirst(SPEECH_PROFILES, preferences.getString("selected_speech", ""));
     }
 
-    static synchronized boolean receiveEnabled() { return receive; }
-    static synchronized boolean sendEnabled() { return send; }
-    static synchronized boolean composerLanguageShortcutEnabled() { return composerLanguageShortcut; }
-    static synchronized boolean manualTranslationEnabled() { return manualTranslation; }
-    static synchronized boolean manualRetryEnabled() { return manualRetry; }
-    static synchronized boolean retranslationEnabled() { return retranslation; }
-    static synchronized boolean copyTranslationEnabled() { return copyTranslation; }
-    static synchronized CaptionOptions captions() { return captions; }
-    static synchronized boolean translateCaptions() { return !CaptionOptions.ORIGINAL.equals(captions.mode); }
-    static synchronized boolean audioCaptionsEnabled() { return audioCaptions; }
-    static synchronized List<Profile> speechProfiles() { return new ArrayList<>(SPEECH_PROFILES.values()); }
-    static synchronized Profile activeSpeech() { return SPEECH_PROFILES.get(selectedSpeech); }
-    static synchronized String captionSelection() { return selectedCaption; }
-    static synchronized Profile activeCaption() {
+    public static synchronized boolean receiveEnabled() { return receive; }
+    public static synchronized boolean sendEnabled() { return send; }
+    public static synchronized boolean composerLanguageShortcutEnabled() { return composerLanguageShortcut; }
+    public static synchronized boolean manualTranslationEnabled() { return manualTranslation; }
+    public static synchronized boolean manualRetryEnabled() { return manualRetry; }
+    public static synchronized boolean retranslationEnabled() { return retranslation; }
+    public static synchronized boolean copyTranslationEnabled() { return copyTranslation; }
+    public static synchronized CaptionOptions captions() { return captions; }
+    public static synchronized boolean translateCaptions() { return !CaptionOptions.ORIGINAL.equals(captions.mode); }
+    public static synchronized boolean audioCaptionsEnabled() { return audioCaptions; }
+    public static synchronized List<Profile> speechProfiles() { return new ArrayList<>(SPEECH_PROFILES.values()); }
+    public static synchronized Profile activeSpeech() { return SPEECH_PROFILES.get(selectedSpeech); }
+    public static synchronized String captionSelection() { return selectedCaption; }
+    public static synchronized Profile activeCaption() {
         return selectedCaption.isEmpty() ? active() : PROFILES.get(selectedCaption);
     }
-    static synchronized boolean animatedTranslationEnabled() { return animatedTranslation; }
-    static synchronized boolean revealAfterComplete() { return revealAfterComplete; }
-    static synchronized int revealDurationMillis() { return revealDurationMillis; }
-    static synchronized boolean revealByCharacter() { return revealByCharacter; }
-    static synchronized int displayRecordLimit() { return displayRecordLimit; }
-    static synchronized String displayRetentionMode() { return displayRetentionMode; }
-    static synchronized boolean shouldClearDisplayRecordsOnRoomExit() {
+    public static synchronized boolean animatedTranslationEnabled() { return animatedTranslation; }
+    public static synchronized boolean revealAfterComplete() { return revealAfterComplete; }
+    public static synchronized int revealDurationMillis() { return revealDurationMillis; }
+    public static synchronized boolean revealByCharacter() { return revealByCharacter; }
+    public static synchronized int displayRecordLimit() { return displayRecordLimit; }
+    public static synchronized String displayRetentionMode() { return displayRetentionMode; }
+    public static synchronized boolean shouldClearDisplayRecordsOnRoomExit() {
         return DISPLAY_RETENTION_CLEAR_ON_EXIT.equals(displayRetentionMode);
     }
-    static synchronized boolean translateOwnCommentsEnabled() { return translateOwnComments; }
-    static synchronized String receiveLanguage() { return receiveLanguage; }
-    static synchronized String sendLanguage() { return sendLanguage; }
-    static synchronized List<String> excludedReceiveLanguages() {
+    public static synchronized boolean translateOwnCommentsEnabled() { return translateOwnComments; }
+    public static synchronized String receiveLanguage() { return receiveLanguage; }
+    public static synchronized String sendLanguage() { return sendLanguage; }
+    public static synchronized List<String> excludedReceiveLanguages() {
         return excludedReceiveLanguages == null
                 ? LiveTranslationLanguagePolicy.defaultsForTarget(receiveLanguage) : excludedReceiveLanguages;
     }
     static synchronized boolean excludedReceiveLanguagesDefault() { return excludedReceiveLanguages == null; }
-    static synchronized int concurrency() { return concurrency; }
-    static int clampConcurrency(int value) { return Math.max(1, Math.min(10, value)); }
-    static synchronized String promptTemplate() { return promptTemplate; }
-    static synchronized int timeoutSeconds() { return timeoutSeconds; }
-    static synchronized String translationColor() { return translationColor; }
-    static synchronized int translationTextSizePercent() { return translationTextSizePercent; }
-    static synchronized boolean autoRetryEnabled() { return autoRetryEnabled; }
-    static synchronized int autoRetryCount() { return autoRetryCount; }
+    public static synchronized int concurrency() { return concurrency; }
+    public static int clampConcurrency(int value) { return Math.max(1, Math.min(10, value)); }
+    public static synchronized String promptTemplate() { return promptTemplate; }
+    public static synchronized int timeoutSeconds() { return timeoutSeconds; }
+    public static synchronized String translationColor() { return translationColor; }
+    public static synchronized int translationTextSizePercent() { return translationTextSizePercent; }
+    public static synchronized boolean autoRetryEnabled() { return autoRetryEnabled; }
+    public static synchronized int autoRetryCount() { return autoRetryCount; }
     static int clampTimeoutSeconds(int value) { return Math.max(MIN_TIMEOUT_SECONDS, Math.min(MAX_TIMEOUT_SECONDS, value)); }
-    static synchronized RequestOptions requestOptions() { return new RequestOptions(promptTemplate, timeoutSeconds); }
+    public static synchronized RequestOptions requestOptions() { return new RequestOptions(promptTemplate, timeoutSeconds); }
 
     static void resetCaptionStyle() {
         synchronized (AiTranslationSettings.class) {
@@ -244,7 +247,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void resetCaptionStyle(boolean history) {
+    public static void resetCaptionStyle(boolean history) {
         synchronized (AiTranslationSettings.class) {
             try {
                 JSONObject data = captions.json();
@@ -264,7 +267,7 @@ final class AiTranslationSettings {
         captions = next;
     }
 
-    static void setCaptionOption(String name, Object value) {
+    public static void setCaptionOption(String name, Object value) {
         synchronized (AiTranslationSettings.class) {
             try {
                 JSONObject json = captions.json();
@@ -278,7 +281,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setAudioCaptionsEnabled(boolean value) {
+    public static void setAudioCaptionsEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (audioCaptions == value) return;
             store().edit().putBoolean("audio_captions_enabled", value).apply();
@@ -287,7 +290,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void selectSpeech(String id) {
+    public static void selectSpeech(String id) {
         synchronized (AiTranslationSettings.class) {
             if (!SPEECH_PROFILES.containsKey(id)) throw new IllegalArgumentException("Unknown speech profile");
             if (id.equals(selectedSpeech)) return;
@@ -297,7 +300,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void selectCaption(String id) {
+    public static void selectCaption(String id) {
         synchronized (AiTranslationSettings.class) {
             if (!id.isEmpty() && !PROFILES.containsKey(id)) throw new IllegalArgumentException("Unknown translation profile");
             if (id.equals(selectedCaption)) return;
@@ -316,7 +319,7 @@ final class AiTranslationSettings {
         }
     }
 
-    static String normalizeSpeechBaseUrl(String value) {
+    public static String normalizeSpeechBaseUrl(String value) {
         String base = value == null ? "" : value.trim();
         if (base.isEmpty() || base.length() > 2048 || base.chars().anyMatch(Character::isISOControl)
                 || base.chars().anyMatch(Character::isWhitespace)) {
@@ -338,7 +341,7 @@ final class AiTranslationSettings {
         return base;
     }
 
-    static void setPromptTemplate(String value) {
+    public static void setPromptTemplate(String value) {
         String normalized = normalizePrompt(value);
         synchronized (AiTranslationSettings.class) {
             if (promptTemplate.equals(normalized)) return;
@@ -348,7 +351,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setTimeoutSeconds(int value) {
+    public static void setTimeoutSeconds(int value) {
         int seconds = clampTimeoutSeconds(value);
         synchronized (AiTranslationSettings.class) {
             if (timeoutSeconds == seconds) return;
@@ -358,7 +361,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void resetCommentStyle() {
+    public static void resetCommentStyle() {
         synchronized (AiTranslationSettings.class) {
             if (translationColor.isEmpty() && translationTextSizePercent == DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT) return;
             store().edit().remove("translation_color").remove("translation_text_size_percent").apply();
@@ -368,7 +371,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setTranslationColor(String value) {
+    public static void setTranslationColor(String value) {
         String normalized = TranslationAppearance.normalizeColor(value);
         synchronized (AiTranslationSettings.class) {
             if (translationColor.equals(normalized)) return;
@@ -378,7 +381,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setTranslationTextSizePercent(int value) {
+    public static void setTranslationTextSizePercent(int value) {
         validateTranslationTextSizePercent(value);
         synchronized (AiTranslationSettings.class) {
             if (translationTextSizePercent == value) return;
@@ -388,7 +391,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setAutoRetryEnabled(boolean value) {
+    public static void setAutoRetryEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (autoRetryEnabled == value) return;
             store().edit().putBoolean("auto_retry_enabled", value).apply();
@@ -397,7 +400,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setAutoRetryCount(int value) {
+    public static void setAutoRetryCount(int value) {
         validateAutoRetryCount(value);
         synchronized (AiTranslationSettings.class) {
             if (autoRetryCount == value) return;
@@ -448,7 +451,7 @@ final class AiTranslationSettings {
                 ? DEFAULT_PROMPT_TEMPLATE : normalizePrompt(value);
     }
 
-    static void setReceiveEnabled(boolean value) {
+    public static void setReceiveEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (receive == value) return;
             store().edit().putBoolean("receive", value).apply();
@@ -457,7 +460,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setSendEnabled(boolean value) {
+    public static void setSendEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (send == value) return;
             store().edit().putBoolean("send", value).apply();
@@ -466,7 +469,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setComposerLanguageShortcutEnabled(boolean value) {
+    public static void setComposerLanguageShortcutEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (composerLanguageShortcut == value) return;
             store().edit().putBoolean("composer_language_shortcut_enabled", value).apply();
@@ -475,7 +478,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setManualTranslationEnabled(boolean value) {
+    public static void setManualTranslationEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (manualTranslation == value) return;
             store().edit().putBoolean("manual_translation_enabled", value).apply();
@@ -484,7 +487,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setManualRetryEnabled(boolean value) {
+    public static void setManualRetryEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (manualRetry == value) return;
             store().edit().putBoolean("manual_retry_enabled", value).apply();
@@ -493,7 +496,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setRetranslationEnabled(boolean value) {
+    public static void setRetranslationEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (retranslation == value) return;
             store().edit().putBoolean("retranslation_enabled", value).apply();
@@ -502,7 +505,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setCopyTranslationEnabled(boolean value) {
+    public static void setCopyTranslationEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (copyTranslation == value) return;
             store().edit().putBoolean("copy_translation_enabled", value).apply();
@@ -511,7 +514,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setAnimatedTranslationEnabled(boolean value) {
+    public static void setAnimatedTranslationEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (animatedTranslation == value) return;
             store().edit().putBoolean("animated_translation", value).apply();
@@ -520,7 +523,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setRevealAfterComplete(boolean value) {
+    public static void setRevealAfterComplete(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (revealAfterComplete == value) return;
             store().edit().putBoolean("reveal_after_complete", value).apply();
@@ -529,7 +532,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setRevealDurationMillis(int value) {
+    public static void setRevealDurationMillis(int value) {
         validateRevealDuration(value);
         synchronized (AiTranslationSettings.class) {
             if (revealDurationMillis == value) return;
@@ -539,7 +542,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setRevealByCharacter(boolean value) {
+    public static void setRevealByCharacter(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (revealByCharacter == value) return;
             store().edit().putBoolean("reveal_by_character", value).apply();
@@ -548,7 +551,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setDisplayRecordLimit(int value) {
+    public static void setDisplayRecordLimit(int value) {
         validateDisplayRecordLimit(value);
         synchronized (AiTranslationSettings.class) {
             if (displayRecordLimit == value) return;
@@ -569,7 +572,7 @@ final class AiTranslationSettings {
                 MIN_DISPLAY_RECORD_LIMIT, MAX_DISPLAY_RECORD_LIMIT);
     }
 
-    static void setDisplayRetentionMode(String value) {
+    public static void setDisplayRetentionMode(String value) {
         validateDisplayRetentionMode(value);
         synchronized (AiTranslationSettings.class) {
             if (displayRetentionMode.equals(value)) return;
@@ -595,7 +598,7 @@ final class AiTranslationSettings {
         }
     }
 
-    static void setTranslateOwnCommentsEnabled(boolean value) {
+    public static void setTranslateOwnCommentsEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (translateOwnComments == value) return;
             store().edit().putBoolean("translate_own_comments", value).apply();
@@ -610,11 +613,11 @@ final class AiTranslationSettings {
         }
     }
 
-    static void setReceiveLanguage(String value) { setLanguage(value, true); }
-    static void setSendLanguage(String value) { setLanguage(value, false); }
+    public static void setReceiveLanguage(String value) { setLanguage(value, true); }
+    public static void setSendLanguage(String value) { setLanguage(value, false); }
 
     /** null restores the target-language default; an empty list explicitly excludes nothing. */
-    static void setExcludedReceiveLanguages(List<String> values) {
+    public static void setExcludedReceiveLanguages(List<String> values) {
         final List<String> normalized;
         try { normalized = values == null ? null : excludedLanguages(new JSONArray(values)); }
         catch (JSONException error) { throw new IllegalArgumentException("Choose supported languages", error); }
@@ -641,7 +644,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void setConcurrency(int value) {
+    public static void setConcurrency(int value) {
         int count = clampConcurrency(value);
         synchronized (AiTranslationSettings.class) {
             if (concurrency == count) return;
@@ -652,7 +655,7 @@ final class AiTranslationSettings {
     }
 
     /** Restoring all module defaults also removes saved models and their encrypted credentials. */
-    static void reset() {
+    public static void reset() {
         synchronized (AiTranslationSettings.class) {
             if (preferences != null && !preferences.edit().clear().commit()) {
                 throw new IllegalStateException("Could not reset AI settings");
@@ -693,8 +696,8 @@ final class AiTranslationSettings {
         changed();
     }
 
-    static void listen(Runnable listener) { LISTENERS.addIfAbsent(listener); }
-    static void unlisten(Runnable listener) { LISTENERS.remove(listener); }
+    public static void listen(Runnable listener) { LISTENERS.addIfAbsent(listener); }
+    public static void unlisten(Runnable listener) { LISTENERS.remove(listener); }
 
     private static void changed() {
         for (Runnable listener : LISTENERS) {
@@ -703,13 +706,13 @@ final class AiTranslationSettings {
         }
     }
 
-    static synchronized List<Profile> profiles() {
+    public static synchronized List<Profile> profiles() {
         return Collections.unmodifiableList(new ArrayList<>(PROFILES.values()));
     }
 
     static synchronized Profile active() { return PROFILES.get(selected); }
 
-    static synchronized Profile active(boolean outgoing) {
+    public static synchronized Profile active(boolean outgoing) {
         return outgoing && PROFILES.containsKey(selectedSend) ? PROFILES.get(selectedSend) : active();
     }
 
@@ -717,7 +720,7 @@ final class AiTranslationSettings {
         select(id, false);
     }
 
-    static void select(String id, boolean outgoing) {
+    public static void select(String id, boolean outgoing) {
         synchronized (AiTranslationSettings.class) {
             if (!PROFILES.containsKey(id)) throw new IllegalArgumentException("Unknown AI profile");
             if (id.equals(outgoing ? selectedSend : selected)) return;
@@ -732,18 +735,18 @@ final class AiTranslationSettings {
         return profiles.containsKey(selected) ? selected : profiles.isEmpty() ? "" : profiles.keySet().iterator().next();
     }
 
-    static void save(Profile profile) {
+    public static void save(Profile profile) {
         validate(profile);
         updateProfiles(profile.id, profile, false);
     }
 
-    static void saveSpeech(Profile profile) {
+    public static void saveSpeech(Profile profile) {
         validateSpeech(profile);
         updateProfiles(profile.id, profile, true);
     }
 
-    static void delete(String id) { updateProfiles(id, null, false); }
-    static void deleteSpeech(String id) { updateProfiles(id, null, true); }
+    public static void delete(String id) { updateProfiles(id, null, false); }
+    public static void deleteSpeech(String id) { updateProfiles(id, null, true); }
 
     private static void updateProfiles(String id, Profile replacement, boolean speech) {
         synchronized (AiTranslationSettings.class) {
@@ -773,7 +776,7 @@ final class AiTranslationSettings {
     }
 
     /** A user-requested portable backup; the caller must first disclose its plaintext API keys. */
-    static synchronized String exportBackup() {
+    public static synchronized String exportBackup() {
         return exportSettings(true);
     }
 
@@ -811,7 +814,7 @@ final class AiTranslationSettings {
     }
 
     /** User backups require version 2 and explicit credentials for every profile. */
-    static boolean importBackup(String input) {
+    public static boolean importBackup(String input) {
         return importSettings(input, true);
     }
 
@@ -919,11 +922,11 @@ final class AiTranslationSettings {
         AiTranslationClient.endpoint(profile);
     }
 
-    static final class CaptionStyle {
-        static final String SOURCE_COLOR = "#C5C8CE", TARGET_COLOR = "#FFFFFF";
-        final String prefix, sourceColor, targetColor;
-        final int sourceSize, targetSize, opacity;
-        final boolean shadow, medium;
+    public static final class CaptionStyle {
+        public static final String SOURCE_COLOR = "#C5C8CE", TARGET_COLOR = "#FFFFFF";
+        public final String prefix, sourceColor, targetColor;
+        public final int sourceSize, targetSize, opacity;
+        public final boolean shadow, medium;
 
         CaptionStyle(String prefix, int opacity) {
             this.prefix = prefix;
@@ -965,11 +968,11 @@ final class AiTranslationSettings {
         return value;
     }
 
-    static final class CaptionOptions {
-        static final String BOTH = "bilingual", ORIGINAL = "original", TRANSLATED = "translated";
-        final String mode;
-        final int seconds, limit;
-        final CaptionStyle live, history;
+    public static final class CaptionOptions {
+        public static final String BOTH = "bilingual", ORIGINAL = "original", TRANSLATED = "translated";
+        public final String mode;
+        public final int seconds, limit;
+        public final CaptionStyle live, history;
 
         CaptionOptions() {
             mode = BOTH;
@@ -992,7 +995,7 @@ final class AiTranslationSettings {
             history = new CaptionStyle(data, defaults.history, live);
         }
 
-        CaptionStyle style(boolean expanded) { return expanded ? history : live; }
+        public CaptionStyle style(boolean expanded) { return expanded ? history : live; }
 
         JSONObject json() throws JSONException {
             JSONObject data = new JSONObject().put("mode", mode).put("seconds", seconds).put("limit", limit);
@@ -1003,18 +1006,18 @@ final class AiTranslationSettings {
     }
 
     /** Immutable settings captured before a request enters the queue. Appearance is deliberately excluded. */
-    static final class RequestOptions {
-        final String promptTemplate;
+    public static final class RequestOptions {
+        public final String promptTemplate;
         final int timeoutSeconds;
 
-        RequestOptions(String promptTemplate, int timeoutSeconds) {
+        public RequestOptions(String promptTemplate, int timeoutSeconds) {
             this.promptTemplate = normalizePrompt(promptTemplate);
             this.timeoutSeconds = clampTimeoutSeconds(timeoutSeconds);
         }
 
-        long timeoutMillis() { return timeoutSeconds * 1000L; }
+        public long timeoutMillis() { return timeoutSeconds * 1000L; }
 
-        String fingerprint() {
+        public String fingerprint() {
             try {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 digest.update((Integer.toString(timeoutSeconds) + ':').getBytes(StandardCharsets.US_ASCII));
@@ -1026,35 +1029,35 @@ final class AiTranslationSettings {
         }
     }
 
-    static final class Profile {
-        static final String THINKING_AUTO = "auto";
+    public static final class Profile {
+        public static final String THINKING_AUTO = "auto";
         static final String THINKING_LOW = "low";
         static final String THINKING_MEDIUM = "medium";
         static final String THINKING_HIGH = "high";
         static final String THINKING_XHIGH = "xhigh";
         static final String THINKING_MAX = "max";
-        static final String THINKING_CUSTOM = "custom";
-        final String id, name, protocol, baseUrl, model, apiKey, thinking, userAgent;
-        final boolean thinkingEnabled, streamingEnabled;
-        final String customThinking, thinkingFormat, thinkingEnabledJson, thinkingDisabledJson;
+        public static final String THINKING_CUSTOM = "custom";
+        public final String id, name, protocol, baseUrl, model, apiKey, thinking, userAgent;
+        public final boolean thinkingEnabled, streamingEnabled;
+        public final String customThinking, thinkingFormat, thinkingEnabledJson, thinkingDisabledJson;
 
-        Profile(String id, String name, String protocol, String baseUrl, String model, String apiKey) {
+        public Profile(String id, String name, String protocol, String baseUrl, String model, String apiKey) {
             this(id, name, protocol, baseUrl, model, apiKey, THINKING_AUTO, "");
         }
 
-        Profile(String id, String name, String protocol, String baseUrl, String model, String apiKey,
+        public Profile(String id, String name, String protocol, String baseUrl, String model, String apiKey,
                 String thinking, String userAgent) {
             this(id, name, protocol, baseUrl, model, apiKey, thinking, userAgent, true, "", "auto", "{}", "{}");
         }
 
-        Profile(String id, String name, String protocol, String baseUrl, String model, String apiKey,
+        public Profile(String id, String name, String protocol, String baseUrl, String model, String apiKey,
                 String thinking, String userAgent, boolean thinkingEnabled, String customThinking,
                 String thinkingFormat, String thinkingEnabledJson, String thinkingDisabledJson) {
             this(id, name, protocol, baseUrl, model, apiKey, thinking, userAgent, thinkingEnabled,
                     customThinking, thinkingFormat, thinkingEnabledJson, thinkingDisabledJson, RESPONSES.equals(clean(protocol)));
         }
 
-        Profile(String id, String name, String protocol, String baseUrl, String model, String apiKey,
+        public Profile(String id, String name, String protocol, String baseUrl, String model, String apiKey,
                 String thinking, String userAgent, boolean thinkingEnabled, String customThinking,
                 String thinkingFormat, String thinkingEnabledJson, String thinkingDisabledJson, boolean streamingEnabled) {
             this.id = clean(id);
@@ -1106,7 +1109,7 @@ final class AiTranslationSettings {
         }
 
         /** Credential changes invalidate caches without making the credential a cache key. */
-        String fingerprint() {
+        public String fingerprint() {
             try {
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 for (String value : new String[]{id, protocol, baseUrl, model, apiKey, thinking, userAgent,
@@ -1123,7 +1126,7 @@ final class AiTranslationSettings {
             } catch (java.security.NoSuchAlgorithmException error) { throw new IllegalStateException(error); }
         }
 
-        boolean ready() {
+        public boolean ready() {
             return !model.isEmpty() && (OPENAI.equals(protocol) || RESPONSES.equals(protocol) || !apiKey.isEmpty());
         }
 

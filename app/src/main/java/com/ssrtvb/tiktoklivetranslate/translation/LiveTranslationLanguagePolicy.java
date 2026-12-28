@@ -1,4 +1,6 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.translation;
+
+import com.ssrtvb.tiktoklivetranslate.LiveEmojiCodes;
 
 import java.text.Normalizer;
 import java.util.Arrays;
@@ -11,7 +13,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Conservative, local eligibility hints. Uncertain or mixed-language text is still translated. */
-final class LiveTranslationLanguagePolicy {
+public final class LiveTranslationLanguagePolicy {
     private static final List<String> CODES = Collections.unmodifiableList(Arrays.asList(
             "zh-Hans", "zh-Hant", "ja", "ko", "en", "es", "fr", "de", "pt", "th", "el", "he",
             "it", "ru", "ar", "vi", "tr", "id", "ms", "tl", "hi", "uk", "fa", "bn"));
@@ -67,10 +69,10 @@ final class LiveTranslationLanguagePolicy {
 
     private LiveTranslationLanguagePolicy() { }
 
-    static List<String> supportedCodes() { return CODES; }
+    public static List<String> supportedCodes() { return CODES; }
 
     /** An explicit Chinese script takes precedence over its region; plain zh remains a legacy alias. */
-    static String canonical(String language) {
+    public static String canonical(String language) {
         if (language == null) return "";
         String tag = language.trim().toLowerCase(Locale.ROOT);
         if (!tag.matches("[a-z]{2,3}(-[a-z0-9]{2,8})*")) return "";
@@ -97,13 +99,13 @@ final class LiveTranslationLanguagePolicy {
         return CODES.contains(base) ? base : "";
     }
 
-    static List<String> defaultsForTarget(String language) {
+    public static List<String> defaultsForTarget(String language) {
         String base = canonical(language);
         if ("zh".equals(base)) return CHINESE_CODES;
         return base.isEmpty() ? Collections.emptyList() : Collections.singletonList(base);
     }
 
-    static boolean isExcluded(String text, Collection<String> languages) {
+    public static boolean isExcluded(String text, Collection<String> languages) {
         if (languages == null || languages.isEmpty()) return false;
         String detected = detectedLanguage(text);
         if (detected.isEmpty()) return false;

@@ -14,6 +14,7 @@ import android.view.ViewTreeObserver;
 import android.widget.EditText;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.ui.Views;
 import com.ssrtvb.tiktoklivetranslate.util.Reflect;
 import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
@@ -32,7 +33,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 
 /** Narrow adapters for LIVE chat binders; no global TextView/EditText methods are hooked. */
-final class LiveTranslationHooks {
+public final class LiveTranslationHooks {
     private static final String ROOM = "com.ss.android.ugc.aweme.live.LivePlayActivity";
     private static final String ROOM_FRAGMENT = "com.bytedance.android.livesdk.chatroom.ui.LivePlayFragment";
     private static final String COMPOSER = "com.bytedance.android.livesdk.chatroom.ui.LiveEmojiInputDialogFragment";
@@ -290,14 +291,14 @@ final class LiveTranslationHooks {
         return model != null && INTRO.equals(model.getClass().getName());
     }
 
-    static String content(Object model) {
+    public static String content(Object model) {
         Object value = Reflect.get(model, "content");
         if (!(value instanceof String)) value = Reflect.call(model, "getContent");
         return value instanceof String ? (String) value : null;
     }
 
     /** Called after every native chat bind, including rows that do not qualify for translation. */
-    static void bindChatRow(Object owner, Object[] args, Class<?> chatType) {
+    public static void bindChatRow(Object owner, Object[] args, Class<?> chatType) {
         if (owner == null || Looper.myLooper() != Looper.getMainLooper()) return;
         Object model = chatModel(args, owner, chatType);
         String original = content(model);
@@ -708,7 +709,7 @@ final class LiveTranslationHooks {
         }
     }
 
-    static void refreshVisible() {
+    public static void refreshVisible() {
         if (!installed || !roomResumed) return;
         for (Map.Entry<TextView, Bound> entry : new ArrayList<>(VISIBLE.entrySet())) {
             TextView text = entry.getKey();
@@ -734,7 +735,7 @@ final class LiveTranslationHooks {
                 && (bound.pin == null || bound.pin.current());
     }
 
-    static Object chatModel(Object[] args, Object owner, Class<?> type) {
+    public static Object chatModel(Object[] args, Object owner, Class<?> type) {
         // Both ChatMessage and LiveIntroMessage use this same binder. Its current argument
         // takes precedence over a message left in a recycled holder.
         if (args.length == 3 && args[1] != null && Reflect.field(args[1].getClass(), "LJIL") != null) {

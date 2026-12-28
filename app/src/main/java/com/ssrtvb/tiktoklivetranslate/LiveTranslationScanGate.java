@@ -1,8 +1,8 @@
 package com.ssrtvb.tiktoklivetranslate;
 
 /** Limits expensive LIVE input-tree scans triggered by repeated global-layout callbacks. */
-final class LiveTranslationScanGate {
-    static final long MIN_INTERVAL_MS = 160;
+public final class LiveTranslationScanGate {
+    public static final long MIN_INTERVAL_MS = 160;
     private long lastScanAt = -1L;
     private boolean deferred;
 

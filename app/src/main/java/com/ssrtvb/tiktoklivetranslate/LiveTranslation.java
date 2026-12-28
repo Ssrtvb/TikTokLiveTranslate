@@ -10,19 +10,24 @@ import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
+import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
+import com.ssrtvb.tiktoklivetranslate.translation.TranslationRequests;
+
 import java.net.SocketTimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Presentation-only LIVE translation. No comment model or send action is changed. */
-final class LiveTranslation {
-    interface Callback {
+public final class LiveTranslation {
+    public interface Callback {
         void completed(String value, Throwable error);
         default void progressed(String value) { }
     }
 
     static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final TranslationDispatcher REQUESTS = new TranslationDispatcher();
-    static final TranslationHistory HISTORY = new TranslationHistory(AiTranslationSettings.DEFAULT_DISPLAY_RECORD_LIMIT);
+    public static final TranslationHistory HISTORY = new TranslationHistory(AiTranslationSettings.DEFAULT_DISPLAY_RECORD_LIMIT);
     private static final TranslationRequests WORK = new TranslationRequests(REQUESTS, MAIN::post);
     private static final LiveTranslationRoomHistory ROOM_HISTORY = new LiveTranslationRoomHistory();
     private static final LiveRoomRuntime ROOM = new LiveRoomRuntime(ROOM_HISTORY);
@@ -41,7 +46,7 @@ final class LiveTranslation {
         LiveAudioCaptions.install();
     }
 
-    static synchronized void initialize(Context context) {
+    public static synchronized void initialize(Context context) {
         AiTranslationSettings.init(context);
         if (initialized) return;
         initialized = true;
@@ -132,7 +137,7 @@ final class LiveTranslation {
                 }, callback::completed);
     }
 
-    static TranslationDispatcher.Cancelable translateTest(AiTranslationSettings.Profile profile,
+    public static TranslationDispatcher.Cancelable translateTest(AiTranslationSettings.Profile profile,
             String text, String target, Callback callback) {
         AtomicBoolean active = new AtomicBoolean(true);
         java.util.concurrent.atomic.AtomicReference<TranslationDispatcher.Cancelable> pending =
@@ -160,7 +165,7 @@ final class LiveTranslation {
                 + AiTranslationSettings.requestOptions().fingerprint() + '\0' + target;
     }
 
-    static TranslationHistory.ContentKey contentKey(long room, AiTranslationSettings.Profile profile,
+    public static TranslationHistory.ContentKey contentKey(long room, AiTranslationSettings.Profile profile,
             String target, String original) {
         return new TranslationHistory.ContentKey(room, requestConfiguration(profile, target), original);
     }
@@ -222,64 +227,64 @@ final class LiveTranslation {
     }
 
     /** Called after the host has rendered the original chat or pinned comment. */
-    static void bindIncoming(TextView text, Object message, String original) {
+    public static void bindIncoming(TextView text, Object message, String original) {
         bindIncoming(text, message, original, 0, null);
     }
 
-    static void bindIncoming(TextView text, Object message, String original, long currentRoomId) {
+    public static void bindIncoming(TextView text, Object message, String original, long currentRoomId) {
         bindIncoming(text, message, original, currentRoomId, null);
     }
 
-    static void bindIncoming(TextView text, Object message, String original, long currentRoomId, LivePinnedComment pin) {
+    public static void bindIncoming(TextView text, Object message, String original, long currentRoomId, LivePinnedComment pin) {
         LiveCommentRows.bind(text, message, original, LiveCommentIdentity.isOwn(message), currentRoomId, pin);
     }
 
-    static void bindIncoming(TextView text, Object message, String original, boolean ownComment) {
+    public static void bindIncoming(TextView text, Object message, String original, boolean ownComment) {
         LiveCommentRows.bind(text, message, original, ownComment, 0, null);
     }
 
-    static void unbindIncoming(TextView text) {
+    public static void unbindIncoming(TextView text) {
         LiveCommentRows.unbind(text);
     }
 
-    static void attachComposer(EditText input) {
+    public static void attachComposer(EditText input) {
         ROOM.attachComposer(input);
     }
 
-    static LiveComposer composer(EditText input) {
+    public static LiveComposer composer(EditText input) {
         return ROOM.composer(input);
     }
 
-    static boolean hasAcceptedTranslation(TextView text) {
+    public static boolean hasAcceptedTranslation(TextView text) {
         return LiveCommentRows.hasAcceptedTranslation(text);
     }
 
-    static void translateComment(TextView text, Object message, String original, long room,
+    public static void translateComment(TextView text, Object message, String original, long room,
             LivePinnedComment pin, boolean forceRefresh) {
         LiveCommentRows.translate(text, message, original, room, pin, forceRefresh);
     }
 
-    static long retryDelayMillis(int retry) { return Math.min(4000L, 500L << Math.min(3, Math.max(0, retry - 1))); }
+    public static long retryDelayMillis(int retry) { return Math.min(4000L, 500L << Math.min(3, Math.max(0, retry - 1))); }
 
-    static long currentRoomId() { return ROOM_HISTORY.roomId(); }
+    public static long currentRoomId() { return ROOM_HISTORY.roomId(); }
 
-    static void selectRoom(long next) {
+    public static void selectRoom(long next) {
         ROOM.selectRoom(next);
     }
 
-    static void onRoomActivityDestroyed(boolean finishing, boolean changingConfigurations) {
+    public static void onRoomActivityDestroyed(boolean finishing, boolean changingConfigurations) {
         ROOM.onRoomActivityDestroyed(finishing, changingConfigurations);
     }
 
-    static void finishRoom(boolean clearHistory) {
+    public static void finishRoom(boolean clearHistory) {
         ROOM.finishRoom(clearHistory);
     }
 
-    static void stopRuntime() {
+    public static void stopRuntime() {
         ROOM.stopRuntime();
     }
 
-    static String label(Context context, String chinese, String english) {
+    public static String label(Context context, String chinese, String english) {
         return "zh".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage()) ? chinese : english;
     }
 

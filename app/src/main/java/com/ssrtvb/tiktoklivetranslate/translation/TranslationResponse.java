@@ -1,7 +1,8 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.translation;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationClient.Progress;
-import com.ssrtvb.tiktoklivetranslate.AiTranslationClient.TranslationException;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.Progress;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.TranslationException;
 
 import org.json.JSONArray;
 import org.json.JSONException;

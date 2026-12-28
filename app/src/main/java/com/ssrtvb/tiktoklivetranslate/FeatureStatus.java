@@ -4,15 +4,15 @@ import java.util.EnumMap;
 import java.util.Map;
 
 /** Availability in this host process, independent of user toggles. */
-enum FeatureStatus {
+public enum FeatureStatus {
     CHAT, PIN, COMPOSER, DRAFT, STREAM, CAPTION, SPEAKER, GUEST;
 
-    enum Group {
+    public enum Group {
         COMMENTS("评论翻译", "Comments", CHAT, PIN),
         INPUT("输入框翻译", "Composer", COMPOSER, DRAFT),
         CAPTIONS("直播字幕", "LIVE captions", STREAM, CAPTION, SPEAKER, GUEST);
 
-        final String zh, en;
+        public final String zh, en;
         private final FeatureStatus[] checks;
 
         Group(String zh, String en, FeatureStatus... checks) {
@@ -22,7 +22,7 @@ enum FeatureStatus {
         }
 
         // Report the main entry point first, then the first affected subfeature.
-        FeatureStatus issue(Map<FeatureStatus, Evidence> results) {
+        public FeatureStatus issue(Map<FeatureStatus, Evidence> results) {
             if (results.get(checks[0]).state == State.WAITING) return null;
             for (FeatureStatus check : checks) {
                 State state = results.get(check).state;
@@ -31,7 +31,7 @@ enum FeatureStatus {
             return null;
         }
 
-        State state(Map<FeatureStatus, Evidence> results) {
+        public State state(Map<FeatureStatus, Evidence> results) {
             // Only the primary hook can make the whole feature unavailable.
             State primary = results.get(checks[0]).state;
             if (primary == State.MISSING || primary == State.WAITING) return primary;
@@ -42,24 +42,24 @@ enum FeatureStatus {
         }
     }
 
-    static Map<FeatureStatus, Evidence> snapshot() {
+    public static Map<FeatureStatus, Evidence> snapshot() {
         Map<FeatureStatus, Evidence> results = new EnumMap<>(FeatureStatus.class);
         for (FeatureStatus feature : values()) results.put(feature, feature.evidence);
         return results;
     }
 
-    enum State {
+    public enum State {
         WAITING("待检测", "Pending"),
         READY("已识别入口", "Entry detected"),
         OK("正常", "Working"),
         LIMITED("部分可用", "Limited"),
         MISSING("不可用", "Unavailable");
 
-        final String zh, en;
+        public final String zh, en;
         State(String zh, String en) { this.zh = zh; this.en = en; }
     }
 
-    enum Evidence {
+    public enum Evidence {
         PENDING(State.WAITING),
         INSTALLED(State.READY),
         VERIFIED(State.OK),
@@ -78,7 +78,7 @@ enum FeatureStatus {
     private volatile Evidence evidence = Evidence.PENDING;
 
     /** Late class loaders can recover an earlier failed lookup. Scans cannot erase real usage. */
-    synchronized void installed() {
+    public synchronized void installed() {
         if (evidence == Evidence.PENDING || evidence.state == State.MISSING
                 || evidence == Evidence.NO_SEND || evidence == Evidence.NO_MIC) {
             evidence = Evidence.INSTALLED;

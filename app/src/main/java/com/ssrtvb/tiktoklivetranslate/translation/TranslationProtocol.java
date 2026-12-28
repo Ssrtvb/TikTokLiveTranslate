@@ -1,8 +1,10 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.translation;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationClient.Request;
-import com.ssrtvb.tiktoklivetranslate.AiTranslationClient.ServiceHint;
-import com.ssrtvb.tiktoklivetranslate.AiTranslationClient.TranslationException;
+import com.ssrtvb.tiktoklivetranslate.LiveCaptionPipeline;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.Request;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.ServiceHint;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.TranslationException;
 
 import org.json.JSONArray;
 import org.json.JSONException;

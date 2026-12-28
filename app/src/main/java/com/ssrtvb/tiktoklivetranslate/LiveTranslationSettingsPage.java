@@ -7,6 +7,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Palette;
 import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
@@ -23,7 +24,7 @@ import java.util.function.IntConsumer;
 
 /** Translation controls share the host's rows, typography, navigation and bottom sheets. */
 @android.annotation.SuppressLint("ViewConstructor")
-final class LiveTranslationSettingsPage extends LinearLayout {
+public final class LiveTranslationSettingsPage extends LinearLayout {
     final ModSettingsActivity activity;
     final ModSettingsActivity.TranslationUi ui;
     final Palette palette;
@@ -96,7 +97,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         refresh();
     }
 
-    void showFeatureStatus(Map<FeatureStatus, FeatureStatus.Evidence> results) {
+    public void showFeatureStatus(Map<FeatureStatus, FeatureStatus.Evidence> results) {
         new TranslationFeatureStatusPage(this).show(results);
     }
 

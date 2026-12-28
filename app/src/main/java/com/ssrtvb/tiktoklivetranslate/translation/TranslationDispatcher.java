@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.translation;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
@@ -25,27 +25,27 @@ import java.util.function.LongSupplier;
  * results to the UI and recheck their binding there. Changing the limit never cancels an HTTP
  * request already running. clear() also retains those slots until their work actually finishes.
  */
-final class TranslationDispatcher implements AutoCloseable {
+public final class TranslationDispatcher implements AutoCloseable {
     static final int DEFAULT_CONCURRENCY = 2;
     static final int MAX_CONCURRENCY = 10;
     static final int INCOMING_LIMIT = 32;
     static final int OUTGOING_LIMIT = 8;
     private static final int SUBSCRIBER_LIMIT = 128;
 
-    interface Callback {
+    public interface Callback {
         void completed(String value, Throwable error);
         default void progressed(String value) { }
     }
 
-    interface Cancelable {
+    public interface Cancelable {
         void cancel();
     }
 
-    interface TimedWork {
+    public interface TimedWork {
         String call(long remainingMillis) throws Exception;
     }
 
-    interface ProgressWork {
+    public interface ProgressWork {
         String call(long remainingMillis, Consumer<String> progress) throws Exception;
     }
 
@@ -62,9 +62,9 @@ final class TranslationDispatcher implements AutoCloseable {
     private ScheduledFuture<?> wake;
     private boolean closed;
 
-    TranslationDispatcher() { this(DEFAULT_CONCURRENCY); }
+    public TranslationDispatcher() { this(DEFAULT_CONCURRENCY); }
 
-    TranslationDispatcher(int concurrency) {
+    public TranslationDispatcher(int concurrency) {
         this(concurrency, newExecutor(),
                 () -> TimeUnit.NANOSECONDS.toMillis(System.nanoTime()), true);
     }
@@ -87,7 +87,7 @@ final class TranslationDispatcher implements AutoCloseable {
 
     synchronized int concurrency() { return concurrency; }
 
-    void setConcurrency(int value) {
+    public void setConcurrency(int value) {
         synchronized (this) { concurrency = clampConcurrency(value); }
         dispatch();
     }
@@ -104,7 +104,7 @@ final class TranslationDispatcher implements AutoCloseable {
     }
 
     /** The budget starts at submission and includes queueing as well as the HTTP request. */
-    Cancelable submit(String key, boolean isOutgoing, BooleanSupplier valid, long timeoutMillis,
+    public Cancelable submit(String key, boolean isOutgoing, BooleanSupplier valid, long timeoutMillis,
                       TimedWork work, Callback callback) {
         if (work == null) throw new IllegalArgumentException("Translation requires work");
         return submit(key, isOutgoing, valid, timeoutMillis, (remaining, progress) -> work.call(remaining), callback);
@@ -206,7 +206,7 @@ final class TranslationDispatcher implements AutoCloseable {
     }
 
     /** Pauses automatic incoming requests only. Explicit outgoing translations remain available. */
-    void pauseIncoming(long millis) {
+    public void pauseIncoming(long millis) {
         synchronized (this) {
             if (closed || millis <= 0) return;
             long now = clock.getAsLong();

@@ -9,7 +9,7 @@ import android.widget.BaseAdapter;
 import android.widget.ImageButton;
 import android.widget.ListView;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionOptions;
 
 import java.util.ArrayList;
 import java.util.HashMap;

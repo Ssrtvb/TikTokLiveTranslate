@@ -9,6 +9,8 @@ import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
 import com.ssrtvb.tiktoklivetranslate.util.Reflect;
 import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
 
@@ -27,7 +29,7 @@ import java.util.Map;
 import java.util.Set;
 
 /** Reads AAC from the confirmed LIVE room's own FLV pull and renders bilingual captions in-app. */
-final class LiveAudioCaptions {
+public final class LiveAudioCaptions {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String ROOM_MODEL = "com.bytedance.android.livesdkapi.depend.model.live.Room";
     private static final Object LOCK = new Object();
@@ -331,7 +333,7 @@ final class LiveAudioCaptions {
         startReader(session);
     }
 
-    static MediaCodec createDecoder(byte[] config, int sampleRate, int channels) throws IOException {
+    public static MediaCodec createDecoder(byte[] config, int sampleRate, int channels) throws IOException {
         MediaCodec decoder = MediaCodec.createDecoderByType("audio/mp4a-latm");
         try {
             MediaFormat format = MediaFormat.createAudioFormat("audio/mp4a-latm", sampleRate, channels);
@@ -436,7 +438,7 @@ final class LiveAudioCaptions {
         }
     }
 
-    static Map<String, String> collectMicWindows(View root, int layerId, int nicknameId) {
+    public static Map<String, String> collectMicWindows(View root, int layerId, int nicknameId) {
         Map<String, String> names = new HashMap<>();
         if (layerId > 0) collectWindows(root, layerId, nicknameId, names);
         return names;

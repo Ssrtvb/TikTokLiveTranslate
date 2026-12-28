@@ -14,18 +14,18 @@ import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionStyle;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionOptions;
+import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionStyle;
 
 /** The room and the appearance preview render a caption with the same typography and spacing. */
 @android.annotation.SuppressLint("ViewConstructor")
-final class CaptionLines extends LinearLayout {
-    static final int HOST = 0xff85cfff;
-    static final int[] GUESTS = {0xffffabc8, 0xff83e4bb, 0xffc5aaff, 0xffffc18c, 0xfff3de89};
-    static final float HISTORY_ALPHA = .85f;
+public final class CaptionLines extends LinearLayout {
+    public static final int HOST = 0xff85cfff;
+    public static final int[] GUESTS = {0xffffabc8, 0xff83e4bb, 0xffc5aaff, 0xffffc18c, 0xfff3de89};
+    public static final float HISTORY_ALPHA = .85f;
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private final float density;
-    final TextView name, source, target;
+    public final TextView name, source, target;
     private final WaitingDots dots;
     private final boolean live;
 
