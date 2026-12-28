@@ -1,6 +1,6 @@
 package com.ssrtvb.tiktoklivetranslate.caption;
 
-import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
+import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.util.Reflect;
 
 import org.json.JSONArray;

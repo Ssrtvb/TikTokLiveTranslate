@@ -7,9 +7,9 @@ import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
 import com.ssrtvb.tiktoklivetranslate.BuildConfig;
-import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
-import com.ssrtvb.tiktoklivetranslate.Module;
+import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
+import com.ssrtvb.tiktoklivetranslate.core.Module;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 
 import java.util.Map;

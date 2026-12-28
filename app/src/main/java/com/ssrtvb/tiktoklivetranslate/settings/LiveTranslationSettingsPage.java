@@ -8,8 +8,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.ssrtvb.tiktoklivetranslate.BuildConfig;
-import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
+import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Palette;
 import com.ssrtvb.tiktoklivetranslate.ui.Toggle;

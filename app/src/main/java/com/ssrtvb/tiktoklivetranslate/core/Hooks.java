@@ -1,7 +1,8 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.core;
 
 import android.util.Log;
 
+import com.ssrtvb.tiktoklivetranslate.compat.Relocated;
 import com.ssrtvb.tiktoklivetranslate.util.Reflect;
 
 import java.lang.reflect.Member;
@@ -14,36 +15,36 @@ import java.lang.reflect.Modifier;
  * for older LSPosed builds; feature code only ever talks to this class.
  */
 public final class Hooks {
-    interface Backend {
+    public interface Backend {
         void hook(Member target, Hook hook);
 
         void log(String message);
     }
 
     /** Before/after callbacks around the original method, with the familiar Xposed semantics. */
-    abstract static class Hook {
+    public abstract static class Hook {
         protected void before(Call call) throws Throwable { }
 
         protected void after(Call call) throws Throwable { }
     }
 
-    static final class Call {
+    public static final class Call {
         final Object thisObject;
-        final Object[] args;
+        public final Object[] args;
         private Object result;
         private Throwable throwable;
-        boolean returnEarly;
+        public boolean returnEarly;
 
-        Call(Object thisObject, Object[] args) {
+        public Call(Object thisObject, Object[] args) {
             this.thisObject = thisObject;
             this.args = args == null ? new Object[0] : args;
         }
 
-        Object getResult() { return result; }
+        public Object getResult() { return result; }
 
-        Throwable getThrowable() { return throwable; }
+        public Throwable getThrowable() { return throwable; }
 
-        boolean hasThrowable() { return throwable != null; }
+        public boolean hasThrowable() { return throwable != null; }
 
         /** In a before-callback this skips the original method. */
         void setResult(Object value) {
@@ -53,7 +54,7 @@ public final class Hooks {
         }
 
         /** Records what the original (or an early return) produced, before the after-callback runs. */
-        void finish(Object value, Throwable error) {
+        public void finish(Object value, Throwable error) {
             result = value;
             throwable = error;
             returnEarly = false;
@@ -66,7 +67,7 @@ public final class Hooks {
     private Hooks() { }
 
     /** First entry point wins; the other one stays idle if a framework loads both. */
-    static synchronized boolean attach(Backend implementation) {
+    public static synchronized boolean attach(Backend implementation) {
         if (backend != null || System.getProperties().putIfAbsent("tiktoklivetranslate.entry", TAG) != null) {
             return false;
         }
@@ -132,7 +133,7 @@ public final class Hooks {
     }
 
     /** Callback errors are logged and never reach TikTok, like in the legacy bridge. */
-    static void before(Hook hook, Call call) {
+    public static void before(Hook hook, Call call) {
         try {
             hook.before(call);
         } catch (Throwable error) {
@@ -141,7 +142,7 @@ public final class Hooks {
         }
     }
 
-    static void after(Hook hook, Call call) {
+    public static void after(Hook hook, Call call) {
         Object result = call.getResult();
         Throwable throwable = call.getThrowable();
         try {

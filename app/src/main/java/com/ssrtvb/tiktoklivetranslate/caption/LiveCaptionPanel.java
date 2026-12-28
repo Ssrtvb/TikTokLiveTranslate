@@ -22,9 +22,9 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.caption.LiveCaptionHistory.Entry;
 import com.ssrtvb.tiktoklivetranslate.comment.TranslationReveal;
+import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionOptions;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.ui.Glyph;

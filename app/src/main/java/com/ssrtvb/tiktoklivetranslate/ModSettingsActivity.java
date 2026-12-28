@@ -34,6 +34,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
+import com.ssrtvb.tiktoklivetranslate.core.SettingsEntry;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage;
 import com.ssrtvb.tiktoklivetranslate.settings.SettingsSheet;
@@ -956,7 +957,7 @@ public final class ModSettingsActivity extends Activity {
         }
     }
 
-    static Intent intent(Context host, boolean dark) {
+    public static Intent intent(Context host, boolean dark) {
         Intent intent = new Intent();
         intent.setClassName(host.getPackageName(), SettingsEntry.HOST_ACTIVITY);
         intent.putExtra(EXTRA, true);

@@ -9,7 +9,7 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.LiveTranslationHooks;
+import com.ssrtvb.tiktoklivetranslate.core.LiveTranslationHooks;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.settings.TranslationAppearance;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;

@@ -1,9 +1,10 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.compat;
 
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 
+import com.ssrtvb.tiktoklivetranslate.BuildConfig;
 import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
 
 import java.util.ArrayList;
@@ -15,7 +16,7 @@ import java.util.List;
  * Version-independent lookup of obfuscated TikTok classes by string fingerprints.
  * Results are cached per TikTok build, so the dex scan runs once after each update.
  */
-final class Discovery {
+public final class Discovery {
     private static final String FILE = "tlt_index";
     private static final String NONE = "-";
     private static SharedPreferences cache;
@@ -28,7 +29,7 @@ final class Discovery {
 
     private Discovery() { }
 
-    static synchronized void init(Context context) {
+    public static synchronized void init(Context context) {
         if (cache != null) return;
         ApplicationInfo info = context.getApplicationInfo();
         scratch = new java.io.File(context.getCacheDir(), "tlt_dex");
@@ -53,7 +54,7 @@ final class Discovery {
     }
 
     /** A separately delivered LIVE component may add code after Application.attach. */
-    static synchronized boolean include(ClassLoader loader) {
+    public static synchronized boolean include(ClassLoader loader) {
         if (cache == null || !paths.addAll(Relocated.codePaths(loader))) return false;
         release();
         checkBuild();
@@ -75,7 +76,7 @@ final class Discovery {
     }
 
     /** Classes whose code loads {@code literal}, in dex order. */
-    static synchronized List<String> classesUsing(String literal) {
+    public static synchronized List<String> classesUsing(String literal) {
         if (cache == null) return Collections.emptyList();
         String key = "c:" + literal;
         String saved = cache.getString(key, null);
@@ -89,7 +90,7 @@ final class Discovery {
         return NONE.equals(saved) ? Collections.emptyList() : Arrays.asList(saved.split(","));
     }
 
-    static synchronized List<String> methodsUsing(String literal) {
+    public static synchronized List<String> methodsUsing(String literal) {
         if (cache == null) return Collections.emptyList();
         String key = "m:" + literal;
         String saved = cache.getString(key, null);
@@ -105,7 +106,7 @@ final class Discovery {
     }
 
     /** "class#method" entries for the calls made from {@code className#methodName}. */
-    static synchronized List<String> invokedBy(String className, String methodName) {
+    public static synchronized List<String> invokedBy(String className, String methodName) {
         if (cache == null) return Collections.emptyList();
         String key = "i:" + className + "#" + methodName;
         String saved = cache.getString(key, null);
@@ -118,7 +119,7 @@ final class Discovery {
     }
 
     /** "class#method" entries that call the supplied method (including constructors). */
-    static synchronized List<String> methodsCalling(String className, String methodName) {
+    public static synchronized List<String> methodsCalling(String className, String methodName) {
         if (cache == null) return Collections.emptyList();
         String key = "r:" + className + "#" + methodName;
         String saved = cache.getString(key, null);
@@ -139,7 +140,7 @@ final class Discovery {
     }
 
     /** Releases the mapped dex files once startup lookups are done, and any unpacked copies. */
-    static synchronized void release() {
+    public static synchronized void release() {
         finder = null;
         Relocated.release();
         java.io.File[] files = scratch == null ? null : scratch.listFiles();

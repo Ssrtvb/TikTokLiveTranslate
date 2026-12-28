@@ -1,5 +1,8 @@
 package com.ssrtvb.tiktoklivetranslate;
 
+import com.ssrtvb.tiktoklivetranslate.core.Hooks;
+import com.ssrtvb.tiktoklivetranslate.core.Module;
+
 import java.lang.reflect.Member;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;

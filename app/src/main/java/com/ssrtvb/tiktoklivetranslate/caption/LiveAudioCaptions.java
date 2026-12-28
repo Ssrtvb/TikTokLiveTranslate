@@ -9,8 +9,8 @@ import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 
-import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
-import com.ssrtvb.tiktoklivetranslate.HostFields;
+import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
+import com.ssrtvb.tiktoklivetranslate.compat.HostFields;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
 import com.ssrtvb.tiktoklivetranslate.util.Reflect;

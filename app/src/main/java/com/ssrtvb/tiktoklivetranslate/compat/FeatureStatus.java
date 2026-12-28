@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.compat;
 
 import java.util.EnumMap;
 import java.util.Map;

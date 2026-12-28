@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.core;
 
 import android.app.Activity;
 import android.app.Application;
@@ -20,6 +20,9 @@ import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslationPolicy;
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslationScanGate;
 import com.ssrtvb.tiktoklivetranslate.comment.TranslationAction;
+import com.ssrtvb.tiktoklivetranslate.compat.Discovery;
+import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
+import com.ssrtvb.tiktoklivetranslate.compat.HostFields;
 import com.ssrtvb.tiktoklivetranslate.composer.LiveComposer;
 import com.ssrtvb.tiktoklivetranslate.composer.NativeDraftCallbacks;
 import com.ssrtvb.tiktoklivetranslate.composer.NativeDraftLifecycle;

@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.compat;
 
 import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
 

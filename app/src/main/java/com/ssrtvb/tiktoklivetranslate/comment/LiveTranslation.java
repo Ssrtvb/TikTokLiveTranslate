@@ -11,10 +11,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.ssrtvb.tiktoklivetranslate.BuildConfig;
-import com.ssrtvb.tiktoklivetranslate.LiveTranslationHooks;
 import com.ssrtvb.tiktoklivetranslate.caption.LiveAudioCaptions;
 import com.ssrtvb.tiktoklivetranslate.caption.LiveSpeechClient;
 import com.ssrtvb.tiktoklivetranslate.composer.LiveComposer;
+import com.ssrtvb.tiktoklivetranslate.core.LiveTranslationHooks;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
 import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;

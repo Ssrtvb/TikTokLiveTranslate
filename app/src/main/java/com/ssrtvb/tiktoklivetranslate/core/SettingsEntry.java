@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.core;
 
 import android.app.Activity;
 import android.app.Application;
@@ -9,6 +9,8 @@ import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.SystemClock;
 
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
+import com.ssrtvb.tiktoklivetranslate.compat.Discovery;
 import com.ssrtvb.tiktoklivetranslate.ui.Views;
 import com.ssrtvb.tiktoklivetranslate.util.Reflect;
 import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
@@ -36,9 +38,9 @@ import java.util.List;
  * our title, icon and click handler for its key. All obfuscated classes are reached from
  * stable ones (fragment, view models) through generic signatures and call sites.
  */
-final class SettingsEntry {
-    static final String HOST_ACTIVITY = "com.ss.android.ugc.aweme.setting.ui.SettingContainerActivity";
-    static final String OPEN_EXTRA = "com.ssrtvb.tiktoklivetranslate.OPEN_SETTINGS";
+public final class SettingsEntry {
+    public static final String HOST_ACTIVITY = "com.ss.android.ugc.aweme.setting.ui.SettingContainerActivity";
+    public static final String OPEN_EXTRA = "com.ssrtvb.tiktoklivetranslate.OPEN_SETTINGS";
     private static final String KEY = "tiktok_live_translate_settings";
     private static final String FRAGMENT = "com.ss.android.ugc.aweme.setting.ui.rvmpcompose.SettingsComposeRvmpFragment";
     private static final String PRIVACY_GROUP = "com.ss.android.ugc.aweme.setting.ui.rvmpcompose.group.privacy.PrivacyGroupVM";

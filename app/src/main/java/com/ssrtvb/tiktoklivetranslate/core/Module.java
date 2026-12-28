@@ -1,9 +1,11 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.core;
 
 import android.app.Application;
 import android.content.Context;
 
+import com.ssrtvb.tiktoklivetranslate.BuildConfig;
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
+import com.ssrtvb.tiktoklivetranslate.compat.Discovery;
 import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -20,7 +22,7 @@ public final class Module {
         return TARGETS[0].equals(packageName) || TARGETS[1].equals(packageName);
     }
 
-    static void load(String packageName, String processName, ClassLoader loader) {
+    public static void load(String packageName, String processName, ClassLoader loader) {
         if (!targets(packageName) || !LOADED.compareAndSet(false, true)) return;
         // A settings activity can be created in any host process. Feature hooks belong only
         // to the main process, where the LIVE activity and its dialogs actually run.

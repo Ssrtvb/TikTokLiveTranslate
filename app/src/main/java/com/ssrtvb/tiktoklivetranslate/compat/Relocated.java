@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.compat;
 
 import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
 
@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  * simple name in TikTok's own code, and the closest match by package is used. Results are kept in
  * a small file per TikTok build, so the dex scan happens once after an update.
  */
-final class Relocated {
+public final class Relocated {
     private static final String NONE = "-";
     private static final Map<String, String> FOUND = new ConcurrentHashMap<>();
     private static DexFinder finder;
@@ -34,7 +34,7 @@ final class Relocated {
         scratch = scratchDir;
     }
 
-    static Class<?> find(String name, ClassLoader loader) {
+    public static Class<?> find(String name, ClassLoader loader) {
         if (loader == null || name == null || !(name.startsWith("com.ss.") || name.startsWith("com.bytedance."))) return null;
         String moved = FOUND.get(name);
         if (moved == null) moved = locate(name, loader);

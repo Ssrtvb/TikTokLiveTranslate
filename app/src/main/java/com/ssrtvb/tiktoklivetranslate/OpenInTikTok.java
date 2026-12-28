@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 
+import com.ssrtvb.tiktoklivetranslate.core.SettingsEntry;
+
 /** LSPosed's "module settings" button: opens the settings screen inside TikTok. No UI of its own. */
 public final class OpenInTikTok extends Activity {
     private static final String[] TARGETS = {"com.zhiliaoapp.musically", "com.ss.android.ugc.trill"};

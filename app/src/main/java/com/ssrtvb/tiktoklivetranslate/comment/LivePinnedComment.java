@@ -7,8 +7,8 @@ import android.text.TextUtils;
 import android.widget.EditText;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
-import com.ssrtvb.tiktoklivetranslate.HostFields;
+import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
+import com.ssrtvb.tiktoklivetranslate.compat.HostFields;
 import com.ssrtvb.tiktoklivetranslate.util.Reflect;
 
 import java.lang.ref.WeakReference;

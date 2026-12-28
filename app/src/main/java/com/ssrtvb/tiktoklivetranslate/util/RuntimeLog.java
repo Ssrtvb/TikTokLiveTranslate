@@ -2,7 +2,7 @@ package com.ssrtvb.tiktoklivetranslate.util;
 
 import android.content.Context;
 
-import com.ssrtvb.tiktoklivetranslate.Hooks;
+import com.ssrtvb.tiktoklivetranslate.core.Hooks;
 
 import java.io.File;
 import java.io.FileWriter;

@@ -2,6 +2,9 @@ package com.ssrtvb.tiktoklivetranslate;
 
 import android.util.Log;
 
+import com.ssrtvb.tiktoklivetranslate.core.Hooks;
+import com.ssrtvb.tiktoklivetranslate.core.Module;
+
 import java.lang.reflect.Executable;
 import java.lang.reflect.Member;
 

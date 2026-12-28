@@ -16,7 +16,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
+import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 
 import java.util.ArrayList;
