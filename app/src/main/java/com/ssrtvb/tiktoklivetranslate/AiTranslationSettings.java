@@ -2,17 +2,12 @@ package com.ssrtvb.tiktoklivetranslate;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
-import android.util.Base64;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -20,11 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-
-import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.GCMParameterSpec;
 
 /** LIVE translation settings. Secrets stay encrypted at rest and enter only explicit full backups. */
 final class AiTranslationSettings {
@@ -107,7 +97,6 @@ final class AiTranslationSettings {
             + "Simplified or Traditional Chinese variant when specified. If the comment is already in that "
             + "language and script, return it unchanged. Output only the translated comment, without labels, "
             + "explanations, extra quotes or Markdown wrappers.";
-    private static final String KEY_ALIAS = "tiktoklivetranslate.liveTranslation.v1";
     private static final LinkedHashMap<String, Profile> PROFILES = new LinkedHashMap<>();
     private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
     private static SharedPreferences preferences;
@@ -189,50 +178,13 @@ final class AiTranslationSettings {
         selected = preferences.getString("selected", "");
         try { selectedSend = preferences.getString("selected_send", ""); }
         catch (ClassCastException ignored) { selectedSend = ""; }
-        loadProfiles(PROFILES, false);
-        loadProfiles(SPEECH_PROFILES, true);
+        AiProfileStore.load(preferences, PROFILES, false);
+        AiProfileStore.load(preferences, SPEECH_PROFILES, true);
         selected = selectedOrFirst(PROFILES, selected);
         if (!PROFILES.containsKey(selectedSend)) selectedSend = "";
         selectedCaption = preferences.getString("selected_caption", "");
         if (!PROFILES.containsKey(selectedCaption)) selectedCaption = "";
         selectedSpeech = selectedOrFirst(SPEECH_PROFILES, preferences.getString("selected_speech", ""));
-    }
-
-    private static void loadProfiles(Map<String, Profile> profiles, boolean speech) {
-        try {
-            JSONArray values = new JSONArray(preferences.getString(speech ? "speech_profiles" : "profiles", "[]"));
-            for (int index = 0; index < values.length(); index++) {
-                Profile profile = publicProfile(values.getJSONObject(index));
-                if (speech) validateSpeech(profile);
-                String id = credentialId(profile.id, speech);
-                String secret = preferences.getString(secretKey(id), "");
-                String apiKey = "";
-                if (!secret.isEmpty()) {
-                    try { apiKey = decrypt(secret, id); }
-                    catch (Exception ignored) { /* Keys may be unavailable after a device restore. */ }
-                }
-                profiles.put(profile.id, profile.withKey(apiKey));
-            }
-            if (speech && !preferences.contains("speech_profiles") && preferences.contains("speech_api_base_url")) {
-                Profile legacy = legacySpeech(preferences.getString("speech_api_base_url", ""),
-                        preferences.getString("speech_model", ""), "");
-                String encrypted = preferences.getString("speech_api_key_encrypted", "");
-                if (!encrypted.isEmpty()) {
-                    try { legacy = legacy.withKey(decrypt(encrypted, "speech_api")); }
-                    catch (Exception ignored) { /* Keep the editable profile. */ }
-                }
-                profiles.put(legacy.id, legacy);
-            }
-        } catch (JSONException | IllegalArgumentException | ClassCastException ignored) {
-            profiles.clear();
-        }
-    }
-
-    private static Profile legacySpeech(String base, String model, String key) {
-        Profile profile = new Profile("legacy", model.substring(0, Math.min(model.length(), 128)), OPENAI,
-                normalizeSpeechBaseUrl(base), model, key);
-        validateSpeech(profile);
-        return profile;
     }
 
     static synchronized boolean receiveEnabled() { return receive; }
@@ -355,7 +307,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    private static void validateSpeech(Profile profile) {
+    static void validateSpeech(Profile profile) {
         validate(profile);
         if (!OPENAI.equals(profile.protocol) || profile.model.chars().anyMatch(Character::isISOControl)
                 || profile.apiKey.chars().anyMatch(Character::isISOControl)
@@ -455,13 +407,13 @@ final class AiTranslationSettings {
         changed();
     }
 
-    private static void validateTranslationTextSizePercent(int value) {
+    static void validateTranslationTextSizePercent(int value) {
         if (value < MIN_TRANSLATION_TEXT_SIZE_PERCENT || value > MAX_TRANSLATION_TEXT_SIZE_PERCENT) {
             throw new IllegalArgumentException("Choose a translation text size from 60 to 150 percent");
         }
     }
 
-    private static void validateAutoRetryCount(int value) {
+    static void validateAutoRetryCount(int value) {
         if (value < MIN_AUTO_RETRY_COUNT || value > MAX_AUTO_RETRY_COUNT) {
             throw new IllegalArgumentException("Choose an automatic retry count from 1 to 5");
         }
@@ -490,7 +442,7 @@ final class AiTranslationSettings {
         catch (IllegalArgumentException ignored) { return DEFAULT_PROMPT_TEMPLATE; }
     }
 
-    private static String normalizeStoredPrompt(String value) {
+    static String normalizeStoredPrompt(String value) {
         return LEGACY_DEFAULT_PROMPT_TEMPLATE.equals(value) || PREVIOUS_DEFAULT_PROMPT_TEMPLATE.equals(value)
                 || PARAGRAPH_DEFAULT_PROMPT_TEMPLATE.equals(value) || COMPACT_DEFAULT_PROMPT_TEMPLATE.equals(value)
                 ? DEFAULT_PROMPT_TEMPLATE : normalizePrompt(value);
@@ -606,7 +558,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    private static void validateDisplayRecordLimit(int value) {
+    static void validateDisplayRecordLimit(int value) {
         if (value < MIN_DISPLAY_RECORD_LIMIT || value > MAX_DISPLAY_RECORD_LIMIT) {
             throw new IllegalArgumentException("Choose a translation history limit from 100 to 50000");
         }
@@ -627,7 +579,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    private static void validateDisplayRetentionMode(String value) {
+    static void validateDisplayRetentionMode(String value) {
         if (!DISPLAY_RETENTION_CLEAR_ON_EXIT.equals(value) && !DISPLAY_RETENTION_PROCESS.equals(value)) {
             throw new IllegalArgumentException("Choose when animation records are cleared");
         }
@@ -652,7 +604,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    private static void validateRevealDuration(int value) {
+    static void validateRevealDuration(int value) {
         if (value < MIN_REVEAL_DURATION_MILLIS || value > MAX_REVEAL_DURATION_MILLIS) {
             throw new IllegalArgumentException("Choose an animation duration from 100 to 5000 milliseconds");
         }
@@ -776,7 +728,7 @@ final class AiTranslationSettings {
         changed();
     }
 
-    private static String selectedOrFirst(Map<String, Profile> profiles, String selected) {
+    static String selectedOrFirst(Map<String, Profile> profiles, String selected) {
         return profiles.containsKey(selected) ? selected : profiles.isEmpty() ? "" : profiles.keySet().iterator().next();
     }
 
@@ -793,10 +745,6 @@ final class AiTranslationSettings {
     static void delete(String id) { updateProfiles(id, null, false); }
     static void deleteSpeech(String id) { updateProfiles(id, null, true); }
 
-    private static String credentialId(String id, boolean speech) {
-        return speech ? "speech." + id : id;
-    }
-
     private static void updateProfiles(String id, Profile replacement, boolean speech) {
         synchronized (AiTranslationSettings.class) {
             Map<String, Profile> profiles = speech ? SPEECH_PROFILES : PROFILES;
@@ -806,24 +754,7 @@ final class AiTranslationSettings {
             String primary = selectedOrFirst(next, speech ? selectedSpeech : selected);
             String outgoing = next.containsKey(selectedSend) ? selectedSend : "";
             String caption = next.containsKey(selectedCaption) ? selectedCaption : "";
-            try {
-                SharedPreferences.Editor editor = store().edit()
-                        .putString(speech ? "speech_profiles" : "profiles", publicProfiles(next.values()).toString())
-                        .putString(speech ? "selected_speech" : "selected", primary);
-                if (speech) {
-                    // Preserve the old single endpoint when the first edit adds a second service.
-                    if (!store().contains("speech_profiles") && next.containsKey("legacy") && !id.equals("legacy")) {
-                        writeCredential(editor, credentialId("legacy", true), next.get("legacy").apiKey);
-                    }
-                    editor.remove("speech_api_base_url").remove("speech_model").remove("speech_api_key_encrypted");
-                } else {
-                    editor.putString("selected_send", outgoing).putString("selected_caption", caption);
-                }
-                writeCredential(editor, credentialId(id, speech), replacement == null ? "" : replacement.apiKey);
-                if (!editor.commit()) throw new IllegalStateException("Could not save AI settings");
-            } catch (Exception error) {
-                throw new IllegalStateException("Could not securely save AI settings", error);
-            }
+            AiProfileStore.save(store(), next, id, replacement, speech, primary, outgoing, caption);
             profiles.clear();
             profiles.putAll(next);
             if (speech) selectedSpeech = primary;
@@ -836,11 +767,6 @@ final class AiTranslationSettings {
         changed();
     }
 
-    private static void writeCredential(SharedPreferences.Editor editor, String id, String key) throws Exception {
-        if (key.isEmpty()) editor.remove(secretKey(id));
-        else editor.putString(secretKey(id), encrypt(key, id));
-    }
-
     /** A credential-free snapshot for internal checks. */
     static synchronized String exportPublic() {
         return exportSettings(false);
@@ -851,17 +777,6 @@ final class AiTranslationSettings {
         return exportSettings(true);
     }
 
-    private static JSONArray exportProfiles(Map<String, Profile> profiles, boolean includeCredentials) throws JSONException {
-        JSONArray values = publicProfiles(profiles.values());
-        if (includeCredentials) {
-            for (int index = 0; index < values.length(); index++) {
-                JSONObject profile = values.getJSONObject(index);
-                profile.put("api_key", profiles.get(profile.getString("id")).apiKey);
-            }
-        }
-        return values;
-    }
-
     private static String exportSettings(boolean includeCredentials) {
         try {
             JSONObject result = new JSONObject().put("version", includeCredentials ? 2 : 1).put("receive", receive).put("send", send)
@@ -870,7 +785,7 @@ final class AiTranslationSettings {
                     .put("manual_retry_enabled", manualRetry)
                     .put("retranslation_enabled", retranslation).put("copy_translation_enabled", copyTranslation)
                     .put("audio_captions_enabled", audioCaptions).put("caption_options", captions.json())
-                    .put("speech_profiles", exportProfiles(SPEECH_PROFILES, includeCredentials))
+                    .put("speech_profiles", AiProfileStore.exportProfiles(SPEECH_PROFILES, includeCredentials))
                     .put("selected_speech", selectedSpeech).put("selected_caption", selectedCaption)
                     .put("animated_translation", animatedTranslation)
                     .put("reveal_after_complete", revealAfterComplete).put("reveal_duration_ms", revealDurationMillis)
@@ -885,7 +800,7 @@ final class AiTranslationSettings {
                     .put("translation_color", translationColor)
                     .put("translation_text_size_percent", translationTextSizePercent)
                     .put("auto_retry_enabled", autoRetryEnabled).put("auto_retry_count", autoRetryCount)
-                    .put("profiles", exportProfiles(PROFILES, includeCredentials));
+                    .put("profiles", AiProfileStore.exportProfiles(PROFILES, includeCredentials));
             return result.toString();
         } catch (JSONException error) { throw new IllegalStateException("Could not export AI settings", error); }
     }
@@ -902,197 +817,48 @@ final class AiTranslationSettings {
 
     private static boolean importSettings(String input, boolean fullBackup) {
         try {
-            if (input == null || input.isEmpty() || input.length() > MAX_BACKUP_BYTES
-                    || input.getBytes(StandardCharsets.UTF_8).length > MAX_BACKUP_BYTES) return false;
-            JSONTokener source = new JSONTokener(input);
-            Object value = source.nextValue();
-            if (!(value instanceof JSONObject) || source.nextClean() != 0) return false;
-            JSONObject json = (JSONObject) value;
-            int version = backupInt(json, "version", 0);
-            if (version != (fullBackup ? 2 : 1)) return false;
-            Map<String, Profile> next = importProfiles(json.getJSONArray("profiles"), fullBackup, false);
-            Map<String, Profile> speech = importProfiles(json.has("speech_profiles") ? json.getJSONArray("speech_profiles")
-                    : new JSONArray(), fullBackup, true);
-            String legacyKey = backupString(json, "speech_api_key", "");
-            if (legacyKey.length() > 8192 || legacyKey.chars().anyMatch(Character::isISOControl)) return false;
-            if (!json.has("speech_profiles") && json.has("speech_api_base_url")) {
-                Profile legacy = legacySpeech(backupString(json, "speech_api_base_url", ""),
-                        backupString(json, "speech_model", ""), fullBackup ? legacyKey : "");
-                speech.put(legacy.id, legacy);
-            }
-            String nextSpeech = selectedOrFirst(speech, backupString(json, "selected_speech", ""));
-            String captionId = backupString(json, "selected_caption", "");
-            String nextCaption = next.containsKey(captionId) ? captionId : "";
-            String toReceive = language(backupString(json, "receive_language", "zh-Hans"), "");
-            String toSend = language(backupString(json, "send_language", "en"), "");
-            if (toReceive.isEmpty() || toSend.isEmpty()) return false;
-            List<String> excluded = json.isNull("excluded_receive_languages") ? null
-                    : excludedLanguages(json.getJSONArray("excluded_receive_languages"));
-            String prompt = normalizeStoredPrompt(json.isNull("prompt_template") ? DEFAULT_PROMPT_TEMPLATE
-                    : backupString(json, "prompt_template", DEFAULT_PROMPT_TEMPLATE));
-            int seconds = clampTimeoutSeconds(backupInt(json, "timeout_seconds", DEFAULT_TIMEOUT_SECONDS));
-            String color = TranslationAppearance.normalizeColor(json.isNull("translation_color") ? ""
-                    : backupString(json, "translation_color", ""));
-            int textSize = backupInt(json, "translation_text_size_percent", DEFAULT_TRANSLATION_TEXT_SIZE_PERCENT);
-            validateTranslationTextSizePercent(textSize);
-            boolean retryEnabled = backupBoolean(json, "auto_retry_enabled", true);
-            int retryCount = backupInt(json, "auto_retry_count", DEFAULT_AUTO_RETRY_COUNT);
-            validateAutoRetryCount(retryCount);
-            boolean receiveEnabled = backupBoolean(json, "receive", false);
-            boolean sendEnabled = backupBoolean(json, "send", false);
-            boolean composerShortcutEnabled = backupBoolean(json, "composer_language_shortcut_enabled", true);
-            boolean manualEnabled = backupBoolean(json, "manual_translation_enabled", true);
-            boolean manualRetryEnabled = backupBoolean(json, "manual_retry_enabled", true);
-            boolean retranslateEnabled = backupBoolean(json, "retranslation_enabled", true);
-            boolean copyEnabled = backupBoolean(json, "copy_translation_enabled", true);
-            CaptionOptions nextCaptions = new CaptionOptions(json.has("caption_options")
-                    ? json.getJSONObject("caption_options") : new JSONObject(), backupBoolean(json, "translate_captions", true));
-            boolean audioEnabled = backupBoolean(json, "audio_captions_enabled", false);
-            boolean animate = backupBoolean(json, "animated_translation", true);
-            boolean afterComplete = backupBoolean(json, "reveal_after_complete", false);
-            boolean byCharacter = backupBoolean(json, "reveal_by_character", false);
-            boolean ownComments = backupBoolean(json, "translate_own_comments", false);
-            int duration = backupInt(json, "reveal_duration_ms", DEFAULT_REVEAL_DURATION_MILLIS);
-            validateRevealDuration(duration);
-            int recordLimit = backupInt(json, "display_record_limit", DEFAULT_DISPLAY_RECORD_LIMIT);
-            validateDisplayRecordLimit(recordLimit);
-            String retentionMode = backupString(json, "display_retention_mode", DISPLAY_RETENTION_CLEAR_ON_EXIT);
-            validateDisplayRetentionMode(retentionMode);
-            int count = clampConcurrency(backupInt(json, "concurrency", 2));
-            String selectedProfile = backupString(json, "selected", "");
-            String selectedSendProfile = backupString(json, "selected_send", "");
+            AiSettingsBackup restored = new AiSettingsBackup(input, fullBackup);
             synchronized (AiTranslationSettings.class) {
-                if (!fullBackup) {
-                    restoreLocalKeys(next, PROFILES);
-                    restoreLocalKeys(speech, SPEECH_PROFILES);
-                }
-                String nextSelected = selectedOrFirst(next, selectedProfile);
-                String nextSelectedSend = next.containsKey(selectedSendProfile) ? selectedSendProfile : "";
-                SharedPreferences.Editor editor = store().edit().clear()
-                        .putString("profiles", publicProfiles(next.values()).toString()).putString("selected", nextSelected)
-                        .putString("selected_send", nextSelectedSend)
-                        .putBoolean("receive", receiveEnabled).putBoolean("send", sendEnabled)
-                        .putBoolean("composer_language_shortcut_enabled", composerShortcutEnabled)
-                        .putBoolean("manual_translation_enabled", manualEnabled)
-                        .putBoolean("manual_retry_enabled", manualRetryEnabled)
-                        .putBoolean("retranslation_enabled", retranslateEnabled).putBoolean("copy_translation_enabled", copyEnabled)
-                        .putBoolean("audio_captions_enabled", audioEnabled).putString("caption_options", nextCaptions.json().toString())
-                        .putString("speech_profiles", publicProfiles(speech.values()).toString())
-                        .putString("selected_speech", nextSpeech).putString("selected_caption", nextCaption)
-                        .putBoolean("animated_translation", animate)
-                        .putBoolean("reveal_after_complete", afterComplete).putInt("reveal_duration_ms", duration)
-                        .putBoolean("reveal_by_character", byCharacter).putInt("display_record_limit", recordLimit)
-                        .putString("display_retention_mode", retentionMode)
-                        .putBoolean("translate_own_comments", ownComments)
-                        .putString("receive_language", toReceive).putString("send_language", toSend).putInt("concurrency", count)
-                        .putString("prompt_template", prompt).putInt("timeout_seconds", seconds).putString("translation_color", color)
-                        .putInt("translation_text_size_percent", textSize)
-                        .putBoolean("auto_retry_enabled", retryEnabled).putInt("auto_retry_count", retryCount);
-                if (excluded != null) editor.putString("excluded_receive_languages", new JSONArray(excluded).toString());
-                for (Profile profile : next.values()) writeCredential(editor, profile.id, profile.apiKey);
-                for (Profile profile : speech.values()) writeCredential(editor, credentialId(profile.id, true), profile.apiKey);
-                if (!editor.commit()) return false;
+                if (!fullBackup) restored.preserveKeys(PROFILES, SPEECH_PROFILES);
+                if (!restored.commit(store())) return false;
                 PROFILES.clear();
-                PROFILES.putAll(next);
-                selected = nextSelected;
-                selectedSend = nextSelectedSend;
-                receive = receiveEnabled;
-                send = sendEnabled;
-                composerLanguageShortcut = composerShortcutEnabled;
-                manualTranslation = manualEnabled;
-                manualRetry = manualRetryEnabled;
-                retranslation = retranslateEnabled;
-                copyTranslation = copyEnabled;
-                audioCaptions = audioEnabled;
-                captions = nextCaptions;
+                PROFILES.putAll(restored.profiles);
+                selected = restored.selected;
+                selectedSend = restored.selectedSend;
+                receive = restored.receive;
+                send = restored.send;
+                composerLanguageShortcut = restored.composerLanguageShortcut;
+                manualTranslation = restored.manualTranslation;
+                manualRetry = restored.manualRetry;
+                retranslation = restored.retranslation;
+                copyTranslation = restored.copyTranslation;
+                audioCaptions = restored.audioCaptions;
+                captions = restored.captions;
                 SPEECH_PROFILES.clear();
-                SPEECH_PROFILES.putAll(speech);
-                selectedSpeech = nextSpeech;
-                selectedCaption = nextCaption;
-                animatedTranslation = animate;
-                revealAfterComplete = afterComplete;
-                revealDurationMillis = duration;
-                revealByCharacter = byCharacter;
-                displayRecordLimit = recordLimit;
-                displayRetentionMode = retentionMode;
-                translateOwnComments = ownComments;
-                receiveLanguage = toReceive;
-                sendLanguage = toSend;
-                excludedReceiveLanguages = excluded;
-                concurrency = count;
-                promptTemplate = prompt;
-                timeoutSeconds = seconds;
-                translationColor = color;
-                translationTextSizePercent = textSize;
-                autoRetryEnabled = retryEnabled;
-                autoRetryCount = retryCount;
+                SPEECH_PROFILES.putAll(restored.speechProfiles);
+                selectedSpeech = restored.selectedSpeech;
+                selectedCaption = restored.selectedCaption;
+                animatedTranslation = restored.animatedTranslation;
+                revealAfterComplete = restored.revealAfterComplete;
+                revealDurationMillis = restored.revealDurationMillis;
+                revealByCharacter = restored.revealByCharacter;
+                displayRecordLimit = restored.displayRecordLimit;
+                displayRetentionMode = restored.displayRetentionMode;
+                translateOwnComments = restored.translateOwnComments;
+                receiveLanguage = restored.receiveLanguage;
+                sendLanguage = restored.sendLanguage;
+                excludedReceiveLanguages = restored.excludedReceiveLanguages;
+                concurrency = restored.concurrency;
+                promptTemplate = restored.promptTemplate;
+                timeoutSeconds = restored.timeoutSeconds;
+                translationColor = restored.translationColor;
+                translationTextSizePercent = restored.translationTextSizePercent;
+                autoRetryEnabled = restored.autoRetryEnabled;
+                autoRetryCount = restored.autoRetryCount;
             }
             changed();
             return true;
         } catch (Exception error) { return false; }
-    }
-
-    // Imported files must contain the expected types; org.json's opt methods would
-    // silently replace malformed fields with defaults and overwrite valid settings.
-    private static String backupString(JSONObject json, String name, String fallback) throws JSONException {
-        if (!json.has(name)) return fallback;
-        Object value = json.get(name);
-        if (!(value instanceof String)) throw new JSONException("Expected text: " + name);
-        return (String) value;
-    }
-
-    private static boolean backupBoolean(JSONObject json, String name, boolean fallback) throws JSONException {
-        if (!json.has(name)) return fallback;
-        Object value = json.get(name);
-        if (!(value instanceof Boolean)) throw new JSONException("Expected boolean: " + name);
-        return (Boolean) value;
-    }
-
-    private static int backupInt(JSONObject json, String name, int fallback) throws JSONException {
-        if (!json.has(name)) return fallback;
-        Object value = json.get(name);
-        if (!(value instanceof Number) || ((Number) value).doubleValue() != ((Number) value).intValue()) {
-            throw new JSONException("Expected integer: " + name);
-        }
-        return ((Number) value).intValue();
-    }
-
-    private static Map<String, Profile> importProfiles(JSONArray entries, boolean full, boolean speech) throws JSONException {
-        Map<String, Profile> profiles = new LinkedHashMap<>();
-        for (int i = 0; i < entries.length(); i++) {
-            JSONObject fields = entries.getJSONObject(i);
-            Profile profile = backupProfile(fields);
-            if (full) {
-                String key = backupString(fields, "api_key", "");
-                if (!fields.has("api_key") || key.length() > 8192 || key.chars().anyMatch(Character::isISOControl)) {
-                    throw new IllegalArgumentException("Invalid backup key");
-                }
-                profile = profile.withKey(key);
-                validate(profile);
-            }
-            if (speech) validateSpeech(profile);
-            if (profiles.put(profile.id, profile) != null) throw new IllegalArgumentException("Duplicate profile");
-        }
-        return profiles;
-    }
-
-    private static void restoreLocalKeys(Map<String, Profile> profiles, Map<String, Profile> local) {
-        for (Map.Entry<String, Profile> entry : profiles.entrySet()) {
-            Profile profile = entry.getValue();
-            Profile previous = local.get(profile.id);
-            if (previous != null && previous.protocol.equals(profile.protocol)
-                    && previous.baseUrl.equals(profile.baseUrl)) entry.setValue(profile.withKey(previous.apiKey));
-        }
-    }
-
-    private static Profile backupProfile(JSONObject json) throws JSONException {
-        for (String name : new String[]{"id", "name", "protocol", "base_url", "model", "thinking", "user_agent",
-                "custom_thinking", "thinking_format", "thinking_enabled_json", "thinking_disabled_json"}) {
-            backupString(json, name, "");
-        }
-        backupBoolean(json, "thinking_enabled", true);
-        backupBoolean(json, "streaming_enabled", false);
-        return publicProfile(json);
     }
 
     private static SharedPreferences store() {
@@ -1100,7 +866,7 @@ final class AiTranslationSettings {
         return preferences;
     }
 
-    private static String language(String value, String fallback) {
+    static String language(String value, String fallback) {
         String tag = value == null ? "" : value.trim();
         return tag.matches("[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*") ? tag : fallback;
     }
@@ -1115,7 +881,7 @@ final class AiTranslationSettings {
         }
     }
 
-    private static List<String> excludedLanguages(JSONArray values) throws JSONException {
+    static List<String> excludedLanguages(JSONArray values) throws JSONException {
         if (values.length() > LiveTranslationLanguagePolicy.supportedCodes().size()) {
             throw new IllegalArgumentException("Choose supported languages");
         }
@@ -1138,7 +904,7 @@ final class AiTranslationSettings {
         return Collections.unmodifiableList(normalized);
     }
 
-    private static void validate(Profile profile) {
+    static void validate(Profile profile) {
         if (profile == null || !profile.id.matches("[A-Za-z0-9_-]{1,128}") || profile.name.isEmpty()
                 || profile.name.length() > 128 || profile.baseUrl.length() > 2048 || profile.model.isEmpty()
                 || profile.model.length() > 256 || profile.apiKey.length() > 8192 || profile.userAgent.length() > 256
@@ -1151,59 +917,6 @@ final class AiTranslationSettings {
             throw new IllegalArgumentException("Invalid AI profile");
         }
         AiTranslationClient.endpoint(profile);
-    }
-
-    private static Profile publicProfile(JSONObject value) throws JSONException {
-        Profile profile = new Profile(value.getString("id"), value.getString("name"), value.getString("protocol"),
-                value.getString("base_url"), value.getString("model"), "",
-                value.optString("thinking", "auto"), value.optString("user_agent", ""),
-                value.optBoolean("thinking_enabled", true), value.optString("custom_thinking", ""),
-                value.optString("thinking_format", "auto"), value.optString("thinking_enabled_json", "{}"),
-                value.optString("thinking_disabled_json", "{}"),
-                value.optBoolean("streaming_enabled", RESPONSES.equals(value.getString("protocol"))));
-        validate(profile);
-        return profile;
-    }
-
-    private static JSONArray publicProfiles(Iterable<Profile> profiles) throws JSONException {
-        JSONArray values = new JSONArray();
-        for (Profile profile : profiles) values.put(new JSONObject().put("id", profile.id).put("name", profile.name)
-                .put("protocol", profile.protocol).put("base_url", profile.baseUrl).put("model", profile.model)
-                .put("thinking", profile.thinking).put("user_agent", profile.userAgent)
-                .put("thinking_enabled", profile.thinkingEnabled).put("custom_thinking", profile.customThinking)
-                .put("thinking_format", profile.thinkingFormat).put("thinking_enabled_json", profile.thinkingEnabledJson)
-                .put("thinking_disabled_json", profile.thinkingDisabledJson).put("streaming_enabled", profile.streamingEnabled));
-        return values;
-    }
-
-    private static String secretKey(String id) { return "secret." + id; }
-
-    private static SecretKey key() throws Exception {
-        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
-        store.load(null);
-        if (store.containsAlias(KEY_ALIAS)) return (SecretKey) store.getKey(KEY_ALIAS, null);
-        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true).build());
-        return generator.generateKey();
-    }
-
-    private static String encrypt(String plaintext, String id) throws Exception {
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, key());
-        cipher.updateAAD(id.getBytes(StandardCharsets.UTF_8));
-        byte[] encrypted = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
-        return Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + "." + Base64.encodeToString(encrypted, Base64.NO_WRAP);
-    }
-
-    private static String decrypt(String encrypted, String id) throws Exception {
-        String[] parts = encrypted.split("\\.", -1);
-        if (parts.length != 2) throw new IllegalArgumentException("Invalid encrypted key");
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
-        cipher.updateAAD(id.getBytes(StandardCharsets.UTF_8));
-        return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
     }
 
     static final class CaptionStyle {
@@ -1230,12 +943,12 @@ final class AiTranslationSettings {
             sourceSize = bounded(data, prefix + "source_size", fallback.sourceSize, 10, 24);
             targetSize = bounded(data, prefix + "target_size", fallback.targetSize, 10, 30);
             opacity = bounded(data, prefix + "opacity", defaults.opacity, 0, 100);
-            medium = backupBoolean(data, prefix + "medium", fallback.medium);
-            shadow = backupBoolean(data, prefix + "shadow", fallback.shadow);
+            medium = AiSettingsBackup.backupBoolean(data, prefix + "medium", fallback.medium);
+            shadow = AiSettingsBackup.backupBoolean(data, prefix + "shadow", fallback.shadow);
         }
 
         private static String color(JSONObject data, String name, String fallback) throws JSONException {
-            String value = TranslationAppearance.normalizeColor(backupString(data, name, fallback));
+            String value = TranslationAppearance.normalizeColor(AiSettingsBackup.backupString(data, name, fallback));
             return value.isEmpty() ? fallback : value;
         }
 
@@ -1247,7 +960,7 @@ final class AiTranslationSettings {
     }
 
     private static int bounded(JSONObject data, String name, int fallback, int min, int max) throws JSONException {
-        int value = backupInt(data, name, fallback);
+        int value = AiSettingsBackup.backupInt(data, name, fallback);
         if (value < min || value > max) throw new JSONException("Invalid caption option " + name);
         return value;
     }
@@ -1268,7 +981,7 @@ final class AiTranslationSettings {
 
         CaptionOptions(JSONObject data, boolean legacyTranslate) throws JSONException {
             CaptionOptions defaults = new CaptionOptions();
-            mode = backupString(data, "mode", legacyTranslate ? BOTH : ORIGINAL);
+            mode = AiSettingsBackup.backupString(data, "mode", legacyTranslate ? BOTH : ORIGINAL);
             if (!(BOTH.equals(mode) || ORIGINAL.equals(mode) || TRANSLATED.equals(mode))) {
                 throw new JSONException("Unknown caption mode");
             }
@@ -1360,7 +1073,7 @@ final class AiTranslationSettings {
             this.streamingEnabled = streamingEnabled;
         }
 
-        private Profile withKey(String value) {
+        Profile withKey(String value) {
             return new Profile(id, name, protocol, baseUrl, model, value, thinking, userAgent,
                     thinkingEnabled, customThinking, thinkingFormat, thinkingEnabledJson, thinkingDisabledJson, streamingEnabled);
         }
