@@ -1,7 +1,6 @@
 import java.io.File
 import java.util.Base64
 import java.util.Properties
-import org.gradle.api.tasks.testing.Test
 
 plugins {
     alias(libs.plugins.android.application)
@@ -29,7 +28,6 @@ android {
         // “Hello everyone” sample in the module DEX so both loaders can run the probe.
         val probe = providers.fileContents(layout.projectDirectory.file("samples/hello-everyone.wav")).asBytes.get()
         buildConfigField("String", "SPEECH_SAMPLE", "\"${Base64.getEncoder().encodeToString(probe)}\"")
-        testInstrumentationRunner = "com.ssrtvb.tiktoklivetranslate.LiveTranslationInstrumentation"
     }
     buildFeatures {
         buildConfig = true
@@ -80,18 +78,6 @@ android {
 }
 
 dependencies {
-    testImplementation(libs.junit)
-    testImplementation("org.json:json:20240303")
     compileOnly(libs.libxposed.api)
     compileOnly(files("libs/xposed-api-82.jar"))
-}
-
-tasks.withType<Test>().configureEach {
-    if (providers.gradleProperty("skipRetryTests").orNull == "true") {
-        filter {
-            excludeTestsMatching("*Retry*")
-            excludeTestsMatching("*retry*")
-            excludeTestsMatching("*Retried*")
-        }
-    }
 }

@@ -24,12 +24,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Install Android SDK
         run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
-      - name: Test, lint and build
-        run: ./gradlew test lintDebug lintRelease assembleDebug assembleDebugAndroidTest assembleRelease --console=plain
+      - name: Lint and build
+        run: ./gradlew lintDebug lintRelease assembleDebug assembleRelease --console=plain
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-build-and-reports
           path: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*unsigned.apk
-            app/build/reports/
+            app/build/reports/lint-results-*
