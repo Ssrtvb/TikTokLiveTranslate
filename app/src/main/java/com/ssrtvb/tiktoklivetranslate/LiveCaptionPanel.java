@@ -7,14 +7,10 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Paint;
-import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.text.TextUtils;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
@@ -24,23 +20,18 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.AbsListView;
-import android.widget.BaseAdapter;
+import android.widget.TextView;
 
 import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
-
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.Map;
-import android.widget.TextView;
+import com.ssrtvb.tiktoklivetranslate.LiveCaptionHistory.Entry;
 
 /** One visible room owns the text. Only the panel's geometry survives leaving a room. */
 @android.annotation.SuppressLint("ViewConstructor")
 final class LiveCaptionPanel extends FrameLayout {
-    private enum Mode { LIVE, HISTORY, IDLE, MINI }
-    private static final int ACCENT = 0xff90ebd7;
+    enum Mode { LIVE, HISTORY, IDLE, MINI }
+    static final int ACCENT = 0xff90ebd7;
     private static final int SECONDARY = 0xffcbd3db;
-    private static final float CONTROL_ALPHA = .62f;
+    static final float CONTROL_ALPHA = .62f;
     private static final String PREFS = "tlt_caption_panel";
     private final ViewGroup root;
     private final SharedPreferences prefs;
@@ -54,30 +45,18 @@ final class LiveCaptionPanel extends FrameLayout {
     private final CaptionLines live;
     private final GradientDrawable surface;
     private ValueAnimator surfaceAnimator;
-    private final Rect bounds = new Rect();
-    private final ArrayList<Entry> history = new ArrayList<>();
-    private final HistoryAdapter adapter = new HistoryAdapter();
-    private final Map<String, Integer> speakerColors = new HashMap<>();
-    private final Rect viewport = new Rect();
-    private final int[] location = new int[2];
+    private final LiveCaptionHistory history;
+    private final LiveCaptionLayout geometry;
     private final ViewTreeObserver.OnGlobalLayoutListener relayout = this::updateViewport;
-    private int composerTop = Integer.MAX_VALUE;
-    private int fullBottom;
-    private boolean landscape;
     private final Runnable expire = this::fadeOut;
-    private final Runnable follow = this::scrollToLatest;
     private CaptionOptions options = AiTranslationSettings.captions();
     private ValueAnimator modeAnimator;
     private ValueAnimator textAnimator;
     private Mode mode;
     private Entry shown;
-    private boolean following = true, touching, error, connected;
-    private Entry scrollAnchor;
-    private int scrollAnchorTop;
+    private boolean touching, error, connected;
     private final float[] meter = new float[3];
     private String title;
-    private int preferredWidth, preferredHeight;
-    private float anchorX, anchorY;
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     LiveCaptionPanel(ViewGroup root, String initialStatus) {
@@ -89,22 +68,12 @@ final class LiveCaptionPanel extends FrameLayout {
         setClickable(false);
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
         outside = new View(getContext());
-        outside.setOnTouchListener((v, event) -> {
-            // This pass-through view only sees DOWN. Android may claim the swipe later.
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && mode == Mode.HISTORY
-                    && !isBackGestureEdge(event)) {
-                v.post(() -> {
-                    if (mode == Mode.HISTORY && v.getParent() == root) animateTo(Mode.LIVE);
-                });
-            }
-            return false;
-        });
+        LiveCaptionGestures.watchOutside(outside, root, () -> mode == Mode.HISTORY, () -> animateTo(Mode.LIVE));
         outside.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         surface = CaptionLines.background(getContext(), options.live.opacity);
         setBackground(surface);
         live = new CaptionLines(getContext(), true);
         live.setOnClickListener(v -> animateTo(Mode.HISTORY));
-        live.setOnTouchListener(new Drag(false));
         addView(live, new LayoutParams(-1, -1));
         cc = new TextView(getContext()) {
             private final Paint bars = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -125,9 +94,6 @@ final class LiveCaptionPanel extends FrameLayout {
         cc.setTextColor(0xffffffff);
         cc.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         cc.setGravity(Gravity.CENTER);
-        cc.setOnClickListener(v -> animateTo(mode == Mode.MINI
-                ? (history.isEmpty() ? Mode.LIVE : Mode.HISTORY) : Mode.HISTORY));
-        cc.setOnTouchListener(new Drag(false));
         addView(cc, new LayoutParams(-1, -1));
 
         header = new LinearLayout(getContext());
@@ -164,31 +130,8 @@ final class LiveCaptionPanel extends FrameLayout {
         handle.setAlpha(.42f);
         handle.setContentDescription("拖动字幕记录");
         handle.setOnClickListener(v -> { });
-        handle.setOnTouchListener(new Drag(false));
 
         scroll = new ListView(getContext());
-        scroll.setStackFromBottom(true);
-        scroll.setTranscriptMode(AbsListView.TRANSCRIPT_MODE_ALWAYS_SCROLL);
-        scroll.setDivider(null);
-        scroll.setSelector(new android.graphics.drawable.ColorDrawable(0));
-        scroll.setAdapter(adapter);
-        scroll.setOnScrollListener(new AbsListView.OnScrollListener() {
-            private boolean browsing;
-            @Override public void onScrollStateChanged(AbsListView list, int state) {
-                browsing = state != SCROLL_STATE_IDLE;
-                updateFollow();
-            }
-            @Override public void onScroll(AbsListView list, int first, int count, int total) {
-                if (browsing || !following) {
-                    updateFollow();
-                    if (!following) rememberScrollAnchor();
-                }
-            }
-            private void updateFollow() {
-                if (mode != Mode.HISTORY || scroll.getChildCount() == 0) return;
-                setFollowing(!scroll.canScrollVertically(1));
-            }
-        });
         // The empty view and real rows share the opening and closing animation.
         historyBody = new FrameLayout(getContext());
         addView(historyBody, new LayoutParams(-1, -1));
@@ -236,12 +179,9 @@ final class LiveCaptionPanel extends FrameLayout {
         latest.setScaleType(ImageView.ScaleType.CENTER);
         latest.setImageDrawable(new Glyph(Glyph.Kind.CHEVRON_DOWN, SECONDARY, dp(22)));
         latest.setContentDescription("回到最新");
-        latest.setOnClickListener(view -> {
-            if (mode != Mode.HISTORY || following) return;
-            performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
-            setFollowing(true);
-            scrollToLatest();
-        });
+        history = new LiveCaptionHistory(this, scroll, latest, () -> mode == Mode.HISTORY, options);
+        geometry = new LiveCaptionLayout(root, this, live, prefs, history::scheduleFollow);
+        cc.setOnClickListener(v -> animateTo(mode == Mode.MINI && history.isEmpty() ? Mode.LIVE : Mode.HISTORY));
         // Keep the entire tap target in the footer, clear of text and scroll gestures.
         historyBody.addView(latest, new LayoutParams(dp(64), body.bottomMargin, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         grip = new View(getContext()) {
@@ -258,44 +198,29 @@ final class LiveCaptionPanel extends FrameLayout {
         };
         grip.setContentDescription("拖动调整字幕大小");
         grip.setAlpha(.22f);
-        grip.setOnTouchListener(new Drag(true));
+        live.setOnTouchListener(new LiveCaptionGestures(this, geometry, false));
+        cc.setOnTouchListener(new LiveCaptionGestures(this, geometry, false));
+        handle.setOnTouchListener(new LiveCaptionGestures(this, geometry, false));
+        grip.setOnTouchListener(new LiveCaptionGestures(this, geometry, true));
         addView(grip, new LayoutParams(dp(32), dp(32), Gravity.BOTTOM | Gravity.END));
         int start = root.getLayoutDirection() == LAYOUT_DIRECTION_RTL ? Gravity.END : Gravity.START;
         root.addView(this, new LayoutParams(1, 1, Gravity.TOP | start));
         root.getViewTreeObserver().addOnGlobalLayoutListener(relayout);
-        landscape = isLandscape();
         switchTo(prefs.getBoolean("folded", false) ? Mode.MINI : Mode.LIVE);
-    }
-
-    @SuppressWarnings("deprecation")
-    private boolean isBackGestureEdge(MotionEvent event) {
-        if (Build.VERSION.SDK_INT < 29) return false;
-        WindowInsets insets = root.getRootWindowInsets();
-        if (insets == null) return false;
-        android.graphics.Insets gestures = Build.VERSION.SDK_INT >= 30
-                ? insets.getInsets(WindowInsets.Type.systemGestures()) : insets.getSystemGestureInsets();
-        outside.getLocationInWindow(location);
-        float x = location[0] + event.getX();
-        return x < gestures.left || x >= root.getRootView().getWidth() - gestures.right;
     }
 
     void detach() {
         if (surfaceAnimator != null) surfaceAnimator.cancel();
-        latest.animate().cancel();
+        history.detach();
         historyBody.animate().cancel();
         empty.animate().cancel();
         animate().cancel();
-        if (modeAnimator != null) {
-            ValueAnimator old = modeAnimator;
-            modeAnimator = null;
-            old.cancel();
-        }
+        cancelModeAnimation();
         if (textAnimator != null) {
             ValueAnimator old = textAnimator;
             textAnimator = null;
             old.cancel();
         }
-        removeCallbacks(follow);
         removeCallbacks(expire);
         root.getViewTreeObserver().removeOnGlobalLayoutListener(relayout);
         removeCallbacks(insetsChanged);
@@ -308,22 +233,15 @@ final class LiveCaptionPanel extends FrameLayout {
         if (next == options) return;
         boolean modeChanged = !options.mode.equals(next.mode);
         options = next;
-        trim();
+        history.refresh(next);
         if (modeChanged) {
             finishReveal();
-            shown = null;
-            for (int i = history.size() - 1; i >= 0; i--) {
-                Entry entry = history.get(i);
-                if (!CaptionOptions.TRANSLATED.equals(options.mode) || !TextUtils.isEmpty(entry.target)) {
-                    shown = entry;
-                    break;
-                }
-            }
+            shown = history.latestVisible();
         }
-        boolean wasFollowing = following;
+        boolean wasFollowing = history.following();
         switchTo(mode);
-        setFollowing(wasFollowing);
-        if (mode == Mode.HISTORY && !following) restoreScrollAnchor();
+        history.setFollowing(wasFollowing);
+        history.restoreScrollAnchor();
     }
 
     void showLevel(float level) {
@@ -386,27 +304,19 @@ final class LiveCaptionPanel extends FrameLayout {
     }
 
     void append(long id, String original, boolean translate, String speaker, boolean host) {
-        Entry tail = history.isEmpty() ? null : history.get(history.size() - 1);
+        Entry tail = history.tail();
         if (tail != null && id <= tail.id) {
-            // A continuation grows the pending line. A failed translation (empty target) is final too.
-            if (id < tail.id || tail.target != null || original.length() <= tail.source.length()) return;
-            rememberScrollAnchor();
-            tail.source = original;
-            changed(false);
-            if (shown != tail || touching) return;
+            if (!history.extend(id, original) || shown != tail || touching) return;
             if (mode == Mode.IDLE) switchTo(Mode.LIVE);
             else if (mode == Mode.LIVE) {
-                bindLine(live, tail, true);
-                place();
+                refreshLiveLine();
                 scheduleExpiry();
             }
             return;
         }
-        rememberScrollAnchor();
         boolean showOriginal = !CaptionOptions.TRANSLATED.equals(options.mode);
         if (showOriginal) finishReveal();
-        Entry entry = new Entry(id, original, translate, speaker, colorForSpeaker(speaker, host));
-        history.add(entry);
+        Entry entry = history.append(id, original, translate, speaker, host);
         if (tail == null) {
             if (mode == Mode.HISTORY && ValueAnimator.areAnimatorsEnabled()) {
                 empty.animate().alpha(0f).setDuration(200).withEndAction(() -> empty.setVisibility(GONE)).start();
@@ -414,9 +324,8 @@ final class LiveCaptionPanel extends FrameLayout {
                 empty.setVisibility(GONE);
             }
         }
-        trim();
         setStatus(translate ? "实时字幕" : "实时转写", false);
-        changed(true);
+        history.changed(true);
         if (showOriginal) {
             FeatureStatus.CAPTION.verified();
             shown = entry;
@@ -429,49 +338,26 @@ final class LiveCaptionPanel extends FrameLayout {
     }
 
     void finishTranslation(long id, String text, String failure) {
-        if (history.isEmpty()) return;
-        // IDs are consecutive within this room and trimming only removes a prefix.
-        long index = id - history.get(0).id;
-        if (index < 0 || index >= history.size()) return;
-        Entry entry = history.get((int) index);
-        if (entry.id != id || !entry.translate || entry.target != null) return;
-        rememberScrollAnchor();
-        entry.target = text;
-        boolean newest = index == history.size() - 1;
+        Entry entry = history.complete(id, text, failure);
+        if (entry == null) return;
         boolean translatedOnly = CaptionOptions.TRANSLATED.equals(options.mode);
         boolean advance = translatedOnly && (shown == null || entry.id > shown.id);
-        if (text.isEmpty()) {
-            entry.failure = failure;
-            if (newest) setStatus(failure, true);
-        }
+        if (text.isEmpty() && entry == history.tail()) setStatus(failure, true);
         if (text.isEmpty() || !(advance || shown == entry)) {
             // A late result updates its history row without replaying the latest caption.
-            changed(false);
+            history.changed(false);
             return;
         }
         finishReveal();
         FeatureStatus.CAPTION.verified();
         shown = entry;
-        changed(true);
+        history.changed(true);
         if (!CaptionOptions.ORIGINAL.equals(options.mode) && AiTranslationSettings.animatedTranslationEnabled()) {
             animateTranslation(entry);
         } else {
             entry.revealedTarget = text;
             reveal(CaptionOptions.BOTH.equals(options.mode));
         }
-    }
-
-    private void trim() {
-        int extra = history.size() - options.limit;
-        if (extra > 0) history.subList(0, extra).clear();
-    }
-
-    private void changed(boolean animateLatest) {
-        adapter.notifyDataSetChanged();
-        if (mode != Mode.HISTORY) return;
-        if (!following) post(this::restoreScrollAnchor);
-        else if (animateLatest) scheduleFollow();
-        else scroll.setSelection(history.size() - 1);
     }
 
     private void reveal(boolean targetOnly) {
@@ -484,8 +370,7 @@ final class LiveCaptionPanel extends FrameLayout {
 
     private void render(boolean targetOnly) {
         if (touching) return;
-        bindLine(live, shown, true);
-        place();
+        refreshLiveLine();
         View entering = targetOnly ? live.target : live;
         entering.animate().cancel();
         entering.setTranslationY(dp(8));
@@ -514,11 +399,7 @@ final class LiveCaptionPanel extends FrameLayout {
             int length = Math.max(0, Math.min(end, value.length()));
             if (entry.revealedTarget.length() == length) return;
             entry.revealedTarget = value.substring(0, length);
-            if (mode == Mode.LIVE && !touching) {
-                bindLine(live, entry, true);
-                place();
-            }
-            adapter.notifyDataSetChanged();
+            refreshRevealedText();
         });
         animator.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animation) {
@@ -526,16 +407,23 @@ final class LiveCaptionPanel extends FrameLayout {
                 textAnimator = null;
                 if (shown == entry) {
                     entry.revealedTarget = value;
-                    if (mode == Mode.LIVE && !touching) {
-                        bindLine(live, entry, true);
-                        place();
-                    }
-                    adapter.notifyDataSetChanged();
+                    refreshRevealedText();
                     scheduleExpiry();
                 }
             }
         });
         animator.start();
+    }
+
+    private void refreshRevealedText() {
+        if (mode == Mode.LIVE && !touching) refreshLiveLine();
+        history.notifyDataSetChanged();
+    }
+
+    void refreshLiveLine() {
+        if (shown == null) live.status(options, title);
+        else shown.bind(live, options, true, true);
+        place();
     }
 
     private void scheduleExpiry() {
@@ -553,14 +441,18 @@ final class LiveCaptionPanel extends FrameLayout {
 
     private void animateTo(Mode next) { animateTo(next, true); }
 
-    private void animateTo(Mode next, boolean haptic) {
-        if (mode == next) return;
-        if (haptic) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+    private void cancelModeAnimation() {
         if (modeAnimator != null) {
             ValueAnimator old = modeAnimator;
             modeAnimator = null;
             old.cancel();
         }
+    }
+
+    private void animateTo(Mode next, boolean haptic) {
+        if (mode == next) return;
+        if (haptic) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+        cancelModeAnimation();
         Mode previous = mode;
         int startWidth = getWidth(), startHeight = getHeight();
         float startX = getTranslationX(), startY = getTranslationY();
@@ -604,7 +496,7 @@ final class LiveCaptionPanel extends FrameLayout {
                 modeAnimator = null;
                 if (mode == Mode.LIVE) place();
                 // The opening frames can be shorter than the list's header and footer.
-                if (mode == Mode.HISTORY && following && !history.isEmpty()) scroll.setSelection(history.size() - 1);
+                history.finishOpening();
             }
         });
         View outgoing = contentFor(previous);
@@ -636,12 +528,7 @@ final class LiveCaptionPanel extends FrameLayout {
         if (!card) root.removeView(outside);
         header.setVisibility(card ? VISIBLE : GONE);
         handle.setVisibility(card ? VISIBLE : GONE);
-        if (previous != next) {
-            latest.animate().cancel();
-            latest.setVisibility(INVISIBLE);
-            latest.setAlpha(0f);
-            latest.setClickable(false);
-        }
+        if (previous != next) history.resetLatestButton();
         // Reset interrupted fades before reusing any of the three surfaces.
         live.animate().cancel();
         historyBody.animate().cancel();
@@ -652,13 +539,13 @@ final class LiveCaptionPanel extends FrameLayout {
         live.setVisibility(mode == Mode.LIVE ? VISIBLE : GONE);
         cc.setVisibility(card || mode == Mode.LIVE ? GONE : VISIBLE);
         updateBackground(false, previous != null && previous != next);
-        loadGeometry();
+        geometry.loadGeometry();
         scheduleExpiry();
         setStatus(title, error);
         if (mode == Mode.LIVE && shown != null) render(false);
         else place();
-        if (previous != next && (next == Mode.HISTORY || next == Mode.LIVE)) setFollowing(true);
-        changed(true);
+        if (previous != next && (next == Mode.HISTORY || next == Mode.LIVE)) history.setFollowing(true);
+        history.changed(true);
     }
 
     private void updateBackground(boolean dragging, boolean animate) {
@@ -673,162 +560,6 @@ final class LiveCaptionPanel extends FrameLayout {
         surfaceAnimator.setDuration(dragging ? 120 : 240);
         surfaceAnimator.addUpdateListener(value -> surface.setAlpha((int) value.getAnimatedValue()));
         surfaceAnimator.start();
-    }
-
-    private boolean isLandscape() {
-        return getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
-    }
-
-    private String orientationKey() { return landscape ? "land_" : ""; }
-
-    private void loadGeometry() {
-        String key = orientationKey();
-        // A previous installation may only have a saved live or CC position.
-        String position = key;
-        if (!prefs.contains(key + "vertical")) {
-            position = key + (prefs.contains(key + "live_vertical") ? "live_" : "cc_");
-        }
-        anchorX = prefs.getFloat(position + "horizontal", .5f);
-        anchorY = prefs.getFloat(position + "vertical", .59f);
-        preferredWidth = dp(prefs.getInt(key + "width", 0));
-        preferredHeight = dp(prefs.getInt(key + "height", 196));
-    }
-
-    private void scheduleFollow() {
-        if (!following || mode != Mode.HISTORY) return;
-        removeCallbacks(follow);
-        post(follow);
-    }
-
-    private void scrollToLatest() {
-        if (following && mode == Mode.HISTORY && !history.isEmpty()) {
-            scroll.setSelection(history.size() - 1);
-            scroll.post(() -> {
-                if (!following || mode != Mode.HISTORY || scroll.getChildCount() == 0) return;
-                int index = scroll.getLastVisiblePosition() - scroll.getFirstVisiblePosition();
-                if (index < 0 || index >= scroll.getChildCount()) return;
-                View newest = scroll.getChildAt(index);
-                newest.setTranslationY(dp(8));
-                newest.setAlpha(0f);
-                newest.animate().translationY(0).alpha(1f).setDuration(220)
-                        .setInterpolator(new DecelerateInterpolator()).start();
-            });
-        }
-    }
-
-    private void setFollowing(boolean value) {
-        if (following == value) return;
-        following = value;
-        if (mode == Mode.HISTORY) {
-            latest.animate().cancel();
-            latest.setClickable(!following);
-            if (!following) {
-                latest.setVisibility(VISIBLE);
-                latest.animate().alpha(CONTROL_ALPHA).setDuration(180).start();
-            } else if (latest.getVisibility() == VISIBLE) {
-                latest.animate().alpha(0f).setDuration(140)
-                        .withEndAction(() -> latest.setVisibility(INVISIBLE)).start();
-            }
-        }
-        scroll.setTranscriptMode(value ? AbsListView.TRANSCRIPT_MODE_ALWAYS_SCROLL : AbsListView.TRANSCRIPT_MODE_DISABLED);
-        for (int i = 0; i < scroll.getChildCount(); i++) {
-            View row = scroll.getChildAt(i);
-            row.animate().cancel();
-            row.setTranslationY(0);
-            row.setAlpha(rowAlpha(scroll.getFirstVisiblePosition() + i));
-        }
-    }
-
-    private float rowAlpha(int position) {
-        return !following || position == history.size() - 1 ? 1f : CaptionLines.HISTORY_ALPHA;
-    }
-
-    private void rememberScrollAnchor() {
-        if (mode != Mode.HISTORY || scroll.getChildCount() == 0) return;
-        int first = scroll.getFirstVisiblePosition();
-        if (first < 0 || first >= history.size()) return;
-        scrollAnchor = history.get(first);
-        scrollAnchorTop = scroll.getChildAt(0).getTop();
-    }
-
-    private void restoreScrollAnchor() {
-        if (mode != Mode.HISTORY || following || history.isEmpty()) return;
-        int index = scrollAnchor == null ? -1 : history.indexOf(scrollAnchor);
-        if (index < 0) {
-            index = 0;
-            scrollAnchor = history.get(0);
-            scrollAnchorTop = 0;
-        }
-        final int position = index;
-        final int offset = scrollAnchorTop;
-        scroll.setSelectionFromTop(position, offset);
-        scroll.post(() -> {
-            if (mode == Mode.HISTORY && !following && !scroll.canScrollVertically(1)) {
-                setFollowing(true);
-            }
-        });
-    }
-
-    private static final class Entry {
-        final long id;
-        final String speaker;
-        final boolean translate;
-        final int speakerColor;
-        String source;
-        String target;
-        String revealedTarget;
-        String failure;
-        Entry(long id, String source, boolean translate, String speaker, int speakerColor) {
-            this.id = id;
-            this.source = source;
-            this.translate = translate;
-            this.speaker = speaker;
-            this.speakerColor = speakerColor;
-        }
-    }
-
-    private final class HistoryAdapter extends BaseAdapter {
-        @Override public int getCount() { return history.size(); }
-        @Override public Entry getItem(int position) { return history.get(position); }
-        @Override public long getItemId(int position) { return getItem(position).id; }
-        @Override public boolean hasStableIds() { return true; }
-        @Override public boolean isEnabled(int position) { return false; }
-        @Override public boolean areAllItemsEnabled() { return false; }
-        @Override public View getView(int position, View recycled, ViewGroup parent) {
-            CaptionLines line = recycled instanceof CaptionLines ? (CaptionLines) recycled : new CaptionLines(getContext(), false);
-            Entry entry = getItem(position);
-            if (line.getTag() != entry || position != history.size() - 1) {
-                line.animate().cancel();
-                line.setTranslationY(0);
-                line.setAlpha(rowAlpha(position));
-                line.setTag(entry);
-            }
-            boolean showSpeaker = !TextUtils.isEmpty(entry.speaker)
-                    && (position == 0 || !entry.speaker.equals(getItem(position - 1).speaker));
-            bindLine(line, entry, showSpeaker);
-            return line;
-        }
-    }
-
-    private void bindLine(CaptionLines line, Entry entry, boolean showSpeaker) {
-        if (entry == null) {
-            line.status(options, title);
-            return;
-        }
-        String translation = entry.revealedTarget == null ? entry.target : entry.revealedTarget;
-        if (entry.target != null && entry.target.isEmpty()) {
-            translation = line == live ? null : entry.failure;
-        }
-        line.bind(options, showSpeaker ? entry.speaker : null, entry.speakerColor, entry.source,
-                translation, entry.translate && entry.target == null);
-    }
-
-    private int colorForSpeaker(String speaker, boolean host) {
-        if (TextUtils.isEmpty(speaker)) return ACCENT;
-        if (host) return CaptionLines.HOST;
-        String name = speaker.startsWith("可能是 ") ? speaker.substring("可能是 ".length()) : speaker;
-        return speakerColors.computeIfAbsent(name,
-                key -> CaptionLines.GUESTS[speakerColors.size() % CaptionLines.GUESTS.length]);
     }
 
     private TextView label(int size, int color) {
@@ -851,214 +582,40 @@ final class LiveCaptionPanel extends FrameLayout {
     }
 
     void setComposerTop(int screenY) {
-        if (composerTop == screenY) return;
-        composerTop = screenY;
-        updateViewport();
+        if (geometry.setComposerTop(screenY)) updateViewport();
     }
 
     private void updateViewport() {
-        if (mode == null || getParent() == null || !readViewport()) return;
+        if (mode == null || getParent() == null || !geometry.readViewport()) return;
         if (modeAnimator != null) modeAnimator.end();
-        if (mode == Mode.HISTORY && !following) rememberScrollAnchor();
-        placeInBounds();
-        if (mode == Mode.HISTORY && !following) restoreScrollAnchor();
+        if (!history.following()) history.rememberScrollAnchor();
+        geometry.placeInBounds(mode);
+        history.restoreScrollAnchor();
     }
 
-    // Read the visible frame even when a fullscreen host keeps its root at the same size.
-    private boolean readViewport() {
-        if (root.getWidth() <= 0 || root.getHeight() <= 0) return false;
-        boolean rotated = landscape != isLandscape();
-        if (rotated) {
-            landscape = isLandscape();
-            fullBottom = 0;
-            loadGeometry();
-        }
-        root.getLocationOnScreen(location);
-        root.getWindowVisibleDisplayFrame(viewport);
-        viewport.offset(-location[0], -location[1]);
-        if (!viewport.intersect(0, 0, root.getWidth(), root.getHeight())) {
-            viewport.set(0, 0, root.getWidth(), root.getHeight());
-        }
-        int rootTop = location[1];
-        int rootLeft = location[0];
-        WindowInsets insets = root.getRootWindowInsets();
-        boolean keyboard = false;
-        if (Build.VERSION.SDK_INT >= 30 && insets != null) {
-            View window = root.getRootView();
-            window.getLocationOnScreen(location);
-            int x = location[0] - rootLeft, y = location[1] - rootTop;
-            // Back gestures start at the sides, but do not obscure a caption dragged there.
-            android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-            android.graphics.Insets gestures = insets.getInsets(WindowInsets.Type.systemGestures());
-            keyboard = insets.isVisible(WindowInsets.Type.ime());
-            int top = y + Math.max(safe.top, gestures.top);
-            int bottom = y + window.getHeight() - Math.max(safe.bottom, gestures.bottom);
-            if (!viewport.intersect(x + safe.left, top, x + window.getWidth() - safe.right, bottom)) return false;
-        }
-        viewport.inset(dp(2), dp(6));
-        int previousBottom = fullBottom;
-        if (fullBottom == 0 || (!keyboard && composerTop == Integer.MAX_VALUE)) fullBottom = viewport.bottom;
-        if (composerTop != Integer.MAX_VALUE && composerTop - rootTop >= viewport.top + dp(46)) {
-            viewport.bottom = Math.min(viewport.bottom, composerTop - rootTop - dp(6));
-        }
-        if (viewport.width() < dp(80) || viewport.height() < dp(40)) return false;
-        if (!rotated && viewport.equals(bounds) && previousBottom == fullBottom) return false;
-        bounds.set(viewport);
-        return true;
-    }
-
-    private void place() {
+    void place() {
         if (modeAnimator != null) return;
-        readViewport();
-        placeInBounds();
+        geometry.readViewport();
+        geometry.placeInBounds(mode);
     }
 
-    private void placeInBounds() {
-        if (bounds.isEmpty()) return;
-        int width, height;
-        // Reserve room to drag even long lines, without narrowing a user-sized history card.
-        int defaultWidth = Math.min(bounds.width(), Math.max(dp(224), bounds.width() - dp(80)));
-        if (mode == Mode.HISTORY) {
-            int expandedWidth = preferredWidth > 0 ? preferredWidth : Math.min(dp(560), defaultWidth);
-            width = Math.min(bounds.width(), Math.max(dp(224), expandedWidth));
-            height = Math.min(bounds.height(), Math.max(dp(120), preferredHeight));
-        } else if (mode == Mode.LIVE) {
-            live.measure(MeasureSpec.makeMeasureSpec(Math.min(dp(600), defaultWidth), MeasureSpec.AT_MOST),
-                    MeasureSpec.makeMeasureSpec(bounds.height(), MeasureSpec.AT_MOST));
-            width = live.getMeasuredWidth();
-            height = live.getMeasuredHeight();
-        } else {
-            width = dp(60);
-            height = dp(36);
-        }
-        // All surfaces grow from one bottom center. Clamping for a wide card or the IME
-        // must not move that point when the smaller surface returns.
-        int left = bounds.left + Math.round(bounds.width() * anchorX - width / 2f);
-        int top = bounds.top + Math.round((fullBottom - bounds.top) * anchorY) - height;
-        position(left, top, width, height);
+    boolean isLive() { return mode == Mode.LIVE; }
+
+    void beginTouch() {
+        cancelModeAnimation();
+        touching = true;
+        removeCallbacks(expire);
+        animate().cancel();
+        setAlpha(1f);
     }
 
-    private void position(int left, int top, int width, int height) {
-        width = Math.min(bounds.width(), Math.max(1, width));
-        height = Math.min(bounds.height(), Math.max(1, height));
-        left = Math.max(bounds.left, Math.min(bounds.right - width, left));
-        top = Math.max(bounds.top, Math.min(bounds.bottom - height, top));
-        LayoutParams params = (LayoutParams) getLayoutParams();
-        if (params.width != width || params.height != height) {
-            params.width = width;
-            params.height = height;
-            setLayoutParams(params);
-            scheduleFollow();
-        }
-        setTranslationX(left);
-        setTranslationY(top);
+    void beginDrag() {
+        updateBackground(true, true);
     }
 
-    private final class Drag implements OnTouchListener {
-        private final boolean resize;
-        private final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
-        private float downX, downY;
-        private int left, top, width, height;
-        private boolean moving, movedBeforeHold;
-
-        Drag(boolean resize) { this.resize = resize; }
-
-        private void saveGeometry() {
-            LayoutParams params = (LayoutParams) getLayoutParams();
-            int x = Math.round(getTranslationX()), y = Math.round(getTranslationY());
-            // Preserve docked edges across size changes, and leave a temporarily
-            // clamped axis alone when dragging along the other one.
-            if (x != left || width != params.width) {
-                if (x == bounds.left) anchorX = 0f;
-                else if (x + params.width == bounds.right) anchorX = 1f;
-                else anchorX = (x - bounds.left + params.width / 2f) / bounds.width();
-            }
-            if (y != top || height != params.height) {
-                anchorY = y == bounds.top ? 0f : (float) (y - bounds.top + params.height) / (fullBottom - bounds.top);
-            }
-            String key = orientationKey();
-            SharedPreferences.Editor edit = prefs.edit().putFloat(key + "horizontal", anchorX)
-                    .putFloat(key + "vertical", anchorY);
-            if (resize) {
-                preferredWidth = params.width;
-                preferredHeight = params.height;
-                edit.putInt(key + "width", Math.round(preferredWidth / density))
-                        .putInt(key + "height", Math.round(preferredHeight / density));
-            }
-            edit.apply();
-        }
-
-        @Override public boolean onTouch(View view, MotionEvent event) {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    if (modeAnimator != null) {
-                        ValueAnimator old = modeAnimator;
-                        modeAnimator = null;
-                        old.cancel();
-                    }
-                    view.getParent().requestDisallowInterceptTouchEvent(true);
-                    downX = event.getRawX();
-                    downY = event.getRawY();
-                    left = Math.round(getTranslationX());
-                    top = Math.round(getTranslationY());
-                    width = getWidth();
-                    height = getHeight();
-                    moving = movedBeforeHold = false;
-                    touching = true;
-                    removeCallbacks(expire);
-                    animate().cancel();
-                    setAlpha(1f);
-                    if (resize) view.animate().alpha(1f).setDuration(100).start();
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    int dx = Math.round(event.getRawX() - downX);
-                    int dy = Math.round(event.getRawY() - downY);
-                    if (!moving && Math.abs(dx) < slop && Math.abs(dy) < slop) return true;
-                    if (mode == Mode.LIVE && event.getEventTime() - event.getDownTime()
-                            < ViewConfiguration.getLongPressTimeout()) {
-                        movedBeforeHold = true;
-                        return true;
-                    }
-                    if (!moving) updateBackground(true, true);
-                    moving = true;
-                    if (resize) {
-                        position(left, top, Math.min(bounds.right - left, Math.max(dp(224), width + dx)),
-                                Math.min(bounds.bottom - top, Math.max(dp(120), height + dy)));
-                    } else {
-                        position(left + dx, top + dy, width, height);
-                    }
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    touching = false;
-                    if (moving) updateBackground(false, true);
-                    scheduleExpiry();
-                    if (resize) view.animate().alpha(.22f).setDuration(280).start();
-                    if (!moving) {
-                        if (!resize && !movedBeforeHold) {
-                            view.performClick();
-                        } else if (mode == Mode.LIVE) {
-                            bindLine(live, shown, true);
-                            place();
-                        }
-                        return true;
-                    }
-                    saveGeometry();
-                    if (mode == Mode.LIVE) {
-                        bindLine(live, shown, true);
-                        place();
-                    }
-                    return true;
-                case MotionEvent.ACTION_CANCEL:
-                    touching = false;
-                    if (moving) updateBackground(false, true);
-                    scheduleExpiry();
-                    if (resize) view.animate().alpha(.22f).setDuration(280).start();
-                    place();
-                    return true;
-                default:
-                    return true;
-            }
-        }
+    void endTouch(boolean moving) {
+        touching = false;
+        if (moving) updateBackground(false, true);
+        scheduleExpiry();
     }
 }
