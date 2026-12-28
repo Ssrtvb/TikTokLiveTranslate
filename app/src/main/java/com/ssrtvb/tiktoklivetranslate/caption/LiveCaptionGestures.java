@@ -72,7 +72,16 @@ final class LiveCaptionGestures implements View.OnTouchListener {
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
-                finish(view, event.getActionMasked() == MotionEvent.ACTION_CANCEL);
+                panel.endTouch(moving);
+                if (resize) view.animate().alpha(.22f).setDuration(280).start();
+                if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    panel.place();
+                } else if (!moving && !resize && !movedBeforeHold) {
+                    view.performClick();
+                } else {
+                    if (moving) layout.saveGeometry(start, resize);
+                    if (panel.isLive()) panel.refreshLiveLine();
+                }
                 break;
         }
         return true;
@@ -89,20 +98,5 @@ final class LiveCaptionGestures implements View.OnTouchListener {
         if (!moving) panel.beginDrag();
         moving = true;
         layout.drag(start, dx, dy, resize);
-    }
-
-    private void finish(View view, boolean cancelled) {
-        panel.endTouch(moving);
-        if (resize) view.animate().alpha(.22f).setDuration(280).start();
-        if (cancelled) {
-            panel.place();
-            return;
-        }
-        if (!moving && !resize && !movedBeforeHold) {
-            view.performClick();
-            return;
-        }
-        if (moving) layout.saveGeometry(start, resize);
-        if (panel.isLive()) panel.refreshLiveLine();
     }
 }
