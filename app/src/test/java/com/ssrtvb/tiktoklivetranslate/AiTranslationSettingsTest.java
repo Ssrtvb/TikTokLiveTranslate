@@ -164,9 +164,9 @@ public class AiTranslationSettingsTest {
         assertTrue(AiTranslationSettings.importBackup(legacy.toString()));
         assertEquals("original", AiTranslationSettings.captions().mode);
         AiTranslationSettings.setCaptionOption("mode", "translated");
-        assertEquals(55, AiTranslationSettings.captions().opacity);
-        assertEquals(78, AiTranslationSettings.captions().historyOpacity);
-        assertTrue(AiTranslationSettings.captions().medium);
+        assertEquals(55, AiTranslationSettings.captions().live.opacity);
+        assertEquals(78, AiTranslationSettings.captions().history.opacity);
+        assertTrue(AiTranslationSettings.captions().live.medium);
         AiTranslationSettings.setCaptionOption("history_opacity", 91);
         AiTranslationSettings.setCaptionOption("medium", false);
         AiTranslationSettings.setCaptionOption("seconds", 12);
@@ -180,10 +180,10 @@ public class AiTranslationSettingsTest {
         assertTrue(AiTranslationSettings.importBackup(backup));
         assertTrue(AiTranslationSettings.translateCaptions());
         assertEquals("translated", AiTranslationSettings.captions().mode);
-        assertEquals("#ABCDEF", AiTranslationSettings.captions().sourceColor);
-        assertEquals(0, AiTranslationSettings.captions().opacity);
-        assertEquals(91, AiTranslationSettings.captions().historyOpacity);
-        assertFalse(AiTranslationSettings.captions().medium);
+        assertEquals("#ABCDEF", AiTranslationSettings.captions().live.sourceColor);
+        assertEquals(0, AiTranslationSettings.captions().live.opacity);
+        assertEquals(91, AiTranslationSettings.captions().history.opacity);
+        assertFalse(AiTranslationSettings.captions().live.medium);
         assertEquals(1000, AiTranslationSettings.captions().limit);
         JSONObject invalid = new JSONObject(backup);
         invalid.getJSONObject("caption_options").put("limit", 1001);
@@ -198,19 +198,62 @@ public class AiTranslationSettingsTest {
         assertEquals(backup, AiTranslationSettings.exportBackup());
         invalid.getJSONObject("caption_options").remove("medium");
         assertTrue(AiTranslationSettings.importBackup(invalid.toString()));
-        assertEquals(14, AiTranslationSettings.captions().sourceSize);
-        assertEquals(21, AiTranslationSettings.captions().targetSize);
-        assertEquals("#ABCDEF", AiTranslationSettings.captions().sourceColor);
-        assertEquals(78, AiTranslationSettings.captions().historyOpacity);
-        assertTrue(AiTranslationSettings.captions().medium);
+        assertEquals(14, AiTranslationSettings.captions().live.sourceSize);
+        assertEquals(21, AiTranslationSettings.captions().live.targetSize);
+        assertEquals("#ABCDEF", AiTranslationSettings.captions().live.sourceColor);
+        assertEquals(78, AiTranslationSettings.captions().history.opacity);
+        assertTrue(AiTranslationSettings.captions().live.medium);
         AiTranslationSettings.resetCaptionStyle();
-        assertEquals(13, AiTranslationSettings.captions().sourceSize);
-        assertEquals(15, AiTranslationSettings.captions().targetSize);
-        assertEquals("#C5C8CE", AiTranslationSettings.captions().sourceColor);
-        assertEquals(55, AiTranslationSettings.captions().opacity);
+        assertEquals(13, AiTranslationSettings.captions().live.sourceSize);
+        assertEquals(15, AiTranslationSettings.captions().live.targetSize);
+        assertEquals("#C5C8CE", AiTranslationSettings.captions().live.sourceColor);
+        assertEquals(55, AiTranslationSettings.captions().live.opacity);
         assertEquals(12, AiTranslationSettings.captions().seconds);
         assertEquals(1000, AiTranslationSettings.captions().limit);
         assertEquals("translated", AiTranslationSettings.captions().mode);
+    }
+
+    @Test public void sharedCaptionBackupMigratesToIndependentStyles() throws Exception {
+        JSONObject backup = new JSONObject(AiTranslationSettings.exportBackup());
+        backup.put("caption_options", new JSONObject().put("source_color", "#aabbcc").put("target_color", "#123456")
+                .put("source_size", 14).put("target_size", 20).put("medium", false).put("shadow", false)
+                .put("opacity", 25).put("history_opacity", 80).put("seconds", 12).put("limit", 200));
+        assertTrue(AiTranslationSettings.importBackup(backup.toString()));
+        AiTranslationSettings.setCaptionOption("target_size", 18);
+        AiTranslationSettings.CaptionStyle migrated = AiTranslationSettings.captions().history;
+        assertEquals("#AABBCC", migrated.sourceColor);
+        assertEquals("#123456", migrated.targetColor);
+        assertEquals(14, migrated.sourceSize);
+        assertEquals(20, migrated.targetSize);
+        assertFalse(migrated.medium);
+        assertFalse(migrated.shadow);
+        assertEquals(80, migrated.opacity);
+
+        AiTranslationSettings.setCaptionOption("history_source_size", 16);
+        AiTranslationSettings.setCaptionOption("history_target_color", "#112233");
+        AiTranslationSettings.setCaptionOption("history_shadow", true);
+        String saved = AiTranslationSettings.exportBackup();
+        AiTranslationSettings.resetCaptionStyle();
+        assertTrue(AiTranslationSettings.importBackup(saved));
+        AiTranslationSettings.CaptionOptions restored = AiTranslationSettings.captions();
+        assertEquals(18, restored.live.targetSize);
+        assertEquals(14, restored.live.sourceSize);
+        assertEquals("#123456", restored.live.targetColor);
+        assertFalse(restored.live.shadow);
+        assertEquals(16, restored.history.sourceSize);
+        assertEquals("#112233", restored.history.targetColor);
+        assertTrue(restored.history.shadow);
+
+        JSONObject invalid = new JSONObject(saved);
+        invalid.getJSONObject("caption_options").put("history_source_size", 25);
+        assertFalse(AiTranslationSettings.importBackup(invalid.toString()));
+        assertEquals(saved, AiTranslationSettings.exportBackup());
+        AiTranslationSettings.resetCaptionStyle(true);
+        assertEquals(13, AiTranslationSettings.captions().history.sourceSize);
+        assertEquals(78, AiTranslationSettings.captions().history.opacity);
+        assertEquals(25, AiTranslationSettings.captions().live.opacity);
+        assertEquals(12, AiTranslationSettings.captions().seconds);
+        assertEquals(200, AiTranslationSettings.captions().limit);
     }
 
     @Test public void legacySpeechSnapshotMigratesWithoutSharingKeysAcrossServices() throws Exception {

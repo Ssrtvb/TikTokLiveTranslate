@@ -80,10 +80,10 @@ import java.util.regex.Pattern;
 /**
  * Dependency-free device tests for the production LIVE presentation and HTTP path.
  * Run with: adb shell am instrument -w
- * com.ssrtvb.tiktoklivetranslate.test/com.ssrtvb.tiktoklivetranslate.LiveTranslationInstrumentation
+ * com.ssrtvb.tiktoklivetranslate.debug.test/com.ssrtvb.tiktoklivetranslate.LiveTranslationInstrumentation
  * Add -e skipRetry true before the component to omit retry-related scenarios.
  * Add -e onlyScenario exactScenarioName to run one scenario.
- * No TikTok account, external API, real credential, or Xposed backend is used.
+ * No account, external API, real credential, or Xposed backend is used.
  */
 public final class LiveTranslationInstrumentation extends Instrumentation {
     private static final long WAIT_MS = 8000;
@@ -101,6 +101,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
     private boolean colorTouchOnly;
     private boolean emojiOnly;
     private String onlyScenario;
+    private File screenshotDirectory;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
@@ -115,6 +116,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         if (colorTouchOnly) {
             Bundle results = new Bundle();
             try {
+                prepareScreenshots();
                 LiveTranslationSettingsChecks.runColorTouch(this);
                 results.putInt("tests", 1);
                 results.putInt("passed", 1);
@@ -131,6 +133,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             return;
         }
         try {
+            prepareScreenshots();
             setup();
             LiveTranslationIncomingChecks incomingChecks = new LiveTranslationIncomingChecks(this);
             LiveTranslationHistoryChecks historyChecks = new LiveTranslationHistoryChecks(this);
@@ -616,6 +619,14 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                         && "Same sentence".contentEquals(((TextView) Reflect.get(oldRow, "source")).getText())
                         && "Sam".contentEquals(((TextView) Reflect.get(oldRow, "name")).getText()),
                         "duplicate source is matched to the correct speaker");
+                AiTranslationSettings.setCaptionOption("history_target_color", "#76E4BC");
+                AiTranslationSettings.setCaptionOption("history_target_size", 21);
+                panel.refresh();
+                CaptionLines styled = (CaptionLines) adapter.getView(adapter.getCount() - 1, oldRow, history);
+                check(styled.target.getCurrentTextColor() == 0xff76e4bc && styled.target.getTextSize() > translation.getTextSize()
+                        && translation.getCurrentTextColor() == 0xffffffff, "recycled history uses its own style for the latest caption");
+                AiTranslationSettings.resetCaptionStyle(true);
+                panel.refresh();
                 View failedRow = adapter.getView((int) failed - 1, null, history);
                 check("翻译暂时失败".contentEquals(((TextView) Reflect.get(failedRow, "target")).getText()),
                         "only the failed row reports the error");
@@ -701,10 +712,11 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             View handle = (View) Reflect.get(panel, "handle");
             captionDrag(handle, 0, delta);
             await("handle moves the card", () -> panel.getY() > top);
+            float movedTop = uiValue(panel::getY);
             captionTap(handle);
             captionTap(handle);
-            await("double tap restores default size", () -> Math.abs(panel.getHeight() / activity.getResources().getDisplayMetrics().density - 196) < 2);
-            int resetHeight = uiValue(panel::getHeight);
+            ui(() -> check(panel.getY() == movedTop && panel.getHeight() == height,
+                    "tapping the handle preserves the custom position and size"));
             ui(() -> fold.performClick());
             await("collapsed card is compact", () -> cc.isShown() && panel.getHeight() < height);
             ui(() -> {
@@ -715,7 +727,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
                 check(history.getCount() == 100, "history keeps its configured limit");
             });
             await("history preserves size and limit", () -> history.isShown()
-                    && panel.getHeight() == resetHeight && history.getCount() == 100 && !history.canScrollVertically(1));
+                    && panel.getHeight() == height && history.getCount() == 100 && !history.canScrollVertically(1));
             ui(() -> uiOutsideTap(panel));
             await("outside tap restores subtitles", live::isShown);
             ui(() -> {
@@ -753,12 +765,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             image[0] = Bitmap.createBitmap(panel.getWidth(), panel.getHeight(), Bitmap.Config.ARGB_8888);
             panel.draw(new Canvas(image[0]));
         });
-        File file = new File(getTargetContext().getExternalFilesDir(null), name);
-        try (FileOutputStream output = new FileOutputStream(file)) {
-            check(image[0].compress(Bitmap.CompressFormat.PNG, 100, output), "caption panel screenshot is saved");
-        } finally {
-            image[0].recycle();
-        }
+        saveScreenshot(name, image[0]);
     }
 
     private void uiOutsideTap(LiveCaptionPanel panel) {
@@ -1190,11 +1197,34 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             }
         });
         check(frame.await(WAIT_MS, TimeUnit.MILLISECONDS), "incoming screenshot waits for the latest rendered frame");
-        Bitmap bitmap = getUiAutomation().takeScreenshot();
-        check(bitmap != null, "incoming screenshot is available");
-        File file = new File(getTargetContext().getExternalFilesDir(null), name);
+        captureScreenshot(name);
+    }
+
+    private void prepareScreenshots() {
+        check(BuildConfig.DEBUG && BuildConfig.APPLICATION_ID.equals(getTargetContext().getPackageName()),
+                "screenshots require the debug fixture");
+        screenshotDirectory = getTargetContext().getExternalFilesDir("fixture-screenshots");
+        check(screenshotDirectory != null, "fixture screenshot directory is available");
+        check(screenshotDirectory.isDirectory() || screenshotDirectory.mkdirs(),
+                "fixture screenshot directory is created");
+        File[] files = screenshotDirectory.listFiles();
+        check(files != null, "fixture screenshot directory is readable");
+        for (File file : files) {
+            if (file.isFile() && file.getName().matches("shot-[A-Za-z0-9_-]+\\.png")) {
+                check(file.delete(), "remove previous fixture screenshot " + file.getName());
+            }
+        }
+    }
+
+    void captureScreenshot(String name) throws IOException {
+        saveScreenshot(name, getUiAutomation().takeScreenshot());
+    }
+
+    private void saveScreenshot(String name, Bitmap bitmap) throws IOException {
+        check(bitmap != null, "screenshot available: " + name);
+        File file = new File(screenshotDirectory, "shot-" + name);
         try (FileOutputStream output = new FileOutputStream(file)) {
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output), "incoming screenshot is saved");
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output), "save screenshot " + name);
         } finally {
             bitmap.recycle();
         }
@@ -3429,7 +3459,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
             dialogComposer.setText(rendered);
             NativeReplyState state = new NativeReplyState(mention, mentionSpan, dialogComposer.getText());
             saved.set(state);
-            // TikTok 47.7.3's reply watcher requires the original CharacterStyle mention
+            // TikTok's reply watcher requires the original CharacterStyle mention
             // span and an '@' at its start; losing either permanently clears its quote.
             dialogComposer.addTextChangedListener(new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
@@ -4008,7 +4038,7 @@ public final class LiveTranslationInstrumentation extends Instrumentation {
         }
     }
 
-    /** TikTok's 47.7.3 mention marker is an otherwise empty CharacterStyle, not plain text. */
+    /** TikTok's mention marker is an otherwise empty CharacterStyle, not plain text. */
     private static final class NativeMentionSpan extends CharacterStyle {
         @Override public void updateDrawState(TextPaint paint) { }
     }

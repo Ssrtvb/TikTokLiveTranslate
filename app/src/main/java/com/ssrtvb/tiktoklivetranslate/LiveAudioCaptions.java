@@ -117,12 +117,12 @@ final class LiveAudioCaptions {
             old = current;
             if (old != null && old.matches(activity, fragment, roomId, stream, identity) && !old.cancelled) {
                 old.pipeline.setConcurrency(AiTranslationSettings.concurrency());
-                old.speakers.roster(Reflect.get(fragment, "LLJJJ"));
+                old.speakers.roster(Reflect.get(fragment, "LLJJJJJIL"));
                 if (old.panel != null) old.panel.refresh();
                 return;
             }
             next = new Session(activity, fragment, roomId, stream, identity, speech, translation, target, options);
-            next.speakers.roster(Reflect.get(fragment, "LLJJJ"));
+            next.speakers.roster(Reflect.get(fragment, "LLJJJJJIL"));
             current = next;
         }
         stop(old);
@@ -160,13 +160,11 @@ final class LiveAudioCaptions {
         if (fragment == null) return null;
         Object visibleId = Reflect.call(fragment, "getRoomId");
         if (!(visibleId instanceof Number) || ((Number) visibleId).longValue() != expectedRoomId) return null;
-        Object room = Reflect.get(fragment, "LLJJJ");
+        Object room = Reflect.get(fragment, "LLJJJJJIL");
         if (room == null || !ROOM_MODEL.equals(room.getClass().getName())) return null;
         Object roomId = Reflect.call(room, "getId");
         if (roomId instanceof Number && ((Number) roomId).longValue() != expectedRoomId) return null;
-        String address = validFlv(Reflect.get(fragment, "LLJJL"));
-        if (address != null) return address;
-        return validFlv(Reflect.call(room, "buildPullUrl"));
+        return validFlv(Reflect.get(fragment, "LLJLIL"));
     }
 
     private static String validFlv(Object candidate) {
@@ -197,6 +195,7 @@ final class LiveAudioCaptions {
         HttpURLConnection connection = null;
         MediaCodec decoder = null;
         boolean ready = false;
+        long readyAt = 0;
         try {
             if (!isCurrent(session)) return;
             connection = (HttpURLConnection) new URL(session.streamUrl).openConnection();
@@ -237,6 +236,7 @@ final class LiveAudioCaptions {
                     boolean decoded = drain(decoder, frame, reader.timestamp() * 1000L, session);
                     if (decoded && !ready) {
                         ready = true;
+                        readyAt = android.os.SystemClock.elapsedRealtime();
                         RuntimeLog.log("LIVE audio captions: AAC decoder ready rate=" + reader.sampleRate()
                                 + " channels=" + reader.channelCount());
                         session.update(panel -> {
@@ -266,7 +266,9 @@ final class LiveAudioCaptions {
             }
             synchronized (session) { session.readerRunning = false; }
             if (isCurrent(session) && !session.paused) {
-                long delay = Math.min(15000, 1000L << Math.min(4, session.reconnects++));
+                long decodedAudioDuration = ready
+                        ? android.os.SystemClock.elapsedRealtime() - readyAt : 0;
+                long delay = session.reconnectBackoff.nextDelayMillis(ready, decodedAudioDuration);
                 MAIN.postDelayed(() -> refreshAndReconnect(session), delay);
             }
         }
@@ -338,9 +340,6 @@ final class LiveAudioCaptions {
         for (int count = 0; count < 24; count++) {
             int outputIndex = decoder.dequeueOutputBuffer(info, 0);
             if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                MediaFormat format = decoder.getOutputFormat();
-                int rate = format.containsKey(MediaFormat.KEY_SAMPLE_RATE) ? format.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 24000;
-                int channels = format.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 1;
                 continue;
             }
             if (outputIndex < 0) break;
@@ -379,8 +378,9 @@ final class LiveAudioCaptions {
         });
     }
 
-    // TikTok 47.7.3 binds each guest label to a mic window. Read only this room's
+    // TikTok 48.3.3 binds each guest label to a mic window. Read only this room's
     // visible windows on the main thread. The screen order can change mid-sentence.
+    @android.annotation.SuppressLint("DiscouragedApi")
     private static void refreshMics(Session session) {
         Activity activity = session.activity.get();
         if (activity == null) return;
@@ -388,32 +388,53 @@ final class LiveAudioCaptions {
             session.micLayerId = activity.getResources().getIdentifier(
                     "ttlive_link_layout_layer_mic_window", "id", activity.getPackageName());
         }
-        if (session.micLayerId == 0) return;
+        int nicknameId = activity.getResources().getIdentifier(
+                "rju", "id", activity.getPackageName());
+        if (session.micLayerId == 0 || nicknameId == 0) return;
         View root = activity.findViewById(android.R.id.content);
+        session.speakers.windows(collectMicWindows(root, session.micLayerId, nicknameId));
+    }
+
+    private static java.util.Map<String, String> collectMicWindows(View root, int layerId, int nicknameId) {
         java.util.Map<String, String> names = new java.util.HashMap<>();
-        collectWindows(root, session.micLayerId, names);
-        session.speakers.windows(names);
+        collectWindows(root, layerId, nicknameId, names);
+        return names;
     }
 
     @android.annotation.SuppressLint("ResourceType")
-    private static void collectWindows(View view, int layerId, java.util.Map<String, String> names) {
+    private static void collectWindows(View view, int layerId, int nicknameId,
+            java.util.Map<String, String> names) {
         if (!(view instanceof ViewGroup) || view.getVisibility() != View.VISIBLE || view instanceof LiveCaptionPanel) return;
         ViewGroup group = (ViewGroup) view;
         for (int i = 0; i < group.getChildCount(); i++) {
             View window = group.getChildAt(i);
             if (group.getId() != layerId) {
-                collectWindows(window, layerId, names);
+                collectWindows(window, layerId, nicknameId, names);
                 continue;
             }
             if (!window.isShown()) continue;
-            View label = window.findViewById(2131383884); // q35, the nickname inside the mic window
+            View label = window.findViewById(nicknameId);
             if (!(label instanceof android.widget.TextView) || !label.isShown()) continue;
             String text = ((android.widget.TextView) label).getText().toString().trim();
             if (text.isEmpty()) continue;
-            Object id = Reflect.call(window, "getLinkMicId");
-            if (!(id instanceof String) || ((String) id).isEmpty()) id = Reflect.call(window, "getContentLinkMicId");
+            Object id = linkMicId(window);
             if (id instanceof String && !((String) id).isEmpty()) names.put((String) id, text);
         }
+    }
+
+    private static Object linkMicId(View view) {
+        Object id = Reflect.call(view, "getLinkMicId");
+        if (!(id instanceof String) || ((String) id).isEmpty()) {
+            id = Reflect.call(view, "getContentLinkMicId");
+        }
+        if (id instanceof String && !((String) id).isEmpty()) return id;
+        if (!(view instanceof ViewGroup)) return null;
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            id = linkMicId(group.getChildAt(i));
+            if (id instanceof String && !((String) id).isEmpty()) return id;
+        }
+        return null;
     }
 
     // TikTok may put its composer in a separate dialog with its own IME insets.
@@ -463,7 +484,7 @@ final class LiveAudioCaptions {
         WeakReference<View> composer = new WeakReference<>(null);
         final int[] composerLocation = new int[2];
         volatile byte[] decoderConfig;
-        volatile int reconnects;
+        final LiveCaptionReconnectBackoff reconnectBackoff = new LiveCaptionReconnectBackoff();
         volatile int resamplePhase;
         volatile int partialSamples;
         final LiveCaptionSpeakers speakers = new LiveCaptionSpeakers();

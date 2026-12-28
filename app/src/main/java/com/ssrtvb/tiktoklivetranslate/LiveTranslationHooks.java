@@ -45,6 +45,7 @@ final class LiveTranslationHooks {
     private static final Set<ClassLoader> LOADERS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Map<TextView, Bound> VISIBLE = new WeakHashMap<>();
     private static final Map<Object, ChatBinding> CHAT_BINDINGS = new WeakHashMap<>();
+    private static final Map<Object, LiveComposer> DRAFT_HOOKS = new WeakHashMap<>();
     private static final NativeDraftLifecycle<LiveComposer> NATIVE_DRAFTS = new NativeDraftLifecycle<>();
     private static WeakReference<Activity> active = new WeakReference<>(null);
     private static boolean installed;
@@ -152,7 +153,7 @@ final class LiveTranslationHooks {
             if (contentField != null && contentField.getType() != String.class) contentField = null;
             if (content == null && contentField == null) continue;
 
-            // 47.7.3 ChatMessage exposes a public content field, while its public-screen model
+            // 48.3.3 ChatMessage exposes a public content field, while its public-screen model
             // owns getContent(). The stable log tag locates the real chat holder (X.13tI on
             // this build); a three-argument model/list binder distinguishes rendering from
             // profile clicks and analytics. Never change ChatMessage or hook all TextViews.
@@ -297,8 +298,8 @@ final class LiveTranslationHooks {
 
     /**
      * Finds the pinned comment holder from TikTok's stable widget anchor. The obfuscated holder
-     * names differ between 47.7.3 builds, while its model, message and body fields keep the same
-     * shape. Binding is attached to the outer U5 method so the subclass has finished rendering.
+     * 48.3.3 routes pinned rows through the holder returned by P1. Its p6 wrapper updates the
+     * current model and then invokes D6, so its after-hook observes the completed native bind.
      */
     private static void installPinnedComments(ClassLoader loader, Class<?> widget) {
         try {
@@ -376,34 +377,22 @@ final class LiveTranslationHooks {
     }
 
     private static PinnedAdapter resolvePinnedAdapter(Class<?> widget) {
-        // The preferred field holds ordinary comments. Other cards share the binder.
-        Field comments = Reflect.field(widget, "LLJJIJIL");
-        if (comments != null) {
-            PinnedAdapter adapter = pinnedAdapter(comments.getType());
-            if (adapter != null) return adapter;
-        }
-        for (Field field : Reflect.fields(widget)) {
-            if (field.equals(comments) || Modifier.isStatic(field.getModifiers())) continue;
-            PinnedAdapter adapter = pinnedAdapter(field.getType());
-            if (adapter != null) return adapter;
-        }
-        return null;
+        Method pinnedHolder = Reflect.method(widget, "P1");
+        if (pinnedHolder == null || pinnedHolder.getParameterTypes().length != 0) return null;
+        return pinnedAdapter(pinnedHolder.getReturnType());
     }
 
     private static PinnedAdapter pinnedAdapter(Class<?> holder) {
-        // Reflect.field and Reflect.method already walk inherited members.
-        Field pin = Reflect.field(holder, "LLJJJ");
-        if (pin == null || Reflect.field(holder, "LLJLIL") == null || Reflect.field(holder, "LLJL") == null) return null;
-        Method body = Reflect.method(holder, "V5");
+        Method body = Reflect.method(holder, "v6");
         Method hide = Reflect.method(holder, "onHide");
         if (body == null || !TextView.class.isAssignableFrom(body.getReturnType())
                 || hide == null || hide.getReturnType() != void.class) return null;
         for (Class<?> type = holder; type != null && type != Object.class; type = type.getSuperclass()) {
             for (Method method : Reflect.methods(type)) {
-                if (!"U5".equals(method.getName()) || Modifier.isStatic(method.getModifiers())
+                if (!"p6".equals(method.getName()) || Modifier.isStatic(method.getModifiers())
                         || Modifier.isAbstract(method.getModifiers()) || method.getReturnType() != void.class) continue;
                 Class<?>[] parameters = method.getParameterTypes();
-                if (parameters.length == 2 && parameters[0].isAssignableFrom(pin.getType())
+                if (parameters.length == 2 && !parameters[0].isPrimitive()
                         && List.class.isAssignableFrom(parameters[1])) {
                     return new PinnedAdapter(body.getReturnType(), method, hide);
                 }
@@ -439,7 +428,7 @@ final class LiveTranslationHooks {
     }
 
     private static void unbindPin(Object holder) {
-        // onHide may already have replaced or cleared V5(). Clean the saved binding.
+        // onHide may already have replaced or cleared v6(). Clean the saved binding.
         for (Map.Entry<TextView, Bound> entry : new ArrayList<>(VISIBLE.entrySet())) {
             Bound bound = entry.getValue();
             if (bound.pin != null && bound.pin.belongsTo(holder)) {
@@ -452,8 +441,7 @@ final class LiveTranslationHooks {
     private static boolean installComposer(ClassLoader loader) {
         Class<?> fragment = Hooks.findClass(COMPOSER, loader);
         if (fragment == null) return false;
-        installDraftLifecycle(fragment, "vZ", true);
-        installDraftLifecycle(fragment, "aZ", false);
+        installDraftLifecycle(fragment);
         boolean sendReady = installNativeSend(fragment, loader);
         boolean ready = false;
         for (Method method : Reflect.methods(fragment)) {
@@ -464,7 +452,7 @@ final class LiveTranslationHooks {
                     if (call.hasThrowable() || !(call.getResult() instanceof View)) return;
                     View root = (View) call.getResult();
                     if (!liveContext(root)) return;
-                    // Resource names and the LiveEditText subclass are obfuscated in 47.7.3.
+                    // Resource names and the LiveEditText subclass are obfuscated in 48.3.3.
                     // The confirmed LIVE comment fragment is the narrow input boundary.
                     observeRoot(root, true);
                 }
@@ -477,50 +465,54 @@ final class LiveTranslationHooks {
         return ready && sendReady;
     }
 
-    /** 47.7.3 restores the saved draft in vZ, and saves then clears its editor in aZ. */
-    private static void installDraftLifecycle(Class<?> fragment, String name, boolean restoring) {
-        Method method = Reflect.method(fragment, name);
-        Field input = Reflect.field(fragment, "LLLIL");
-        if (method == null || input == null || method.getReturnType() != void.class
-                || !EditText.class.isAssignableFrom(input.getType()) || !INSTALLED.add(method)) return;
-        if (!Hooks.tryHook(method, new Hooks.Hook() {
-            @Override protected void before(Hooks.Call call) {
-                if (Looper.myLooper() != Looper.getMainLooper()) return;
-                LiveComposer composer = nativeComposer(call.thisObject);
-                if (composer == null) return;
-                if (restoring) composer.beginHostDraft(); else composer.beginHostClose();
-            }
-            @Override protected void after(Hooks.Call call) {
-                if (Looper.myLooper() != Looper.getMainLooper()) return;
-                LiveComposer composer = nativeComposer(call.thisObject);
-                if (composer == null) return;
-                if (restoring) composer.restoreHostDraft(); else composer.finishHostClose();
-            }
-        })) INSTALLED.remove(method);
+    /** 48.3.3 restores in onViewCreated and may clear the editor before onDismiss in onDestroyView. */
+    private static void installDraftLifecycle(Class<?> fragment) {
+        for (Method method : Reflect.methods(fragment)) {
+            boolean restoring = NativeDraftCallbacks.restores(method);
+            boolean closing = NativeDraftCallbacks.closes(method);
+            if ((!restoring && !closing) || !INSTALLED.add(method)) continue;
+            if (!Hooks.tryHook(method, new Hooks.Hook() {
+                @Override protected void before(Hooks.Call call) {
+                    if (Looper.myLooper() != Looper.getMainLooper()) return;
+                    LiveComposer composer = nativeComposer(call.thisObject);
+                    if (composer == null) return;
+                    synchronized (DRAFT_HOOKS) { DRAFT_HOOKS.put(call.thisObject, composer); }
+                    if (restoring) composer.beginHostDraft(); else composer.beginHostClose();
+                }
+                @Override protected void after(Hooks.Call call) {
+                    if (Looper.myLooper() != Looper.getMainLooper()) return;
+                    LiveComposer composer;
+                    synchronized (DRAFT_HOOKS) { composer = DRAFT_HOOKS.remove(call.thisObject); }
+                    if (composer == null) composer = nativeComposer(call.thisObject);
+                    if (composer == null) return;
+                    if (restoring) composer.restoreHostDraft(); else composer.finishHostClose();
+                }
+            })) INSTALLED.remove(method);
+        }
     }
 
     private static LiveComposer nativeComposer(Object fragment) {
-        Object input = Reflect.get(fragment, "LLLIL");
+        Object input = Reflect.get(fragment, "LLLILZLLLI");
         if (!(input instanceof EditText) || !liveContext((EditText) input)) return null;
         EditText edit = (EditText) input;
         LiveTranslation.attachComposer(edit);
         return LiveTranslation.composer(edit);
     }
 
-    /** 47.7.3 emits this event only after cZ's login, protection and empty-draft checks. */
+    /** 48.3.3 emits this event only after wT's login, protection and empty-draft checks. */
     private static boolean installNativeSend(Class<?> fragment, ClassLoader loader) {
-        Field input = Reflect.field(fragment, "LLLIL");
-        Field channel = Reflect.field(fragment, "LLJJIJIL");
+        Field input = Reflect.field(fragment, "LLLILZLLLI");
+        Field channel = Reflect.field(fragment, "LLJJJJ");
         Class<?> event = Hooks.findClass(SENT_EVENT, loader);
-        Class<?> trigger = Hooks.findClass("X.0bmj", loader);
+        Class<?> trigger = Hooks.findClass("X.0dRh", loader);
         Field triggerName = trigger == null ? null : Reflect.field(trigger, "LIZIZ");
         if (input == null || !EditText.class.isAssignableFrom(input.getType()) || channel == null
                 || !"com.bytedance.ies.sdk.datachannel.DataChannel".equals(channel.getType().getName())
                 || event == null || triggerName == null || triggerName.getType() != String.class) return false;
         Method send, publish;
         try {
-            send = fragment.getDeclaredMethod("cZ", int.class);
-            publish = channel.getType().getDeclaredMethod("hJ0", Class.class, Object.class);
+            send = fragment.getDeclaredMethod("wT", int.class);
+            publish = channel.getType().getDeclaredMethod("P90", Class.class, Object.class);
         } catch (NoSuchMethodException | LinkageError | SecurityException missing) {
             return false;
         }
@@ -544,7 +536,7 @@ final class LiveTranslationHooks {
             @Override protected void before(Hooks.Call call) {
                 if (Looper.myLooper() != Looper.getMainLooper()) return;
                 LiveComposer composer = nativeComposer(call.thisObject);
-                NATIVE_DRAFTS.begin(call, Reflect.get(call.thisObject, "LLJJIJIL"), composer);
+                NATIVE_DRAFTS.begin(call, Reflect.get(call.thisObject, "LLJJJJ"), composer);
             }
             @Override protected void after(Hooks.Call call) {
                 // Both normal early returns and exceptions leave no send scope behind.

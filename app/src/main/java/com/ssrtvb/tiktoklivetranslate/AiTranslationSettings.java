@@ -292,6 +292,20 @@ final class AiTranslationSettings {
         changed();
     }
 
+    static void resetCaptionStyle(boolean history) {
+        synchronized (AiTranslationSettings.class) {
+            try {
+                JSONObject data = captions.json();
+                CaptionOptions defaults = new CaptionOptions();
+                defaults.style(history).writeTo(data);
+                saveCaptions(data);
+            } catch (JSONException error) {
+                throw new IllegalArgumentException("Invalid caption settings", error);
+            }
+        }
+        changed();
+    }
+
     private static void saveCaptions(JSONObject json) throws JSONException {
         CaptionOptions next = new CaptionOptions(json, true);
         store().edit().putString("caption_options", next.json().toString()).remove("translate_captions").apply();
@@ -1192,25 +1206,64 @@ final class AiTranslationSettings {
         return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
     }
 
-    static final class CaptionOptions {
-        static final String BOTH = "bilingual", ORIGINAL = "original", TRANSLATED = "translated";
+    static final class CaptionStyle {
         static final String SOURCE_COLOR = "#C5C8CE", TARGET_COLOR = "#FFFFFF";
-        final String mode, sourceColor, targetColor;
-        final int sourceSize, targetSize, opacity, historyOpacity, seconds, limit;
+        final String prefix, sourceColor, targetColor;
+        final int sourceSize, targetSize, opacity;
         final boolean shadow, medium;
 
-        CaptionOptions() {
-            mode = BOTH;
+        CaptionStyle(String prefix, int opacity) {
+            this.prefix = prefix;
             sourceColor = SOURCE_COLOR;
             targetColor = TARGET_COLOR;
             sourceSize = 13;
             targetSize = 15;
-            opacity = 55;
-            historyOpacity = 78;
+            this.opacity = opacity;
             medium = true;
+            shadow = true;
+        }
+
+        CaptionStyle(JSONObject data, CaptionStyle defaults, CaptionStyle fallback) throws JSONException {
+            prefix = defaults.prefix;
+            sourceColor = color(data, prefix + "source_color", fallback.sourceColor);
+            targetColor = color(data, prefix + "target_color", fallback.targetColor);
+            sourceSize = bounded(data, prefix + "source_size", fallback.sourceSize, 10, 24);
+            targetSize = bounded(data, prefix + "target_size", fallback.targetSize, 10, 30);
+            opacity = bounded(data, prefix + "opacity", defaults.opacity, 0, 100);
+            medium = backupBoolean(data, prefix + "medium", fallback.medium);
+            shadow = backupBoolean(data, prefix + "shadow", fallback.shadow);
+        }
+
+        private static String color(JSONObject data, String name, String fallback) throws JSONException {
+            String value = TranslationAppearance.normalizeColor(backupString(data, name, fallback));
+            return value.isEmpty() ? fallback : value;
+        }
+
+        void writeTo(JSONObject data) throws JSONException {
+            data.put(prefix + "source_color", sourceColor).put(prefix + "target_color", targetColor)
+                    .put(prefix + "source_size", sourceSize).put(prefix + "target_size", targetSize)
+                    .put(prefix + "opacity", opacity).put(prefix + "medium", medium).put(prefix + "shadow", shadow);
+        }
+    }
+
+    private static int bounded(JSONObject data, String name, int fallback, int min, int max) throws JSONException {
+        int value = backupInt(data, name, fallback);
+        if (value < min || value > max) throw new JSONException("Invalid caption option " + name);
+        return value;
+    }
+
+    static final class CaptionOptions {
+        static final String BOTH = "bilingual", ORIGINAL = "original", TRANSLATED = "translated";
+        final String mode;
+        final int seconds, limit;
+        final CaptionStyle live, history;
+
+        CaptionOptions() {
+            mode = BOTH;
             seconds = 5;
             limit = 100;
-            shadow = true;
+            live = new CaptionStyle("", 55);
+            history = new CaptionStyle("history_", 78);
         }
 
         CaptionOptions(JSONObject data, boolean legacyTranslate) throws JSONException {
@@ -1219,34 +1272,20 @@ final class AiTranslationSettings {
             if (!(BOTH.equals(mode) || ORIGINAL.equals(mode) || TRANSLATED.equals(mode))) {
                 throw new JSONException("Unknown caption mode");
             }
-            sourceColor = color(data, "source_color", SOURCE_COLOR);
-            targetColor = color(data, "target_color", TARGET_COLOR);
-            sourceSize = bounded(data, "source_size", defaults.sourceSize, 10, 24);
-            targetSize = bounded(data, "target_size", defaults.targetSize, 10, 30);
-            opacity = bounded(data, "opacity", defaults.opacity, 0, 100);
-            historyOpacity = bounded(data, "history_opacity", defaults.historyOpacity, 0, 100);
-            medium = backupBoolean(data, "medium", defaults.medium);
             seconds = bounded(data, "seconds", defaults.seconds, 1, 60);
             limit = bounded(data, "limit", defaults.limit, 50, 1000);
-            shadow = backupBoolean(data, "shadow", defaults.shadow);
+            live = new CaptionStyle(data, defaults.live, defaults.live);
+            // Old installs had one text style and two backgrounds. Snapshot that text for history on first read.
+            history = new CaptionStyle(data, defaults.history, live);
         }
 
-        private static String color(JSONObject data, String name, String fallback) throws JSONException {
-            String value = TranslationAppearance.normalizeColor(backupString(data, name, fallback));
-            return value.isEmpty() ? fallback : value;
-        }
-
-        private static int bounded(JSONObject data, String name, int fallback, int min, int max) throws JSONException {
-            int value = backupInt(data, name, fallback);
-            if (value < min || value > max) throw new JSONException("Invalid caption option " + name);
-            return value;
-        }
+        CaptionStyle style(boolean expanded) { return expanded ? history : live; }
 
         JSONObject json() throws JSONException {
-            return new JSONObject().put("mode", mode).put("source_color", sourceColor).put("target_color", targetColor)
-                    .put("source_size", sourceSize).put("target_size", targetSize).put("opacity", opacity)
-                    .put("history_opacity", historyOpacity).put("medium", medium)
-                    .put("seconds", seconds).put("limit", limit).put("shadow", shadow);
+            JSONObject data = new JSONObject().put("mode", mode).put("seconds", seconds).put("limit", limit);
+            live.writeTo(data);
+            history.writeTo(data);
+            return data;
         }
     }
 

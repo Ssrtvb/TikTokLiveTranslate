@@ -3,7 +3,6 @@ package com.ssrtvb.tiktoklivetranslate;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
-import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.SystemClock;
 import android.view.View;
@@ -13,7 +12,6 @@ import android.widget.TextView;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -439,15 +437,8 @@ final class LiveTranslationMoreChecks {
     private void screenshot() throws Exception {
         instrumentation.waitForIdleSync();
         SystemClock.sleep(400);
-        Bitmap bitmap = instrumentation.getUiAutomation().takeScreenshot();
-        check(bitmap != null, "More screenshot is available");
-        File file = new File(instrumentation.getTargetContext().getExternalFilesDir(null),
+        ((LiveTranslationInstrumentation) instrumentation).captureScreenshot(
                 "live-settings-" + (dark ? "dark-" : "light-") + "more.png");
-        try (FileOutputStream output = new FileOutputStream(file)) {
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output), "More screenshot is saved");
-        } finally {
-            bitmap.recycle();
-        }
     }
 
     private View sheet() throws Exception {

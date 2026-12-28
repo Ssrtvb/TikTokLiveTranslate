@@ -81,10 +81,6 @@ final class LiveCaptionPanel extends FrameLayout {
     private int preferredWidth, preferredHeight;
     private float anchorX, anchorY;
 
-    static void resetGeometry(Context context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply();
-    }
-
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     LiveCaptionPanel(ViewGroup root, String initialStatus) {
         super(root.getContext());
@@ -102,7 +98,7 @@ final class LiveCaptionPanel extends FrameLayout {
             return false;
         });
         outside.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        surface = CaptionLines.background(getContext(), options.opacity);
+        surface = CaptionLines.background(getContext(), options.live.opacity);
         setBackground(surface);
         live = new CaptionLines(getContext(), true);
         live.setOnClickListener(v -> animateTo(Mode.HISTORY));
@@ -164,7 +160,7 @@ final class LiveCaptionPanel extends FrameLayout {
         handleParams.topMargin = dp(2);
         addView(handle, handleParams);
         handle.setAlpha(.42f);
-        handle.setContentDescription("拖动字幕记录，双击恢复默认位置和大小");
+        handle.setContentDescription("拖动字幕记录");
         handle.setOnClickListener(v -> { });
         handle.setOnTouchListener(new Drag(false));
 
@@ -654,7 +650,7 @@ final class LiveCaptionPanel extends FrameLayout {
     }
 
     private void updateBackground(boolean dragging, boolean animate) {
-        int opacity = mode == Mode.HISTORY ? options.historyOpacity : mode == Mode.LIVE ? options.opacity : 60;
+        int opacity = mode == Mode.HISTORY ? options.history.opacity : mode == Mode.LIVE ? options.live.opacity : 60;
         int alpha = Math.round((dragging ? Math.min(40, opacity) : opacity) * 2.55f);
         if (surfaceAnimator != null) surfaceAnimator.cancel();
         if (!animate || surface.getAlpha() == alpha || !ValueAnimator.areAnimatorsEnabled()) {
@@ -953,7 +949,6 @@ final class LiveCaptionPanel extends FrameLayout {
         private float downX, downY;
         private int left, top, width, height;
         private boolean moving, movedBeforeHold;
-        private long lastHandleTap;
 
         Drag(boolean resize) { this.resize = resize; }
 
@@ -1015,7 +1010,6 @@ final class LiveCaptionPanel extends FrameLayout {
                     }
                     if (!moving) updateBackground(true, true);
                     moving = true;
-                    if (view == handle) lastHandleTap = 0;
                     if (resize) {
                         position(left, top, Math.min(bounds.right - left, Math.max(dp(224), width + dx)),
                                 Math.min(bounds.bottom - top, Math.max(dp(120), height + dy)));
@@ -1031,15 +1025,7 @@ final class LiveCaptionPanel extends FrameLayout {
                     if (!moving) {
                         if (!resize && !movedBeforeHold) {
                             view.performClick();
-                            if (view == handle) {
-                                long now = event.getEventTime();
-                                if (lastHandleTap > 0 && now - lastHandleTap <= ViewConfiguration.getDoubleTapTimeout()) {
-                                    resetCurrentGeometry();
-                                    lastHandleTap = 0;
-                                } else lastHandleTap = now;
-                            }
-                        }
-                        else if (mode == Mode.LIVE) {
+                        } else if (mode == Mode.LIVE) {
                             bindLine(live, shown, true);
                             place();
                         }
@@ -1062,16 +1048,5 @@ final class LiveCaptionPanel extends FrameLayout {
                     return true;
             }
         }
-    }
-
-    private void resetCurrentGeometry() {
-        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
-        String key = orientationKey();
-        prefs.edit().remove(key + "horizontal").remove(key + "vertical")
-                .remove(key + "live_horizontal").remove(key + "live_vertical")
-                .remove(key + "cc_horizontal").remove(key + "cc_vertical")
-                .remove(key + "width").remove(key + "height").apply();
-        loadGeometry();
-        place();
     }
 }

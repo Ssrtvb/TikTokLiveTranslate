@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Install existing debug APKs and verify independent Android scenarios.
+"""Install the isolated debug fixture and run the general Android test suite.
 
 Usage (build the debug and androidTest APKs separately first):
     python3 scripts/verify-android.py --serial emulator-5554 --output /tmp/tlt-android
     python3 scripts/verify-android.py --serial emulator-5554 --skip-retry --output /tmp/tlt-android
+    python3 scripts/verify-android.py --serial emulator-5554 --only-scenario liveCaptionHistoryAndGestures
     python3 scripts/verify-android.py --adb /path/to/platform-tools/adb --serial DEVICE
 
-Only the debug fixture and its test APK are used. HTTP requests use the fixture's
-local loopback mock server and dummy credential. This script does not read old
+Only the independent debug fixture and its test APK are used. HTTP requests use the
+fixture's local loopback mock server and dummy credential. This script does not read old
 module configuration, retrieve real API settings, change Xposed module enablement,
 uninstall packages, build APKs, or start/stop an emulator. Installation uses -r -t
 to preserve existing app data. The fixture restores its own public settings after
-testing; TikTok is not needed. Requires Python 3.9+ and an already running device.
-By default all 141 scenarios run. --skip-retry runs 116 and verifies that 25
+testing. TikTok is not needed. Requires Python 3.9+ and an already running device.
+By default all 141 general scenarios run. --skip-retry runs 116 and verifies that 25
 retry-related scenarios were explicitly skipped, including the failure-row check.
 """
 
@@ -29,8 +30,11 @@ import time
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-APPLICATION_ID = "com.ssrtvb.tiktoklivetranslate"
-RUNNER = APPLICATION_ID + ".LiveTranslationInstrumentation"
+BASE_APPLICATION_ID = "com.ssrtvb.tiktoklivetranslate"
+APPLICATION_ID = BASE_APPLICATION_ID + ".debug"
+RUNNER = BASE_APPLICATION_ID + ".LiveTranslationInstrumentation"
+RUNNER_SOURCE = (PROJECT / "app/src/androidTest/java/com/ssrtvb/tiktoklivetranslate/"
+                 "LiveTranslationInstrumentation.java")
 EXPECTED_TESTS = 141
 RETRY_TESTS = 25
 EXPECTED_SCREENSHOTS = {
@@ -80,11 +84,13 @@ def arguments():
                         default=PROJECT / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk",
                         help="existing androidTest APK, beside Gradle output-metadata.json")
     parser.add_argument("--application-id", default=APPLICATION_ID,
-                        help="independent application ID (for an optional debug suffix build)")
+                        help="independent application ID of the debug build")
     parser.add_argument("--timeout", type=int, default=600,
                         help="instrumentation timeout in seconds (default: 600)")
     parser.add_argument("--skip-retry", action="store_true",
-                        help="skip 25 retry-related scenarios; run and require the other 112")
+                        help="skip 25 retry-related scenarios; run and require the other 116")
+    parser.add_argument("--only-scenario",
+                        help="run one named general scenario and collect its screenshots")
     return parser.parse_args()
 
 
@@ -183,8 +189,13 @@ def validate_instrumentation(code, text, timed_out, expected_tests=EXPECTED_TEST
     return counters, errors
 
 
-def pull_screenshots(adb_command, application_id, output):
-    remote = "/sdcard/Android/data/" + application_id + "/files"
+def general_scenarios():
+    source = RUNNER_SOURCE.read_text(encoding="utf-8")
+    return set(re.findall(r'\bscenario\("([A-Za-z][A-Za-z0-9]*)"', source))
+
+
+def pull_screenshots(adb_command, application_id, output, require_full_set=True):
+    remote = "/sdcard/Android/data/" + application_id + "/files/fixture-screenshots"
     directory = output / "screenshots"
     directory.mkdir(exist_ok=True)
     code, text, timed_out = run(adb_command + ["shell", "ls", "-1", remote],
@@ -192,19 +203,20 @@ def pull_screenshots(adb_command, application_id, output):
     if code != 0 or timed_out:
         return [], ["Cannot list fixture screenshots; see screenshots-list.log"]
     names = sorted({name for name in text.splitlines()
-                    if re.fullmatch(r"[A-Za-z0-9_-]+\.png", name)})
+                    if re.fullmatch(r"shot-[A-Za-z0-9_-]+\.png", name)})
     collected, errors, logs = [], [], []
     for name in names:
-        code, text, timed_out = run(adb_command + ["pull", remote + "/" + name, str(directory / name)],
+        local_name = name[len("shot-"):]
+        code, text, timed_out = run(adb_command + ["pull", remote + "/" + name, str(directory / local_name)],
                                     output / "screenshots-pull-current.log")
         logs.append(name + "\n" + text)
-        if code == 0 and not timed_out and (directory / name).is_file():
-            collected.append(name)
+        if code == 0 and not timed_out and (directory / local_name).is_file():
+            collected.append(local_name)
         else:
-            errors.append("Failed to pull screenshot: " + name)
+            errors.append("Failed to pull screenshot: " + local_name)
     (output / "screenshots-pull.log").write_text("\n".join(logs), encoding="utf-8")
     (output / "screenshots-pull-current.log").unlink(missing_ok=True)
-    missing = sorted(EXPECTED_SCREENSHOTS - set(collected))
+    missing = sorted(EXPECTED_SCREENSHOTS - set(collected)) if require_full_set else []
     if missing:
         errors.append("Missing expected screenshots: " + ", ".join(missing))
     return collected, errors
@@ -212,8 +224,15 @@ def pull_screenshots(adb_command, application_id, output):
 
 def main():
     args = arguments()
-    expected_skipped = RETRY_TESTS if args.skip_retry else 0
-    expected_tests = EXPECTED_TESTS - expected_skipped
+    expected_total = 1 if args.only_scenario is not None else EXPECTED_TESTS
+    retry_scenario = args.only_scenario is not None and (
+        "retry" in args.only_scenario.lower()
+        or args.only_scenario == "incomingFailureKeepsOriginalAndShowsBriefStatus")
+    if args.skip_retry and args.only_scenario is not None:
+        expected_skipped = 1 if retry_scenario else 0
+    else:
+        expected_skipped = RETRY_TESTS if args.skip_retry else 0
+    expected_tests = expected_total - expected_skipped
     output = args.output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -224,15 +243,23 @@ def main():
         "expected_tests": expected_tests,
         "expected_skipped": expected_skipped,
         "skip_retry": args.skip_retry,
+        "only_scenario": args.only_scenario,
         "errors": [],
         "screenshots": [],
     }
     adb_command = None
     instrumentation_started = False
     try:
-        if not re.fullmatch(re.escape(APPLICATION_ID) + r"(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
+        if args.only_scenario is not None:
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", args.only_scenario):
+                raise VerificationError("--only-scenario must be a registered general scenario name")
+            scenarios = general_scenarios()
+            if args.only_scenario not in scenarios:
+                raise VerificationError("Unknown --only-scenario {!r}. Choose a registered general scenario.".format(
+                    args.only_scenario))
+        if not re.fullmatch(re.escape(BASE_APPLICATION_ID) + r"\.[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*",
                             args.application_id):
-            raise VerificationError("--application-id must be the independent app ID or its debug suffix")
+            raise VerificationError("--application-id must use the module's application ID with an independent suffix")
         if args.timeout <= 0:
             raise VerificationError("--timeout must be positive")
         app_apk = check_apk(args.debug_apk, args.application_id)
@@ -252,6 +279,8 @@ def main():
         command = adb_command + ["shell", "am", "instrument", "-w", "-r"]
         if args.skip_retry:
             command += ["-e", "skipRetry", "true"]
+        if args.only_scenario is not None:
+            command += ["-e", "onlyScenario", args.only_scenario]
         command += [args.application_id + ".test/" + RUNNER]
         code, text, timed_out = run(command,
                                     output / "instrumentation.log", timeout=args.timeout)
@@ -264,9 +293,11 @@ def main():
     except KeyboardInterrupt:
         result["errors"].append("Verification interrupted")
     finally:
-        if instrumentation_started and adb_command:
+        if instrumentation_started and adb_command and "counters" in result:
             try:
-                screenshots, errors = pull_screenshots(adb_command, args.application_id, output)
+                screenshots, errors = pull_screenshots(
+                    adb_command, args.application_id, output,
+                    require_full_set=args.only_scenario is None)
                 result["screenshots"] = screenshots
                 result["errors"].extend(errors)
             except OSError as error:

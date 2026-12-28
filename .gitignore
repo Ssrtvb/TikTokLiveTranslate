@@ -16,3 +16,4 @@ SHA256SUMS
 .DS_Store
 __pycache__/
 *.pyc
+/local/

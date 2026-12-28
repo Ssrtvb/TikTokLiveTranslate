@@ -11,9 +11,12 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-/** One native pinned chat binding. The holder can be reused without first being hidden. */
+/** One 48.3.3 native pin-holder binding. */
 final class LivePinnedComment {
-    private final WeakReference<Object> holder, pin, message;
+    private final WeakReference<Object> holder;
+    private final WeakReference<Object> wrapper;
+    private final WeakReference<Object> model;
+    private final WeakReference<Object> message;
     private final WeakReference<TextView> body;
     private final Method setOrigin, setAutoExpand, setSuffix;
     private CharSequence nativeSuffix, actionSuffix;
@@ -28,16 +31,17 @@ final class LivePinnedComment {
     private int originalLimit, appliedLimit;
     private final Runnable afterMeasure = this::finishNativeUpdate;
 
-    static LivePinnedComment from(Object holder, Object pin, Class<?>... chatTypes) {
-        if (holder == null || pin == null || Reflect.get(holder, "LLJJJ") != pin) return null;
-        Object message = Reflect.get(holder, "LLJLIL");
-        Object view = Reflect.call(holder, "V5");
+    static LivePinnedComment from(Object holder, Object wrapper, Class<?>... chatTypes) {
+        if (holder == null || wrapper == null || Reflect.get(holder, "LLJJJIL") != wrapper) return null;
+        Object model = Reflect.call(wrapper, "LIZ");
+        Object message = Reflect.get(model, "LJIL");
+        Object view = Reflect.call(holder, "v6");
         if (!supportsMessage(message, chatTypes) || !(view instanceof TextView) || view instanceof EditText
                 || !(Reflect.call(view, "getOriginText") instanceof CharSequence)
                 || !(Reflect.call(view, "getSuffix") instanceof CharSequence)
                 || !(Reflect.call(view, "getAutoExpand") instanceof Boolean)) return null;
         try {
-            LivePinnedComment result = new LivePinnedComment(holder, pin, message, (TextView) view);
+            LivePinnedComment result = new LivePinnedComment(holder, wrapper, model, message, (TextView) view);
             return result.current() ? result : null;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError incompatible) {
             return null;
@@ -52,30 +56,34 @@ final class LivePinnedComment {
         return false;
     }
 
-    private LivePinnedComment(Object holder, Object pin, Object message, TextView body) throws ReflectiveOperationException {
+    private LivePinnedComment(Object holder, Object wrapper, Object model, Object message, TextView body)
+            throws ReflectiveOperationException {
         this.holder = new WeakReference<>(holder);
-        this.pin = new WeakReference<>(pin);
+        this.wrapper = new WeakReference<>(wrapper);
+        this.model = new WeakReference<>(model);
         this.message = new WeakReference<>(message);
         this.body = new WeakReference<>(body);
         setOrigin = body.getClass().getMethod("setOriginText", CharSequence.class);
         setAutoExpand = body.getClass().getMethod("setAutoExpand", boolean.class);
-        setSuffix = setter(body, "setSuffix", CharSequence.class);
-        initializeFold = body.getClass().getField("LLLL");
-        if (initializeFold.getType() != boolean.class) throw new NoSuchFieldException("LLLL is not a boolean");
-        foldedState = Reflect.field(body.getClass(), "LLLLLLL");
-        expandedLimit = Reflect.field(body.getClass(), "LLLLLILLIL");
-        modelFolded = Reflect.field(pin.getClass(), "LIZJ");
+        setSuffix = body.getClass().getMethod("setSuffix", CharSequence.class);
+        initializeFold = body.getClass().getField("LLLLIIL");
+        foldedState = body.getClass().getField("LLLLLLLZIL");
+        expandedLimit = body.getClass().getField("LLLLLL");
+        modelFolded = Reflect.field(wrapper.getClass(), "LIZJ");
         setOrigin.setAccessible(true);
         setAutoExpand.setAccessible(true);
+        setSuffix.setAccessible(true);
         initializeFold.setAccessible(true);
+        foldedState.setAccessible(true);
+        expandedLimit.setAccessible(true);
         Method getter = Reflect.method(body.getClass(), "getMeasureListener");
         setMeasureListener = getter == null ? null : setter(body, "setMeasureListener", getter.getReturnType());
         measureListener = Reflect.call(body, "getMeasureListener");
     }
 
-    private static Method setter(TextView view, String name, Class<?> argument) {
+    private static Method setter(TextView body, String name, Class<?> argument) {
         try {
-            Method method = view.getClass().getMethod(name, argument);
+            Method method = body.getClass().getMethod(name, argument);
             method.setAccessible(true);
             return method;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
@@ -88,12 +96,20 @@ final class LivePinnedComment {
     boolean belongsTo(Object owner) { return holder.get() == owner; }
 
     boolean current() {
-        Object owner = holder.get(), item = pin.get(), chat = message.get();
+        Object owner = holder.get();
+        Object item = wrapper.get();
+        Object pinModel = model.get();
+        Object chat = message.get();
         TextView view = body.get();
-        return owner != null && item != null && chat != null && view != null
-                && Reflect.call(owner, "V5") == view && Reflect.get(owner, "LLJJJ") == item
-                && Reflect.get(owner, "LLJLIL") == chat && !Reflect.getBoolean(item, "LJFF")
-                && !Reflect.getBoolean(item, "LJIIJJI");
+        return owner != null && item != null && pinModel != null && chat != null && view != null
+                && Reflect.call(owner, "v6") == view
+                && Reflect.get(owner, "LLJJJIL") == item
+                && Reflect.call(item, "LIZ") == pinModel
+                && Reflect.get(owner, "LLJLIL") == pinModel
+                && Reflect.get(pinModel, "LJIL") == chat
+                && !Reflect.getBoolean(item, "LJFF")
+                && Reflect.get(owner, "LLJLILLLLZIIL") == chat
+                && !Reflect.getBoolean(item, "LJIIL");
     }
 
     CharSequence origin() {
@@ -101,30 +117,24 @@ final class LivePinnedComment {
         return value instanceof CharSequence ? (CharSequence) value : null;
     }
 
-    // TikTok 47.7.3 renders embedded objects as spaces. Compare against its complete
-    // origin, never against the truncated preview or the arrow appended by the holder.
     boolean matches(CharSequence rendered, String original) {
+        if (rendered == null || original == null) return false;
         String value = rendered.toString();
         if (value.equals(original) || original.indexOf('\ufffc') >= 0
                 && value.equals(original.replace('\ufffc', ' '))) return true;
-
-        // The binder can use the styled or locally translated body instead of chat.content.
-        // Only accept that variant from the presentation model of this exact pin and chat.
-        Object model = Reflect.get(holder.get(), "LLJL");
-        if (model == null || Reflect.get(pin.get(), "LJIIJ") != model || Reflect.get(model, "LJIL") != message.get()) {
-            return false;
-        }
-        boolean alternate = !Boolean.TRUE.equals(Reflect.call(model, "LJIIZILJ"))
-                && Boolean.TRUE.equals(Reflect.call(model, "LJLLL"));
-        Object nativeText = Reflect.call(model, alternate ? "LJLJLJ" : "getContent");
-        return nativeText instanceof CharSequence && rendered.length() > 0
-                && TextUtils.equals(rendered, (CharSequence) nativeText);
+        // 1ANo binds either the current styled body or its native translation.
+        // The preview can already belong to a different message on a recycled row.
+        Object presentation = model.get();
+        if (value.isEmpty() || !current()) return false;
+        boolean alternate = !Boolean.TRUE.equals(Reflect.call(presentation, "LJIILL"))
+                && Boolean.TRUE.equals(Reflect.call(presentation, "LJLLLLLL"));
+        Object content = Reflect.call(presentation, alternate ? "LJLLJ" : "getContent");
+        return content instanceof CharSequence && TextUtils.equals(rendered, (CharSequence) content);
     }
 
     // The host keeps its suffix in both the folded preview and the expanded text.
     // Put the idle action there so it never needs to open a card or stop its timer.
     boolean showAction(TextView view, TranslationIcon icon) {
-        if (setSuffix == null) return false;
         Object suffix = Reflect.call(view, "getSuffix");
         if (suffix == actionSuffix && actionSuffix != null) return true;
         if (!(suffix instanceof CharSequence)) return false;
@@ -136,7 +146,7 @@ final class LivePinnedComment {
             nativeSuffix = (CharSequence) suffix;
             actionSuffix = decorated;
             manualIcon = icon;
-            Reflect.call(view, "LJJZZIII");
+            Reflect.call(view, "LJJLJ");
             return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             return false;
@@ -148,7 +158,7 @@ final class LivePinnedComment {
         try {
             if (Reflect.call(view, "getSuffix") == actionSuffix) {
                 setSuffix.invoke(view, nativeSuffix);
-                Reflect.call(view, "LJJZZIII");
+                Reflect.call(view, "LJJLJ");
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             // The native holder may already have replaced its suffix.
@@ -165,13 +175,13 @@ final class LivePinnedComment {
             boolean initialize = initializeFold.getBoolean(view);
             boolean auto = Boolean.TRUE.equals(Reflect.call(view, "getAutoExpand"));
             // On a reused holder the measured flag still describes the previous pin.
-            boolean folded = initialize || foldedState == null ? !auto : foldedState.getBoolean(view);
+            boolean folded = initialize ? !auto : foldedState.getBoolean(view);
             if (!decorating) {
                 decorating = true;
                 savedInitialize = initialize;
                 temporaryExpand = folded;
                 if (temporaryExpand && modelFolded != null) {
-                    savedModelFold = modelFolded.getBoolean(pin.get());
+                    savedModelFold = modelFolded.getBoolean(wrapper.get());
                 }
                 refreshFoldControl(view);
                 awaitingMeasure = true;
@@ -199,7 +209,7 @@ final class LivePinnedComment {
         } finally {
             initializeFold.setBoolean(view, initialize);
             setAutoExpand.invoke(view, auto);
-            if (foldedState != null) foldedState.setBoolean(view, folded);
+            foldedState.setBoolean(view, folded);
         }
         view.setText(new SpannableStringBuilder(value).append((CharSequence) suffix), TextView.BufferType.SPANNABLE);
         return origin() == value;
@@ -219,35 +229,35 @@ final class LivePinnedComment {
             view.post(afterMeasure);
         }
         CharSequence visible = view.getText();
-        if (expandedLimit == null || visible == checkedText) return;
+        if (visible == checkedText) return;
         checkedText = visible;
         if (visible.length() >= displayed.length()
                 && TextUtils.regionMatches(visible, 0, displayed, 0, displayed.length())) return;
-        if (Reflect.getBoolean(view, "LLLLLLL") || !Boolean.TRUE.equals(Reflect.call(view, "getCanFold"))) return;
-        // 13xV builds a shortened string even when expanded. TextView.maxLines
+        if (Reflect.getBoolean(view, "LLLLLLLZIL") || !Boolean.TRUE.equals(Reflect.call(view, "getCanFold"))) return;
+        // 0GHn builds a shortened string even when expanded. TextView.maxLines
         // cannot reveal the characters it already discarded.
         try {
             int limit = expandedLimit.getInt(view);
             if (limit <= 0) return;
-            // 13xV retains the uncropped layout separately. Leave one line for its suffix.
-            Object full = Reflect.get(view, "LLLLLL");
+            // 0GHn retains the uncropped layout separately. Leave one line for its suffix.
+            Object full = Reflect.get(view, "LLLLLLL");
             int needed = full instanceof Layout ? ((Layout) full).getLineCount() + 1 : limit + 3;
             if (needed <= limit || limit >= displayed.length()) return;
             if (limit != appliedLimit) originalLimit = limit;
             expandedLimit.setInt(view, needed);
             appliedLimit = needed;
-            Reflect.call(view, "LJJZZIII");
+            Reflect.call(view, "LJJLJ");
         } catch (IllegalAccessException | RuntimeException | LinkageError ignored) { }
     }
 
     private void finishNativeUpdate() {
         if (!decorating || !current() || origin() != decoratedOrigin) return;
         TextView view = body.get();
-        if (view == null || Reflect.getBoolean(view, "LLLLLLL")) return;
+        if (view == null || Reflect.getBoolean(view, "LLLLLLLZIL")) return;
         cancelNativeFold();
         if (savedModelFold != null && Boolean.TRUE.equals(Reflect.call(view, "getAutoExpand"))) {
             try {
-                modelFolded.setBoolean(pin.get(), savedModelFold);
+                modelFolded.setBoolean(wrapper.get(), savedModelFold);
             } catch (IllegalAccessException | RuntimeException | LinkageError ignored) { }
         }
         savedModelFold = null;
@@ -263,8 +273,8 @@ final class LivePinnedComment {
 
     private void cancelNativeFold() {
         Object owner = holder.get();
-        Object task = Reflect.call(owner, "Y5");
-        Object handler = Reflect.call(owner, "a6");
+        Object task = Reflect.call(owner, "B6");
+        Object handler = Reflect.call(owner, "C6");
         if (task instanceof Runnable && handler instanceof Handler) {
             ((Handler) handler).removeCallbacks((Runnable) task);
         }
@@ -288,7 +298,7 @@ final class LivePinnedComment {
             boolean auto = Boolean.TRUE.equals(Reflect.call(view, "getAutoExpand"));
             boolean restore = temporaryExpand && auto;
             boolean initialize = restore ? savedInitialize : initializeFold.getBoolean(view);
-            boolean folded = restore || (foldedState != null && foldedState.getBoolean(view));
+            boolean folded = restore || foldedState.getBoolean(view);
             if (current()) {
                 finishNativeUpdate();
                 refreshFoldControl(view);

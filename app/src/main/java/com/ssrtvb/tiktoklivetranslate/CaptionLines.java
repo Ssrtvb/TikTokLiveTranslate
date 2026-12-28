@@ -15,6 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
+import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionStyle;
 
 /** The room and the appearance preview render a caption with the same typography and spacing. */
 @android.annotation.SuppressLint("ViewConstructor")
@@ -26,14 +27,14 @@ final class CaptionLines extends LinearLayout {
     private final float density;
     final TextView name, source, target;
     private final WaitingDots dots;
-    private final boolean centered;
+    private final boolean live;
 
-    CaptionLines(Context context, boolean centered) {
+    CaptionLines(Context context, boolean live) {
         super(context);
-        this.centered = centered;
+        this.live = live;
         density = getResources().getDisplayMetrics().density;
         setOrientation(VERTICAL);
-        setPadding(dp(14), dp(centered ? 8 : 2), dp(centered ? 14 : 20), dp(centered ? 9 : 10));
+        setPadding(dp(14), dp(live ? 8 : 2), dp(live ? 14 : 20), dp(live ? 9 : 10));
         name = line();
         name.setSingleLine();
         name.setEllipsize(TextUtils.TruncateAt.END);
@@ -60,30 +61,32 @@ final class CaptionLines extends LinearLayout {
         TextView text = new TextView(getContext());
         text.setIncludeFontPadding(false);
         text.setTextDirection(TEXT_DIRECTION_FIRST_STRONG);
-        text.setGravity(centered ? Gravity.CENTER : Gravity.START);
+        text.setGravity(live ? Gravity.CENTER : Gravity.START);
         text.setLineSpacing(1.5f * density, 1f);
         addView(text, new LayoutParams(-1, -2));
         return text;
     }
 
     void status(CaptionOptions options, String title) {
+        CaptionStyle appearance = live ? options.live : options.history;
         name.setVisibility(GONE);
         target.setVisibility(GONE);
         dots.setVisibility(GONE);
-        style(source, title, 13, Color.parseColor(options.sourceColor), false, options.shadow);
+        style(source, title, 13, Color.parseColor(appearance.sourceColor), false, appearance.shadow);
     }
 
     void bind(CaptionOptions options, String speaker, int speakerColor, String original,
               String translation, boolean waiting) {
+        CaptionStyle appearance = live ? options.live : options.history;
         boolean single = CaptionOptions.ORIGINAL.equals(options.mode);
         boolean showSource = !CaptionOptions.TRANSLATED.equals(options.mode);
-        style(name, speaker, 12, speakerColor, true, options.shadow);
-        style(source, showSource ? original : null, single ? options.targetSize : options.sourceSize,
-                Color.parseColor(single ? options.targetColor : options.sourceColor), single && options.medium, options.shadow);
+        style(name, speaker, 12, speakerColor, true, appearance.shadow);
+        style(source, showSource ? original : null, single ? appearance.targetSize : appearance.sourceSize,
+                Color.parseColor(single ? appearance.targetColor : appearance.sourceColor), single && appearance.medium, appearance.shadow);
         target.setPadding(0, showSource ? dp(3) : 0, 0, 0);
-        style(target, single ? null : translation, options.targetSize, Color.parseColor(options.targetColor),
-                options.medium, options.shadow);
-        dots.setVisibility(waiting && !single && !centered ? VISIBLE : GONE);
+        style(target, single ? null : translation, appearance.targetSize, Color.parseColor(appearance.targetColor),
+                appearance.medium, appearance.shadow);
+        dots.setVisibility(waiting && !single && !live ? VISIBLE : GONE);
     }
 
     private void style(TextView view, String value, int size, int color, boolean medium, boolean shadow) {

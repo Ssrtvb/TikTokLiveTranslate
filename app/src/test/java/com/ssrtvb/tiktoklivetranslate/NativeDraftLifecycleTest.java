@@ -1,5 +1,9 @@
 package com.ssrtvb.tiktoklivetranslate;
 
+import android.content.DialogInterface;
+import android.os.Bundle;
+import android.view.View;
+
 import org.junit.Test;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -7,6 +11,26 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 public class NativeDraftLifecycleTest {
+    @Test public void lifecycleHooksMatchThe48_3_3CallbacksAndExactSignatures() throws Exception {
+        assertTrue(NativeDraftCallbacks.restores(
+                LifecycleCallbacks.class.getDeclaredMethod("onViewCreated", View.class, Bundle.class)));
+        assertTrue(NativeDraftCallbacks.closes(
+                LifecycleCallbacks.class.getDeclaredMethod("onDestroyView")));
+        assertTrue(NativeDraftCallbacks.closes(
+                LifecycleCallbacks.class.getDeclaredMethod("onDismiss", DialogInterface.class)));
+
+        assertFalse(NativeDraftCallbacks.restores(
+                LifecycleCallbacks.class.getDeclaredMethod("onViewCreated", View.class)));
+        assertFalse(NativeDraftCallbacks.restores(
+                LifecycleCallbacks.class.getDeclaredMethod("onDismiss", DialogInterface.class)));
+        assertFalse(NativeDraftCallbacks.closes(
+                LifecycleCallbacks.class.getDeclaredMethod("onDestroyView", Object.class)));
+        assertFalse(NativeDraftCallbacks.closes(
+                LifecycleCallbacks.class.getDeclaredMethod("onDismiss")));
+        assertFalse(NativeDraftCallbacks.closes(
+                NonVoidLifecycleCallback.class.getDeclaredMethod("onDismiss", DialogInterface.class)));
+    }
+
     @Test public void earlyFailureLeavesTheOriginalAvailableToRestore() {
         DraftRestorationStore<Void> store = original();
         NativeDraftLifecycle<Runnable> lifecycle = new NativeDraftLifecycle<>();
@@ -100,4 +124,17 @@ public class NativeDraftLifecycleTest {
     }
 
     private static final class Submitted { }
+
+    private static final class LifecycleCallbacks {
+        private void onViewCreated(View view, Bundle state) { }
+        private void onViewCreated(View view) { }
+        private void onDestroyView() { }
+        private void onDestroyView(Object argument) { }
+        private void onDismiss(DialogInterface dialog) { }
+        private void onDismiss() { }
+    }
+
+    private static final class NonVoidLifecycleCallback {
+        private int onDismiss(DialogInterface dialog) { return 0; }
+    }
 }

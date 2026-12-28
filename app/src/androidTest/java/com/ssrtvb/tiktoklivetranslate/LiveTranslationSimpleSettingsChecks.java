@@ -6,7 +6,6 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.content.res.Resources;
-import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -17,8 +16,6 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.TextView;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -497,12 +494,8 @@ final class LiveTranslationSimpleSettingsChecks {
     private void screenshot(String suffix) throws Exception {
         instrumentation.waitForIdleSync();
         SystemClock.sleep(150);
-        Bitmap bitmap = instrumentation.getUiAutomation().takeScreenshot();
-        check(bitmap != null, "English larger-font screenshot is available");
-        try (FileOutputStream output = new FileOutputStream(new File(instrumentation.getTargetContext().getExternalFilesDir(null),
-                "live-settings-english-large-" + suffix + ".png"))) {
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output), "English screenshot is written");
-        } finally { bitmap.recycle(); }
+        ((LiveTranslationInstrumentation) instrumentation).captureScreenshot(
+                "live-settings-english-large-" + suffix + ".png");
     }
     private void await(Callable<Boolean> condition) throws Exception {
         long deadline = SystemClock.uptimeMillis() + 8000;

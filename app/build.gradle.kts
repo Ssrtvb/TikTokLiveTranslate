@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Base64
 import java.util.Properties
 import org.gradle.api.tasks.testing.Test
@@ -8,8 +9,9 @@ plugins {
 
 // Keep release credentials outside the checkout. Without this environment variable,
 // assembleRelease produces an unsigned APK that the builder can sign separately.
-val releaseSigning = System.getenv("TLT_SIGNING_PROPERTIES")?.let { path ->
-    Properties().apply { file(path).inputStream().use { load(it) } }
+val releaseSigningPropertiesFile = System.getenv("TLT_SIGNING_PROPERTIES")?.let { File(it).absoluteFile }
+val releaseSigning = releaseSigningPropertiesFile?.let { propertiesFile ->
+    Properties().apply { propertiesFile.inputStream().use { load(it) } }
 }
 
 android {
@@ -20,8 +22,8 @@ android {
         applicationId = "com.ssrtvb.tiktoklivetranslate"
         minSdk = 27
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.2.3"
+        versionCode = 17
+        versionName = "1.2.4"
 
         // The injected module runs with TikTok's resources. Keep the short synthetic
         // “Hello everyone” sample in the module DEX so both loaders can run the probe.
@@ -40,7 +42,9 @@ android {
     signingConfigs {
         if (releaseSigning != null) {
             create("official") {
-                storeFile = file(requireNotNull(releaseSigning.getProperty("storeFile")))
+                storeFile = requireNotNull(releaseSigningPropertiesFile).parentFile.resolve(
+                    requireNotNull(releaseSigning.getProperty("storeFile"))
+                )
                 storePassword = requireNotNull(releaseSigning.getProperty("storePassword"))
                 keyAlias = requireNotNull(releaseSigning.getProperty("keyAlias"))
                 keyPassword = requireNotNull(releaseSigning.getProperty("keyPassword"))
@@ -48,6 +52,9 @@ android {
         }
     }
     buildTypes {
+        getByName("debug") {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

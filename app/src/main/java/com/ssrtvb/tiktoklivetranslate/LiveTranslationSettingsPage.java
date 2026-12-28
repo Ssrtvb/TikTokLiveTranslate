@@ -1,6 +1,7 @@
 package com.ssrtvb.tiktoklivetranslate;
 
 import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
+import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionStyle;
 
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -391,8 +392,8 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         ui.header(page, t("使用帮助", "Help"));
         String help = t("字幕操作说明", "Using captions");
         navigation(ui.card(page), help, () -> ui.showInfo(help, t(
-                "开启后，直播音频片段会发送到所选语音识别服务。字幕目标语言跟随评论翻译。\n\n点字幕或淡色 CC 回看，点底部下箭头回到最新字幕。点减号收起，点 CC 恢复。\n\n实时字幕、历史框和 CC 共用位置。长按拖动字幕，或直接拖动顶部横条、CC。拖动右下角调整大小，双击横条恢复默认位置和大小。",
-                "Audio clips go to the selected speech service. Captions use the comment language.\n\nTap captions or the faded CC to review history. Tap the down arrow to return to the latest caption. Tap minus to minimize and CC to resume.\n\nCaptions, history and CC share a position. Hold and drag captions, or drag the top handle or CC directly. Drag the bottom corner to resize. Double-tap the handle to reset position and size.")));
+                "开启后，直播音频片段会发送到所选语音识别服务。字幕目标语言跟随评论翻译。\n\n点字幕或淡色 CC 回看，点底部下箭头回到最新字幕。点减号收起，点 CC 恢复。\n\n实时字幕、历史框和 CC 共用位置。长按拖动字幕，或直接拖动顶部横条、CC。拖动右下角调整大小。",
+                "Audio clips go to the selected speech service. Captions use the comment language.\n\nTap captions or the faded CC to review history. Tap the down arrow to return to the latest caption. Tap minus to minimize and CC to resume.\n\nCaptions, history and CC share a position. Hold and drag captions, or drag the top handle or CC directly. Drag the bottom corner to resize.")));
         ui.openPage(t("直播音频字幕", "LIVE captions"), page);
     }
 
@@ -509,7 +510,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         private final CaptionLines older = new CaptionLines(activity, false);
         private final CaptionLines latest = new CaptionLines(activity, false);
         private final TextView liveTab, historyTab;
-        private final Toggle medium, shadow;
+        private final LinearLayout liveFields, historyFields;
         private boolean history;
 
         CaptionStylePage() {
@@ -534,47 +535,57 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             sample.addView(latest);
             older.setAlpha(CaptionLines.HISTORY_ALPHA);
 
-            boolean bilingual = CaptionOptions.BOTH.equals(AiTranslationSettings.captions().mode);
-            boolean transcript = CaptionOptions.ORIGINAL.equals(AiTranslationSettings.captions().mode);
-            LinearLayout fields = ui.card(this);
-            if (bilingual) {
-                number(fields, t("原文字号", "Transcript size"), "source_size", 10, 24, " sp",
-                        new int[]{10, 12, 13, 14, 16, 18, 20, 24}, () -> AiTranslationSettings.captions().sourceSize);
-                color(fields, t("原文颜色", "Transcript color"), "source_color", CaptionOptions.SOURCE_COLOR,
-                        () -> AiTranslationSettings.captions().sourceColor);
-            }
-            number(fields, transcript ? t("字幕字号", "Caption size") : t("译文字号", "Translation size"),
-                    "target_size", 10, 30, " sp", new int[]{12, 14, 15, 16, 17, 18, 20, 22, 24, 30},
-                    () -> AiTranslationSettings.captions().targetSize);
-            color(fields, transcript ? t("字幕颜色", "Caption color") : t("译文颜色", "Translation color"),
-                    "target_color", CaptionOptions.TARGET_COLOR, () -> AiTranslationSettings.captions().targetColor);
-            medium = ui.toggle(fields, transcript ? t("字幕加粗", "Bold captions") : t("译文加粗", "Bold translations"),
-                    null, () -> AiTranslationSettings.captions().medium,
-                    value -> save(() -> AiTranslationSettings.setCaptionOption("medium", value)));
-            shadow = ui.toggle(fields, t("文字阴影", "Text shadow"), null, () -> AiTranslationSettings.captions().shadow,
-                    value -> save(() -> AiTranslationSettings.setCaptionOption("shadow", value)));
-            ui.header(this, t("背景", "Background"));
-            LinearLayout backgrounds = ui.card(this);
-            int[] percentages = {0, 15, 30, 50, 55, 70, 78, 85, 100};
-            number(backgrounds, t("实时字幕不透明度", "Live caption opacity"), "opacity", 0, 100, "%",
-                    percentages, () -> AiTranslationSettings.captions().opacity);
-            number(backgrounds, t("历史字幕不透明度", "History opacity"), "history_opacity", 0, 100, "%",
-                    percentages, () -> AiTranslationSettings.captions().historyOpacity);
-            ui.header(this, t("显示与记录", "Display and history"));
-            LinearLayout other = ui.card(this);
-            number(other, t("字幕消失时间", "Hide captions after"), "seconds", 1, 60, t(" 秒", " s"),
-                    new int[]{2, 3, 5, 8, 10, 15}, () -> AiTranslationSettings.captions().seconds);
-            number(other, t("历史字幕数量", "Caption history"), "limit", 50, 1000, t(" 条", " lines"),
-                    new int[]{50, 100, 200, 500, 1000}, () -> AiTranslationSettings.captions().limit);
+            liveFields = styleFields(false);
+            historyFields = styleFields(true);
             ui.header(this, t("重置", "Reset"));
             LinearLayout reset = ui.card(this);
             navigation(reset, t("恢复默认样式", "Reset style"), () -> {
-                if (save(AiTranslationSettings::resetCaptionStyle)) toast(t("已恢复默认样式", "Style reset"));
+                if (save(() -> AiTranslationSettings.resetCaptionStyle(history))) {
+                    toast(history ? t("已恢复历史记录样式", "History style reset") : t("已恢复实时字幕样式", "Live style reset"));
+                }
             });
-            navigation(reset, t("恢复默认位置和大小", "Reset position and size"), () -> {
-                LiveCaptionPanel.resetGeometry(activity);
-                toast(t("已恢复默认位置和大小", "Position and size reset"));
+        }
+
+        private LinearLayout styleFields(boolean expanded) {
+            LinearLayout group = ui.column();
+            addView(group, new LayoutParams(-1, -2));
+            java.util.function.Supplier<CaptionStyle> style = () -> AiTranslationSettings.captions().style(expanded);
+            String prefix = style.get().prefix;
+            String mode = AiTranslationSettings.captions().mode;
+            boolean transcript = CaptionOptions.ORIGINAL.equals(mode);
+            LinearLayout fields = ui.card(group);
+            if (CaptionOptions.BOTH.equals(mode)) {
+                number(fields, t("原文字号", "Transcript size"), prefix + "source_size", 10, 24, " sp",
+                        new int[]{10, 12, 13, 14, 16, 18, 20, 24}, () -> style.get().sourceSize);
+                color(fields, t("原文颜色", "Transcript color"), prefix + "source_color", CaptionStyle.SOURCE_COLOR,
+                        () -> style.get().sourceColor);
+            }
+            number(fields, transcript ? t("字幕字号", "Caption size") : t("译文字号", "Translation size"),
+                    prefix + "target_size", 10, 30, " sp", new int[]{12, 14, 15, 16, 17, 18, 20, 22, 24, 30},
+                    () -> style.get().targetSize);
+            color(fields, transcript ? t("字幕颜色", "Caption color") : t("译文颜色", "Translation color"),
+                    prefix + "target_color", CaptionStyle.TARGET_COLOR, () -> style.get().targetColor);
+            Toggle medium = ui.toggle(fields, transcript ? t("字幕加粗", "Bold captions") : t("译文加粗", "Bold translations"),
+                    null, () -> style.get().medium,
+                    value -> save(() -> AiTranslationSettings.setCaptionOption(prefix + "medium", value)));
+            Toggle shadow = ui.toggle(fields, t("文字阴影", "Text shadow"), null, () -> style.get().shadow,
+                    value -> save(() -> AiTranslationSettings.setCaptionOption(prefix + "shadow", value)));
+            updates.add(() -> {
+                sync(medium, style.get().medium);
+                sync(shadow, style.get().shadow);
             });
+            ui.header(group, t("显示", "Display"));
+            LinearLayout display = ui.card(group);
+            number(display, t("背景不透明度", "Background opacity"), prefix + "opacity", 0, 100, "%",
+                    new int[]{0, 15, 30, 50, 55, 70, 78, 85, 100}, () -> style.get().opacity);
+            if (expanded) {
+                number(display, t("历史字幕数量", "Caption history"), "limit", 50, 1000, t(" 条", " lines"),
+                        new int[]{50, 100, 200, 500, 1000}, () -> AiTranslationSettings.captions().limit);
+            } else {
+                number(display, t("字幕消失时间", "Hide captions after"), "seconds", 1, 60, t(" 秒", " s"),
+                        new int[]{2, 3, 5, 8, 10, 15}, () -> AiTranslationSettings.captions().seconds);
+            }
+            return group;
         }
 
         private TextView tab(LinearLayout tabs, String title, boolean expanded) {
@@ -583,13 +594,15 @@ final class LiveTranslationSettingsPage extends LinearLayout {
             tab.setTextSize(14);
             tab.setGravity(Gravity.CENTER);
             tab.setMinHeight(dp(38));
-            tab.setOnClickListener(Safe.click("settings", v -> showSample(expanded)));
+            tab.setOnClickListener(Safe.click("settings", v -> selectStyle(expanded)));
             tabs.addView(tab, new LayoutParams(0, -2, 1));
             return tab;
         }
 
-        private void showSample(boolean expanded) {
+        private void selectStyle(boolean expanded) {
             history = expanded;
+            liveFields.setVisibility(history ? GONE : VISIBLE);
+            historyFields.setVisibility(history ? VISIBLE : GONE);
             for (TextView tab : new TextView[]{liveTab, historyTab}) {
                 boolean selected = (tab == historyTab) == expanded;
                 tab.setSelected(selected);
@@ -598,7 +611,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
                 tab.setTypeface(selected ? Fonts.semibold(activity) : Fonts.regular(activity));
             }
             CaptionOptions options = AiTranslationSettings.captions();
-            sample.setBackground(CaptionLines.background(activity, history ? options.historyOpacity : options.opacity));
+            sample.setBackground(CaptionLines.background(activity, options.style(history).opacity));
             sample.setPadding(0, history ? dp(10) : 0, 0, 0);
             live.setVisibility(history ? GONE : VISIBLE);
             older.setVisibility(history ? VISIBLE : GONE);
@@ -614,17 +627,12 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
         @Override void refresh() {
             super.refresh();
-            CaptionOptions options = AiTranslationSettings.captions();
-            sync(medium, options.medium);
-            sync(shadow, options.shadow);
-            showSample(history);
+            selectStyle(history);
         }
 
         private void number(LinearLayout fields, String title, String key, int min, int max, String unit,
                             int[] choices, java.util.function.IntSupplier current) {
             option(fields, title, () -> {
-                if ("opacity".equals(key)) showSample(false);
-                if ("history_opacity".equals(key)) showSample(true);
                 String[] values = new String[choices.length + 1];
                 String[] names = new String[values.length];
                 for (int i = 0; i < choices.length; i++) {
@@ -905,7 +913,9 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         preview.setLayoutParams(previewParams);
         LinearLayout fields = ui.card(page);
         ui.header(fields, title);
-        EditText hex = addColorControls(fields, current, fallback, preview::setTextColor, null);
+        // Captions store the resolved HEX, but the picker represents Default with an empty override.
+        String override = current.equals(fallback) ? "" : current;
+        EditText hex = addColorControls(fields, override, fallback, preview::setTextColor, null);
         ui.button(page, t("保存", "Save"), () -> {
             String normalized;
             try { normalized = TranslationAppearance.normalizeColor(hex.getText().toString()); }

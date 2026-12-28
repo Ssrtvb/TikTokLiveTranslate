@@ -2,7 +2,6 @@ package com.ssrtvb.tiktoklivetranslate;
 
 import android.app.Instrumentation;
 import android.content.Intent;
-import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -22,8 +21,6 @@ import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -691,16 +688,49 @@ final class LiveTranslationSettingsChecks {
                 click(page(), "显示模式");
                 click(nativeSheet(), "仅显示译文");
                 check(AiTranslationSettings.translateCaptions(), "translation only uses the selected model");
+                click(page(), "字幕外观");
+                onlyText(page(), "译文字号");
+                check(textViews(page(), "原文字号", true).isEmpty(), "translation only hides the transcript style");
+                activity.translationUi().closePage();
                 click(page(), "显示模式");
                 click(nativeSheet(), "双语字幕");
-                click(page(), "字幕外观");
                 AiTranslationSettings.resetCaptionStyle();
+                click(page(), "字幕外观");
             });
             screenshot("caption-appearance");
             ui(() -> {
-                check(onlyText(page(), "实时字幕").isSelected(), "live sample is selected first");
+                check(onlyText(page(), "实时字幕").isSelected(), "live style is selected first");
+                onlyText(page(), "字幕消失时间");
+                check(textViews(page(), "历史字幕数量", true).isEmpty(), "history limit stays on the history tab");
+                click(page(), "原文颜色");
+                check(onlyText(page(), "默认").isSelected(), "live transcript default color stays selected when reopened");
+                activity.translationUi().closePage();
+                click(page(), "译文颜色");
+                check(onlyText(page(), "默认").isSelected(), "live translation default color stays selected when reopened");
+                activity.translationUi().closePage();
+                click(page(), "背景不透明度");
+                click(nativeSheet(), "30%");
+                click(page(), "译文加粗");
+                check(!AiTranslationSettings.captions().live.medium, "live weight is saved");
                 click(page(), "历史记录");
                 onlyText(page(), "Emma");
+                onlyText(page(), "历史字幕数量");
+                onlyText(page(), "78%");
+                check(textViews(page(), "字幕消失时间", true).isEmpty(), "history has no hide timer");
+                check(first(clickable(onlyText(page(), "译文加粗")), Toggle.class).checked(), "history keeps its weight");
+                click(page(), "译文字号");
+                click(nativeSheet(), "20 sp");
+                click(page(), "译文颜色");
+                click(page(), "薄荷绿");
+                click(page(), "保存");
+                click(page(), "文字阴影");
+                click(page(), "背景不透明度");
+                click(nativeSheet(), "85%");
+                TextView older = onlyText(page(), "大家好！");
+                TextView latest = onlyText(page(), "欢迎来到我的直播间！");
+                equal(0xff76e4bc, older.getCurrentTextColor(), "older row uses history color");
+                equal(0xff76e4bc, latest.getCurrentTextColor(), "latest expanded row uses history color");
+                check(older.getTextSize() == latest.getTextSize(), "history rows use the same size");
             });
             screenshot("caption-history-preview");
             ScrollView appearance = uiValue(() -> first(page(), ScrollView.class));
@@ -708,26 +738,37 @@ final class LiveTranslationSettingsChecks {
             screenshot("caption-history-scrolled");
             ui(() -> {
                 appearance.scrollTo(0, 0);
+                float expandedSize = onlyText(page(), "欢迎来到我的直播间！").getTextSize();
                 click(page(), "实时字幕");
+                onlyText(page(), "30%");
+                onlyText(page(), "15 sp");
                 TextView translated = onlyText(page(), "欢迎来到我的直播间！");
-                android.graphics.Typeface previous = translated.getTypeface();
-                click(page(), "译文加粗");
-                check(!AiTranslationSettings.captions().medium && translated.getTypeface() != previous,
-                        "weight change updates the preview immediately");
-                click(page(), "实时字幕不透明度");
-                click(nativeSheet(), "50%");
+                check(translated.getTextSize() < expandedSize, "live size is independent");
+                equal(0xffffffff, translated.getCurrentTextColor(), "live color is independent");
+                check(AiTranslationSettings.captions().live.shadow && !AiTranslationSettings.captions().history.shadow,
+                        "shadow is independent");
+                activity.translationUi().closePage();
+                click(page(), "字幕外观");
+                onlyText(page(), "30%");
                 click(page(), "历史记录");
-                onlyText(page(), "Emma");
-                click(page(), "历史字幕不透明度");
-                click(nativeSheet(), "85%");
-                equal(50, AiTranslationSettings.captions().opacity, "history does not change live opacity");
-                equal(85, AiTranslationSettings.captions().historyOpacity, "separate history opacity");
+                onlyText(page(), "85%");
+                onlyText(page(), "20 sp");
                 click(page(), "恢复默认样式");
-                equal(55, AiTranslationSettings.captions().opacity, "live reset");
-                equal(78, AiTranslationSettings.captions().historyOpacity, "history reset");
                 onlyText(page(), "78%");
-                check(onlyText(page(), "历史记录").isSelected() && AiTranslationSettings.captions().medium,
-                        "style reset keeps the selected sample and restores weight");
+                onlyText(page(), "15 sp");
+                check(onlyText(page(), "历史记录").isSelected(), "reset stays on the history tab");
+                click(page(), "原文颜色");
+                check(onlyText(page(), "默认").isSelected(), "history transcript default color stays selected when reopened");
+                activity.translationUi().closePage();
+                click(page(), "译文颜色");
+                check(onlyText(page(), "默认").isSelected(), "history translation default color stays selected when reopened");
+                activity.translationUi().closePage();
+                click(page(), "实时字幕");
+                onlyText(page(), "30%");
+                check(!AiTranslationSettings.captions().live.medium, "history reset keeps live weight");
+                click(page(), "恢复默认样式");
+                onlyText(page(), "55%");
+                check(AiTranslationSettings.captions().live.medium, "live reset restores live weight");
             });
             ui(() -> {
                 activity.translationUi().closePage();
@@ -1727,15 +1768,8 @@ final class LiveTranslationSettingsChecks {
         // Insets and text can update before SurfaceFlinger presents the new frame.
         // Allow the system keyboard animation to finish for reviewable screenshots.
         SystemClock.sleep(400);
-        Bitmap bitmap = instrumentation.getUiAutomation().takeScreenshot();
-        check(bitmap != null, "settings screenshot is available");
-        File file = new File(instrumentation.getTargetContext().getExternalFilesDir(null),
+        ((LiveTranslationInstrumentation) instrumentation).captureScreenshot(
                 "live-settings-" + (dark ? "dark-" : "light-") + state + ".png");
-        try (FileOutputStream output = new FileOutputStream(file)) {
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output), "settings screenshot is saved");
-        } finally {
-            bitmap.recycle();
-        }
     }
 
     private void configurationSaveAndCancel() throws Exception {

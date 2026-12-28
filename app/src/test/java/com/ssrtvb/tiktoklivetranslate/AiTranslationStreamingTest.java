@@ -536,7 +536,6 @@ public class AiTranslationStreamingTest {
                 String masked = userText(protocol, new JSONObject(request.body));
                 Matcher mention = MENTION.matcher(masked);
                 assertTrue(mention.find());
-                String token = mention.group();
                 assertFalse(mention.find());
                 assertTrue(masked.contains("apple@orange.com"));
                 assertFalse(masked.contains("@alice"));

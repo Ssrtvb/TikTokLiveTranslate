@@ -144,7 +144,7 @@ final class LiveCommentIdentity {
         }
 
         static CurrentAccount find(ClassLoader loader) throws ClassNotFoundException {
-            // TikTok 47.7.3: UserService.getInstance().user(): X.0JWF, getCurrentUserId(): long.
+            // TikTok 48.3.3: UserService.getInstance().user() exposes getCurrentUserId().
             Class<?> service = Class.forName(USER_SERVICE, false, loader);
             Access instance = method(service, "getInstance", true);
             Access user = method(service, "user", false);
