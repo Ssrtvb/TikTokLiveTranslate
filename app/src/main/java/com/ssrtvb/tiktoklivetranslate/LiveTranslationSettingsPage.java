@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -103,6 +104,7 @@ final class LiveTranslationSettingsPage extends LinearLayout {
 
         ui.header(this, t("其他", "Other"));
         LinearLayout other = ui.card(this);
+        navigation(other, t("功能状态", "Feature status"), () -> showFeatureStatus(FeatureStatus.snapshot()));
         navigation(other, t("备份与恢复", "Backup and restore"), this::editBackup);
         navigation(other, t("关于", "About"), this::editAbout).setText(BuildConfig.VERSION_NAME);
         refresh();
@@ -1400,6 +1402,79 @@ final class LiveTranslationSettingsPage extends LinearLayout {
         navigation(about, t("项目 GitHub", "Project GitHub"), this::openGitHub);
 
         ui.openPage(t("关于", "About"), page);
+    }
+
+    void showFeatureStatus(Map<FeatureStatus, FeatureStatus.Evidence> results) {
+        LinearLayout page = ui.column();
+        String host = activity.getPackageName();
+        try {
+            host += " " + activity.getPackageManager().getPackageInfo(host, 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) { }
+        if (Module.targets(activity.getPackageName())) host = host.replace(activity.getPackageName(), "TikTok");
+        else host = "Debug";
+        note(page, host + " · " + t("模块 ", "Module ") + BuildConfig.VERSION_NAME);
+        LinearLayout card = ui.card(page);
+        for (FeatureStatus.Group group : FeatureStatus.Group.values()) {
+            FeatureStatus issue = group.issue(results);
+            String reason = issue == null ? null : statusReason(issue, results.get(issue));
+            statusRow(card, t(group.zh, group.en), group.state(results), reason);
+        }
+        ui.openPage(t("功能状态", "Feature status"), page);
+    }
+
+    private String statusReason(FeatureStatus issue, FeatureStatus.Evidence evidence) {
+        switch (issue) {
+            case CHAT: return t("无法读取普通评论", "Unable to read comments");
+            case PIN: return t("置顶评论翻译不可用", "Pinned comments can't be translated");
+            case COMPOSER: return t("无法连接直播输入框", "Unable to access the comment editor");
+            case DRAFT:
+                return evidence == FeatureStatus.Evidence.NO_SEND
+                        ? t("无法确认草稿是否已发送", "Unable to confirm when a draft is sent")
+                        : t("草稿恢复不可用", "Draft restoration unavailable");
+            case STREAM:
+                if (evidence == FeatureStatus.Evidence.NO_STREAM) {
+                    return t("当前直播间暂无可用音轨", "No audio track available in this room");
+                }
+                if (evidence == FeatureStatus.Evidence.AMBIGUOUS) {
+                    return t("无法确定当前直播音轨", "Unable to identify the current audio track");
+                }
+                return t("无法获取直播间音频", "Unable to access LIVE audio");
+            case SPEAKER: return t("说话人识别受限", "Speaker detection is limited");
+            case GUEST: return t("部分嘉宾暂用麦位代号", "Some guests are shown by seat");
+            default: return t("字幕显示不可用", "Caption display unavailable");
+        }
+    }
+
+    private void statusRow(LinearLayout card, String title, FeatureStatus.State state, String reason) {
+        LinearLayout row = ui.row(card);
+        row.setClickable(false);
+        row.setFocusable(false);
+        row.setBackground(null);
+        ui.texts(row, title, reason);
+        TextView value = new TextView(activity);
+        value.setText(t(state.zh, state.en));
+        value.setTypeface(Fonts.regular(activity));
+        value.setFontVariationSettings("'wght' 500");
+        value.setTextSize(13);
+        value.setIncludeFontPadding(false);
+        value.setGravity(Gravity.CENTER);
+        value.setMinHeight(dp(25));
+        int color;
+        switch (state) {
+            case READY: color = palette.dark ? 0xff82baff : 0xff1d5fba; break;
+            case OK: color = palette.dark ? 0xff5dd5a0 : 0xff08764b; break;
+            case LIMITED: color = palette.dark ? 0xffffbe61 : 0xff975400; break;
+            case MISSING: color = palette.dark ? 0xffff858b : 0xffb52b38; break;
+            default: color = palette.dark ? 0xffa2a6af : 0xff696d76; break;
+        }
+        value.setTextColor(color);
+        GradientDrawable badge = ModSettingsActivity.rounded(color, dp(7));
+        badge.setAlpha(Math.round(255 * 0.09f));
+        value.setBackground(badge);
+        value.setPadding(dp(9), dp(3), dp(9), dp(3));
+        LayoutParams params = new LayoutParams(-2, -2);
+        params.setMarginStart(dp(12));
+        row.addView(value, params);
     }
 
     private void editBackup() {

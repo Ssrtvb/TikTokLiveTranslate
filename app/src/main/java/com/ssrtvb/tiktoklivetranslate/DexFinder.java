@@ -72,7 +72,7 @@ final class DexFinder {
     }
 
     /** Methods whose code contains a const-string of {@code literal}. */
-    private List<Hit> methodsUsing(String literal) {
+    List<Hit> methodsUsing(String literal) {
         List<Hit> hits = new ArrayList<>();
         for (ByteBuffer dex : dexes) {
             int index = findString(dex, literal);

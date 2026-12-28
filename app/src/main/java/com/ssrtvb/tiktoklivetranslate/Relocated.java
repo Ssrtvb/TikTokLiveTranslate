@@ -23,6 +23,7 @@ final class Relocated {
     private static DexFinder finder;
     private static File store, scratch;
     private static String build;
+    private static List<String> sources;
 
     private Relocated() { }
 
@@ -45,9 +46,6 @@ final class Relocated {
 
     private static synchronized String locate(String name, ClassLoader loader) {
         String known = FOUND.get(name);
-        if (known != null) return known;
-        load(loader);
-        known = FOUND.get(name);
         if (known != null) return known;
         String result = NONE;
         String simple = name.substring(name.lastIndexOf('.') + 1);
@@ -96,7 +94,7 @@ final class Relocated {
 
     private static DexFinder finder(ClassLoader loader) {
         if (finder == null) {
-            finder = new DexFinder(new ArrayList<>(codePaths(loader)), scratch);
+            finder = new DexFinder(sources == null ? new ArrayList<>(codePaths(loader)) : sources, scratch);
         }
         return finder;
     }
@@ -121,12 +119,12 @@ final class Relocated {
 
     // ---- per-build store -----------------------------------------------------------------
 
-    private static void load(ClassLoader loader) {
-        if (store == null || build != null) return;
-        Set<String> paths = codePaths(loader);
-        if (paths.isEmpty()) return;
-        File apk = new File(paths.iterator().next());
-        build = apk.getPath() + ":" + apk.lastModified();
+    static synchronized void useBuild(String fingerprint, Set<String> paths) {
+        if (fingerprint.equals(build)) return;
+        build = fingerprint;
+        sources = new ArrayList<>(paths);
+        finder = null;
+        FOUND.clear();
         try {
             if (!store.isFile()) return;
             List<String> lines = java.nio.file.Files.readAllLines(store.toPath(), StandardCharsets.UTF_8);

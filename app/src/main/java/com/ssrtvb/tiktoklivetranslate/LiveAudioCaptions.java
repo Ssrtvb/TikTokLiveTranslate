@@ -17,7 +17,11 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /** Reads AAC from the confirmed LIVE room's own FLV pull and renders bilingual captions in-app. */
 final class LiveAudioCaptions {
@@ -117,12 +121,12 @@ final class LiveAudioCaptions {
             old = current;
             if (old != null && old.matches(activity, fragment, roomId, stream, identity) && !old.cancelled) {
                 old.pipeline.setConcurrency(AiTranslationSettings.concurrency());
-                old.speakers.roster(Reflect.get(fragment, "LLJJJJJIL"));
+                old.speakers.roster(currentRoom(fragment, roomId));
                 if (old.panel != null) old.panel.refresh();
                 return;
             }
             next = new Session(activity, fragment, roomId, stream, identity, speech, translation, target, options);
-            next.speakers.roster(Reflect.get(fragment, "LLJJJJJIL"));
+            next.speakers.roster(currentRoom(fragment, roomId));
             current = next;
         }
         stop(old);
@@ -155,22 +159,48 @@ final class LiveAudioCaptions {
         reconcile(activity, fragment, session.roomId);
     }
 
-    /** Uses only the Room attached to this confirmed fragment, never a globally cached/preloaded room. */
-    private static String currentRoomStream(Object fragment, long expectedRoomId) {
-        if (fragment == null) return null;
+    static java.lang.reflect.Field roomField(Class<?> fragment) {
+        return HostFields.typed(fragment, "LLJJJJJIL", type -> ROOM_MODEL.equals(type.getName()));
+    }
+
+    private static Object currentRoom(Object fragment, long expectedRoomId) {
+        if (fragment == null || expectedRoomId <= 0) return null;
         Object visibleId = Reflect.call(fragment, "getRoomId");
         if (!(visibleId instanceof Number) || ((Number) visibleId).longValue() != expectedRoomId) return null;
-        Object room = Reflect.get(fragment, "LLJJJJJIL");
-        if (room == null || !ROOM_MODEL.equals(room.getClass().getName())) return null;
-        Object roomId = Reflect.call(room, "getId");
-        if (roomId instanceof Number && ((Number) roomId).longValue() != expectedRoomId) return null;
-        return validFlv(Reflect.get(fragment, "LLJLIL"));
+        java.lang.reflect.Field field = roomField(fragment.getClass());
+        Object room = HostFields.read(field, fragment);
+        if (room == null) {
+            if (field == null) FeatureStatus.STREAM.problem(FeatureStatus.Evidence.NO_FIELDS);
+            return null;
+        }
+        Object id = Reflect.call(room, "getId");
+        return id instanceof Number && ((Number) id).longValue() == expectedRoomId ? room : null;
+    }
+
+    private static String currentRoomStream(Object fragment, long expectedRoomId) {
+        if (currentRoom(fragment, expectedRoomId) == null) return null;
+        String preferred = validFlv(Reflect.get(fragment, "LLJLIL"));
+        if (preferred != null) return preferred;
+        // Only consider fields on this room fragment. Never reuse a URL from another session.
+        String match = null;
+        for (java.lang.reflect.Field field : HostFields.instanceFields(fragment.getClass())) {
+            if (field.getType() != String.class) continue;
+            String candidate = validFlv(HostFields.read(field, fragment));
+            if (candidate == null) continue;
+            if (match != null && !match.equals(candidate)) {
+                FeatureStatus.STREAM.problem(FeatureStatus.Evidence.AMBIGUOUS);
+                return null;
+            }
+            match = candidate;
+        }
+        if (match == null) FeatureStatus.STREAM.problem(FeatureStatus.Evidence.NO_STREAM);
+        return match;
     }
 
     private static String validFlv(Object candidate) {
         if (!(candidate instanceof String)) return null;
         String value = ((String) candidate).trim();
-        if (value.length() > 16 * 1024) return null;
+        if (value.length() > 16 * 1024 || !value.regionMatches(true, 0, "http", 0, 4)) return null;
         try {
             URL url = new URL(value);
             String path = url.getPath();
@@ -220,6 +250,8 @@ final class LiveAudioCaptions {
                     byte[] config = reader.audioSpecificConfig();
                     if (config == null) continue;
                     if (decoder == null || !Arrays.equals(config, session.decoderConfig)) {
+                        if (!isCurrent(session)) return;
+                        FeatureStatus.STREAM.verified();
                         if (decoder != null) {
                             session.finishStream();
                             decoder.stop();
@@ -235,6 +267,7 @@ final class LiveAudioCaptions {
                     }
                     boolean decoded = drain(decoder, frame, reader.timestamp() * 1000L, session);
                     if (decoded && !ready) {
+                        if (!isCurrent(session)) return;
                         ready = true;
                         readyAt = android.os.SystemClock.elapsedRealtime();
                         RuntimeLog.log("LIVE audio captions: AAC decoder ready rate=" + reader.sampleRate()
@@ -378,32 +411,36 @@ final class LiveAudioCaptions {
         });
     }
 
-    // TikTok 48.3.3 binds each guest label to a mic window. Read only this room's
-    // visible windows on the main thread. The screen order can change mid-sentence.
+    // A match can start or change opponents without replacing the room fragment.
     @android.annotation.SuppressLint("DiscouragedApi")
     private static void refreshMics(Session session) {
         Activity activity = session.activity.get();
         if (activity == null) return;
+        Object room = currentRoom(session.fragment.get(), session.roomId);
+        if (room == null) return;
         if (session.micLayerId == 0) {
             session.micLayerId = activity.getResources().getIdentifier(
                     "ttlive_link_layout_layer_mic_window", "id", activity.getPackageName());
         }
-        int nicknameId = activity.getResources().getIdentifier(
-                "rju", "id", activity.getPackageName());
-        if (session.micLayerId == 0 || nicknameId == 0) return;
+        if (session.nicknameId == View.NO_ID) {
+            session.nicknameId = activity.getResources().getIdentifier("rju", "id", activity.getPackageName());
+        }
         View root = activity.findViewById(android.R.id.content);
-        session.speakers.windows(collectMicWindows(root, session.micLayerId, nicknameId));
+        Map<String, String> windows = collectMicWindows(root, session.micLayerId, session.nicknameId);
+        synchronized (session.speakers) {
+            session.speakers.roster(room);
+            session.speakers.windows(windows);
+        }
     }
 
-    private static java.util.Map<String, String> collectMicWindows(View root, int layerId, int nicknameId) {
-        java.util.Map<String, String> names = new java.util.HashMap<>();
-        collectWindows(root, layerId, nicknameId, names);
+    static Map<String, String> collectMicWindows(View root, int layerId, int nicknameId) {
+        Map<String, String> names = new HashMap<>();
+        if (layerId > 0) collectWindows(root, layerId, nicknameId, names);
         return names;
     }
 
     @android.annotation.SuppressLint("ResourceType")
-    private static void collectWindows(View view, int layerId, int nicknameId,
-            java.util.Map<String, String> names) {
+    private static void collectWindows(View view, int layerId, int nicknameId, Map<String, String> names) {
         if (!(view instanceof ViewGroup) || view.getVisibility() != View.VISIBLE || view instanceof LiveCaptionPanel) return;
         ViewGroup group = (ViewGroup) view;
         for (int i = 0; i < group.getChildCount(); i++) {
@@ -413,28 +450,81 @@ final class LiveAudioCaptions {
                 continue;
             }
             if (!window.isShown()) continue;
-            View label = window.findViewById(nicknameId);
-            if (!(label instanceof android.widget.TextView) || !label.isShown()) continue;
-            String text = ((android.widget.TextView) label).getText().toString().trim();
-            if (text.isEmpty()) continue;
-            Object id = linkMicId(window);
-            if (id instanceof String && !((String) id).isEmpty()) names.put((String) id, text);
+            Set<String> ids = new HashSet<>();
+            Set<String> candidates = new HashSet<>();
+            collectSpeakerTiles(window, ids, candidates, names);
+            // A guest label may be a sibling of its mic view. Only a single mic
+            // makes that association unambiguous. PK tiles bind their own labels.
+            if (ids.size() != 1) continue;
+            String id = ids.iterator().next();
+            if (names.containsKey(id)) continue;
+            View label = nicknameId > 0 ? window.findViewById(nicknameId) : null;
+            String name = nicknameText(label);
+            if (name == null) {
+                collectNicknameLabels(window, candidates);
+                if (candidates.size() == 1) name = candidates.iterator().next();
+            }
+            if (name != null) names.put(id, name);
         }
     }
 
-    private static Object linkMicId(View view) {
-        Object id = Reflect.call(view, "getLinkMicId");
-        if (!(id instanceof String) || ((String) id).isEmpty()) {
-            id = Reflect.call(view, "getContentLinkMicId");
+    private static final String[] SPEAKER_LABELS = {
+            "getNickNameFromXml", "getCompactNickname", "getEnlargeNickname", "getUsernameTv", "getViewDisplayId"
+    };
+
+    private static void collectSpeakerTiles(View view, Set<String> ids, Set<String> candidates,
+            Map<String, String> names) {
+        if (view.getVisibility() != View.VISIBLE) return;
+        // A position can have its own identity while a different mic supplies the audio.
+        Object key = Reflect.call(view, "getContentLinkMicId");
+        if (!(key instanceof String) || !LiveCaptionSpeakers.validId((String) key)) {
+            key = Reflect.call(view, "getLinkMicId");
         }
-        if (id instanceof String && !((String) id).isEmpty()) return id;
-        if (!(view instanceof ViewGroup)) return null;
+        if (key instanceof String || Reflect.method(view.getClass(), "getLinkMicId") != null) {
+            String id = key instanceof String ? (String) key : "";
+            boolean bound = LiveCaptionSpeakers.validId(id);
+            if (bound) ids.add(id);
+            for (String getter : SPEAKER_LABELS) {
+                Object label = Reflect.call(view, getter);
+                if (!(label instanceof View)) continue;
+                String name = nicknameText((View) label);
+                if (name == null) continue;
+                if (bound) names.put(id, name);
+                else candidates.add(name);
+                break;
+            }
+        }
+        if (!(view instanceof ViewGroup)) return;
         ViewGroup group = (ViewGroup) view;
         for (int i = 0; i < group.getChildCount(); i++) {
-            id = linkMicId(group.getChildAt(i));
-            if (id instanceof String && !((String) id).isEmpty()) return id;
+            collectSpeakerTiles(group.getChildAt(i), ids, candidates, names);
         }
-        return null;
+    }
+
+    private static String nicknameText(View view) {
+        if (!(view instanceof android.widget.TextView) || !view.isShown()
+                || view instanceof android.widget.EditText) return null;
+        String text = ((android.widget.TextView) view).getText().toString().trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    // Ignore scores, buttons and badges in the same mic window. A label must identify its purpose.
+    private static void collectNicknameLabels(View view, Set<String> names) {
+        if (view.getVisibility() != View.VISIBLE || names.size() > 1) return;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) collectNicknameLabels(group.getChildAt(i), names);
+            return;
+        }
+        String text = nicknameText(view);
+        if (text == null) return;
+        String role = view.getClass().getSimpleName();
+        if (view.getId() != View.NO_ID && view.getId() != 0) {
+            try { role += " " + view.getResources().getResourceEntryName(view.getId()); }
+            catch (android.content.res.Resources.NotFoundException ignored) { }
+        }
+        role = role.toLowerCase(java.util.Locale.ROOT).replace("_", "");
+        if (role.contains("nickname") || role.contains("username") || role.contains("guestname")) names.add(text);
     }
 
     // TikTok may put its composer in a separate dialog with its own IME insets.
@@ -492,7 +582,7 @@ final class LiveAudioCaptions {
         private volatile boolean micReported;
         private boolean labelReported, turnReported, hasTranscript;
         private long nextMeter, nextRoster;
-        int micLayerId;
+        int micLayerId, nicknameId = View.NO_ID;
         private final short[] block = new short[LiveSpeechBuffer.BLOCK];
 
         Session(Activity activity, Object fragment, long roomId, String streamUrl, String identity,
@@ -598,6 +688,7 @@ final class LiveAudioCaptions {
             hasTranscript = true;
             if (speaker != null && !labelReported) {
                 labelReported = true;
+                FeatureStatus.SPEAKER.verified();
                 RuntimeLog.log("LIVE audio captions: matched mic activity");
             }
             boolean host = speakers.isHostLabel(speaker);

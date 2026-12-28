@@ -42,6 +42,7 @@ final class LiveTranslationHooks {
     private static final Set<Method> INSTALLED = new HashSet<>();
     private static final Set<String> PINNED_DIAGNOSTICS = new HashSet<>();
     private static final ThreadLocal<Boolean> DISCOVERING = new ThreadLocal<>();
+    private static final Set<ClassLoader> INDEXED = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<ClassLoader> LOADERS = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Map<TextView, Bound> VISIBLE = new WeakHashMap<>();
     private static final Map<Object, ChatBinding> CHAT_BINDINGS = new WeakHashMap<>();
@@ -60,7 +61,7 @@ final class LiveTranslationHooks {
         discover(loader);
         // LIVE code can arrive in a separate class loader after startup. Defer scanning until
         // outside the loader lock; only these named classes trigger a discovery attempt.
-        Hooks.findAndHook(ClassLoader.class, "loadClass", String.class, boolean.class, new Hooks.Hook() {
+        Safe.run("LIVE class loading", () -> Hooks.findAndHook(ClassLoader.class, "loadClass", String.class, boolean.class, new Hooks.Hook() {
             @Override protected void after(Hooks.Call call) {
                 if (Boolean.TRUE.equals(DISCOVERING.get())
                         || !(call.getResult() instanceof Class) || call.args.length == 0) return;
@@ -71,7 +72,7 @@ final class LiveTranslationHooks {
                 ClassLoader liveLoader = ((Class<?>) call.getResult()).getClassLoader();
                 if (liveLoader != null) MAIN.post(() -> discover(liveLoader));
             }
-        });
+        })).run();
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityResumed(Activity activity) {
                 if (!ROOM.equals(activity.getClass().getName())) return;
@@ -116,7 +117,7 @@ final class LiveTranslationHooks {
         });
         // Dialog windows are separate roots from the LIVE activity. This lifecycle callback is
         // filtered to a confirmed LIVE owner and comment-specific input ids/classes below.
-        Hooks.findAndHook(Dialog.class, "show", new Hooks.Hook() {
+        Safe.run("LIVE dialog", () -> Hooks.findAndHook(Dialog.class, "show", new Hooks.Hook() {
             @Override protected void after(Hooks.Call call) {
                 Dialog dialog = (Dialog) call.thisObject;
                 Activity owner = Views.activity(dialog.getContext());
@@ -124,23 +125,50 @@ final class LiveTranslationHooks {
                     observeRoot(dialog.getWindow().getDecorView());
                 }
             }
-        });
+        })).run();
     }
 
     private static synchronized void discover(ClassLoader loader) {
         if (loader == null) return;
         DISCOVERING.set(Boolean.TRUE);
         try {
-            // Pin UI can arrive after the ordinary chat adapter was cached as ready.
-            Class<?> widget = Hooks.findClass(PIN_WIDGET, loader);
-            if (widget != null) installPinnedComments(loader, widget);
-            if (!LOADERS.contains(loader)) discoverAnchors(loader);
+            if (INDEXED.add(loader)) {
+                try {
+                    if (Discovery.include(loader)) LOADERS.clear();
+                } catch (RuntimeException | LinkageError error) {
+                    INDEXED.remove(loader);
+                    Safe.log("LIVE code index", error);
+                }
+            }
+            // Pinned rows and mic presenters can load later than the main chat adapter.
+            attempt(FeatureStatus.PIN, () -> {
+                Class<?> widget = Hooks.findClass(PIN_WIDGET, loader);
+                if (widget != null) installPinnedComments(loader, widget);
+                return widget != null;
+            });
+            attempt(FeatureStatus.SPEAKER, () -> installMicActivity(loader));
+            if (LOADERS.contains(loader)) return;
+            boolean chat = attempt(FeatureStatus.CHAT, () -> installChat(loader));
+            boolean composer = attempt(FeatureStatus.COMPOSER, () -> installComposer(loader));
+            boolean room = attempt(FeatureStatus.STREAM, () -> installRoomLifecycle(loader));
+            if (chat && composer && room) LOADERS.add(loader);
+        } finally {
+            DISCOVERING.remove();
+            Safe.run("LIVE code index release", Discovery::release).run();
         }
-        finally { DISCOVERING.remove(); }
     }
 
-    private static void discoverAnchors(ClassLoader loader) {
-        installMicActivity(loader);
+    private static boolean attempt(FeatureStatus feature, java.util.function.BooleanSupplier installer) {
+        try {
+            return installer.getAsBoolean();
+        } catch (RuntimeException | LinkageError error) {
+            feature.problem(FeatureStatus.Evidence.NO_HOOK);
+            Safe.log("LIVE " + feature, error);
+            return false;
+        }
+    }
+
+    private static boolean installChat(ClassLoader loader) {
         boolean messageFound = false;
         int count = 0;
         for (String name : MESSAGES) {
@@ -183,35 +211,35 @@ final class LiveTranslationHooks {
                 }
             }
         }
-        boolean composerReady = installComposer(loader);
-        boolean roomReady = installRoomLifecycle(loader);
-        // A message model may load before the public-screen holder or its UI split. Cache
-        // only a complete adapter; named-class loads and Activity resume retry partial ones.
-        if (count > 0 && composerReady && roomReady) LOADERS.add(loader);
         if (count > 0) {
+            FeatureStatus.CHAT.installed();
             RuntimeLog.log("LIVE translation: comment binder hooks=" + count);
-        } else if (messageFound) {
+        } else if (messageFound && roomResumed) {
+            FeatureStatus.CHAT.problem(FeatureStatus.Evidence.NO_HOOK);
             RuntimeLog.log("LIVE translation: comment binder not found; incoming translation unavailable");
         } else {
             RuntimeLog.log("LIVE translation: waiting for LIVE component class loader");
         }
+        return count > 0;
     }
 
-    private static void installMicActivity(ClassLoader loader) {
+    private static boolean installMicActivity(ClassLoader loader) {
         Class<?> presenter = Hooks.findClass(
                 "com.bytedance.android.live.liveinteract.multiguestv3.main.guest.MultiGuestV3GuestPresenter", loader);
-        if (presenter == null) return;
-        try {
-            Method update = presenter.getDeclaredMethod("handleUserTalkStateUpdated", List.class, List.class, List.class);
-            if (update.getReturnType() != void.class || INSTALLED.contains(update)) return;
-            if (Hooks.tryHook(update, new Hooks.Hook() {
-                @Override protected void after(Hooks.Call call) {
-                    if (!call.hasThrowable()) LiveAudioCaptions.micActivity(call.thisObject, call.args);
-                }
-            })) INSTALLED.add(update);
-        } catch (NoSuchMethodException | LinkageError ignored) {
-            // Optional on other versions. The stream's timestamped activity still works.
+        if (presenter == null) return false;
+        Method update = declared(presenter, "handleUserTalkStateUpdated", void.class, List.class, List.class, List.class);
+        if (update != null && INSTALLED.contains(update)) return true;
+        if (update != null && Hooks.tryHook(update, new Hooks.Hook() {
+            @Override protected void after(Hooks.Call call) {
+                if (!call.hasThrowable()) LiveAudioCaptions.micActivity(call.thisObject, call.args);
+            }
+        })) {
+            INSTALLED.add(update);
+            FeatureStatus.SPEAKER.installed();
+            return true;
         }
+        FeatureStatus.SPEAKER.problem(FeatureStatus.Evidence.NO_MIC);
+        return false;
     }
 
     private static boolean belongsToCurrentRoom(Object message) {
@@ -251,6 +279,10 @@ final class LiveTranslationHooks {
         }
         RuntimeLog.log("LIVE translation: bound " + method.getDeclaringClass().getName() + "#" + method.getName());
         return true;
+    }
+
+    private static boolean isIntro(Object model) {
+        return model != null && INTRO.equals(model.getClass().getName());
     }
 
     static String content(Object model) {
@@ -305,16 +337,17 @@ final class LiveTranslationHooks {
         try {
             PinnedAdapter adapter = resolvePinnedAdapter(widget);
             if (adapter == null) {
+                FeatureStatus.PIN.problem(FeatureStatus.Evidence.NO_FIELDS);
                 pinnedDiagnostic(loader, "pin holder structure not found under " + widget.getName());
                 return;
             }
             Method bind = adapter.bind;
             Method hide = adapter.hide;
-            installPinnedTouch(adapter.body, loader);
+            installPinnedTouch(adapter.body.getReturnType(), loader);
             if (INSTALLED.add(bind) && !Hooks.tryHook(bind, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call call) {
                     if (call.hasThrowable() || Looper.myLooper() != Looper.getMainLooper()) return;
-                    LivePinnedComment pin = LivePinnedComment.from(call.thisObject, call.args[0], pinnedChatTypes(loader));
+                    LivePinnedComment pin = LivePinnedComment.bind(call.thisObject, call.args[0], adapter.body, pinnedChatTypes(loader));
                     if (pin == null) {
                         unbindPin(call.thisObject);
                         return;
@@ -328,6 +361,7 @@ final class LiveTranslationHooks {
                 }
             })) {
                 INSTALLED.remove(bind);
+                FeatureStatus.PIN.problem(FeatureStatus.Evidence.NO_HOOK);
                 pinnedDiagnostic(loader, "could not hook pinned binder " + bind.getDeclaringClass().getName()
                         + "#" + bind.getName());
             }
@@ -339,13 +373,16 @@ final class LiveTranslationHooks {
                 }
             })) {
                 INSTALLED.remove(hide);
+                FeatureStatus.PIN.problem(FeatureStatus.Evidence.NO_HOOK);
                 pinnedDiagnostic(loader, "could not hook pinned cleanup " + hide.getDeclaringClass().getName()
                         + "#" + hide.getName());
             }
             if (INSTALLED.contains(bind) && INSTALLED.contains(hide)) {
+                FeatureStatus.PIN.installed();
                 pinnedDiagnostic(loader, "bound " + bind.getDeclaringClass().getName() + "#" + bind.getName());
             }
         } catch (LinkageError | SecurityException incompatible) {
+            FeatureStatus.PIN.problem(FeatureStatus.Evidence.NO_HOOK);
             pinnedDiagnostic(loader, "pinned adapter lookup failed: " + incompatible.getClass().getSimpleName()
                     + (incompatible.getMessage() == null ? "" : " (" + incompatible.getMessage() + ")"));
         }
@@ -377,35 +414,48 @@ final class LiveTranslationHooks {
     }
 
     private static PinnedAdapter resolvePinnedAdapter(Class<?> widget) {
-        Method pinnedHolder = Reflect.method(widget, "P1");
-        if (pinnedHolder == null || pinnedHolder.getParameterTypes().length != 0) return null;
-        return pinnedAdapter(pinnedHolder.getReturnType());
+        Method known = Reflect.method(widget, "P1");
+        PinnedAdapter preferred = known == null ? null : pinnedAdapter(known.getReturnType());
+        if (preferred != null) return preferred;
+        PinnedAdapter result = null;
+        for (Method method : Reflect.methods(widget)) {
+            Class<?> type = method.getReturnType();
+            if (method.getParameterCount() != 0 || Modifier.isStatic(method.getModifiers())
+                    || type.isPrimitive() || type.getClassLoader() == null || Reflect.method(type, "onHide") == null) continue;
+            PinnedAdapter candidate = pinnedAdapter(type);
+            if (candidate == null) continue;
+            if (result != null && !result.bind.equals(candidate.bind)) return null;
+            result = candidate;
+        }
+        return result;
     }
 
     private static PinnedAdapter pinnedAdapter(Class<?> holder) {
-        Method body = Reflect.method(holder, "v6");
         Method hide = Reflect.method(holder, "onHide");
-        if (body == null || !TextView.class.isAssignableFrom(body.getReturnType())
-                || hide == null || hide.getReturnType() != void.class) return null;
+        if (hide == null || hide.getReturnType() != void.class || Modifier.isStatic(hide.getModifiers())) return null;
+        Method body = LivePinnedComment.bodyGetter(holder);
+        if (body == null) return null;
+        Method candidate = null;
+        boolean ambiguous = false;
         for (Class<?> type = holder; type != null && type != Object.class; type = type.getSuperclass()) {
             for (Method method : Reflect.methods(type)) {
-                if (!"p6".equals(method.getName()) || Modifier.isStatic(method.getModifiers())
+                if (Modifier.isStatic(method.getModifiers()) || method.isBridge()
                         || Modifier.isAbstract(method.getModifiers()) || method.getReturnType() != void.class) continue;
                 Class<?>[] parameters = method.getParameterTypes();
-                if (parameters.length == 2 && !parameters[0].isPrimitive()
-                        && List.class.isAssignableFrom(parameters[1])) {
-                    return new PinnedAdapter(body.getReturnType(), method, hide);
-                }
+                if (parameters.length != 2 || parameters[0].isPrimitive()
+                        || !List.class.isAssignableFrom(parameters[1])) continue;
+                if ("p6".equals(method.getName())) return new PinnedAdapter(body, method, hide);
+                if (candidate != null) ambiguous = true;
+                candidate = method;
             }
         }
-        return null;
+        return candidate == null || ambiguous ? null : new PinnedAdapter(body, candidate, hide);
     }
 
     private static final class PinnedAdapter {
-        final Class<?> body;
-        final Method bind, hide;
+        final Method body, bind, hide;
 
-        PinnedAdapter(Class<?> body, Method bind, Method hide) {
+        PinnedAdapter(Method body, Method bind, Method hide) {
             this.body = body;
             this.bind = bind;
             this.hide = hide;
@@ -441,8 +491,11 @@ final class LiveTranslationHooks {
     private static boolean installComposer(ClassLoader loader) {
         Class<?> fragment = Hooks.findClass(COMPOSER, loader);
         if (fragment == null) return false;
-        installDraftLifecycle(fragment);
-        boolean sendReady = installNativeSend(fragment, loader);
+        boolean lifecycle = attempt(FeatureStatus.DRAFT, () -> installDraftLifecycle(fragment));
+        boolean sendReady = attempt(FeatureStatus.DRAFT, () -> installNativeSend(fragment, loader));
+        if (!lifecycle) FeatureStatus.DRAFT.problem(FeatureStatus.Evidence.NO_HOOK);
+        else if (!sendReady) FeatureStatus.DRAFT.problem(FeatureStatus.Evidence.NO_SEND);
+        else FeatureStatus.DRAFT.installed();
         boolean ready = false;
         for (Method method : Reflect.methods(fragment)) {
             if (!method.getName().equals("onCreateView") || !View.class.isAssignableFrom(method.getReturnType())) continue;
@@ -462,16 +515,20 @@ final class LiveTranslationHooks {
                 RuntimeLog.log("LIVE translation: composer hook=" + COMPOSER);
             }
         }
-        return ready && sendReady;
+        if (ready) FeatureStatus.COMPOSER.installed();
+        else FeatureStatus.COMPOSER.problem(FeatureStatus.Evidence.NO_HOOK);
+        return ready && sendReady && lifecycle;
     }
 
     /** 48.3.3 restores in onViewCreated and may clear the editor before onDismiss in onDestroyView. */
-    private static void installDraftLifecycle(Class<?> fragment) {
+    private static boolean installDraftLifecycle(Class<?> fragment) {
+        if (HostFields.typed(fragment, "LLLILZLLLI", EditText.class::isAssignableFrom) == null) return false;
+        boolean restoreReady = false, closeReady = false;
         for (Method method : Reflect.methods(fragment)) {
             boolean restoring = NativeDraftCallbacks.restores(method);
             boolean closing = NativeDraftCallbacks.closes(method);
-            if ((!restoring && !closing) || !INSTALLED.add(method)) continue;
-            if (!Hooks.tryHook(method, new Hooks.Hook() {
+            if (!restoring && !closing) continue;
+            if (INSTALLED.add(method) && !Hooks.tryHook(method, new Hooks.Hook() {
                 @Override protected void before(Hooks.Call call) {
                     if (Looper.myLooper() != Looper.getMainLooper()) return;
                     LiveComposer composer = nativeComposer(call.thisObject);
@@ -488,42 +545,59 @@ final class LiveTranslationHooks {
                     if (restoring) composer.restoreHostDraft(); else composer.finishHostClose();
                 }
             })) INSTALLED.remove(method);
+            if (INSTALLED.contains(method)) {
+                restoreReady |= restoring;
+                closeReady |= closing;
+            }
         }
+        return restoreReady && closeReady;
     }
 
     private static LiveComposer nativeComposer(Object fragment) {
-        Object input = Reflect.get(fragment, "LLLILZLLLI");
+        Field editor = HostFields.typed(fragment.getClass(), "LLLILZLLLI", EditText.class::isAssignableFrom);
+        Object input = HostFields.read(editor, fragment);
         if (!(input instanceof EditText) || !liveContext((EditText) input)) return null;
         EditText edit = (EditText) input;
         LiveTranslation.attachComposer(edit);
         return LiveTranslation.composer(edit);
     }
 
-    /** 48.3.3 emits this event only after wT's login, protection and empty-draft checks. */
+    // Match the host event inside its own send method. A button tap may still be rejected.
     private static boolean installNativeSend(Class<?> fragment, ClassLoader loader) {
-        Field input = Reflect.field(fragment, "LLLILZLLLI");
-        Field channel = Reflect.field(fragment, "LLJJJJ");
+        Field channel = HostFields.typed(fragment, "LLJJJJ",
+                type -> "com.bytedance.ies.sdk.datachannel.DataChannel".equals(type.getName()));
         Class<?> event = Hooks.findClass(SENT_EVENT, loader);
-        Class<?> trigger = Hooks.findClass("X.0dRh", loader);
-        Field triggerName = trigger == null ? null : Reflect.field(trigger, "LIZIZ");
-        if (input == null || !EditText.class.isAssignableFrom(input.getType()) || channel == null
-                || !"com.bytedance.ies.sdk.datachannel.DataChannel".equals(channel.getType().getName())
-                || event == null || triggerName == null || triggerName.getType() != String.class) return false;
-        Method send, publish;
-        try {
-            send = fragment.getDeclaredMethod("wT", int.class);
-            publish = channel.getType().getDeclaredMethod("P90", Class.class, Object.class);
-        } catch (NoSuchMethodException | LinkageError | SecurityException missing) {
-            return false;
+        if (channel == null || event == null) return false;
+        Method send = declared(fragment, "wT", void.class, int.class);
+        Method publish = declared(channel.getType(), "P90", channel.getType(), Class.class, Object.class);
+        if (send == null || publish == null) {
+            send = null;
+            for (String entry : Discovery.methodsUsing("gbl_did_send_comment")) {
+                if (!entry.startsWith(fragment.getName() + "#")) continue;
+                Method match = declared(fragment, entry.substring(entry.indexOf('#') + 1), void.class, int.class);
+                if (match == null) continue;
+                if (send != null) return false;
+                send = match;
+            }
+            if (send == null) return false;
+            publish = null;
+            for (String entry : Discovery.invokedBy(fragment.getName(), send.getName())) {
+                if (!entry.startsWith(channel.getType().getName() + "#")) continue;
+                Method match = declared(channel.getType(), entry.substring(entry.indexOf('#') + 1),
+                        channel.getType(), Class.class, Object.class);
+                if (match == null) continue;
+                if (publish != null) return false;
+                publish = match;
+            }
+            if (publish == null) return false;
         }
-        if (send.getReturnType() != void.class || Modifier.isStatic(send.getModifiers())
-                || publish.getReturnType() != channel.getType() || Modifier.isStatic(publish.getModifiers())) return false;
         if (!INSTALLED.contains(publish)) {
             if (!Hooks.tryHook(publish, new Hooks.Hook() {
                 @Override protected void after(Hooks.Call call) {
                     if (call.hasThrowable() || Looper.myLooper() != Looper.getMainLooper()
-                            || call.args.length != 2 || !trigger.isInstance(call.args[1])) return;
-                    Object name = Reflect.get(call.args[1], "LIZIZ");
+                            || call.args.length != 2 || call.args[0] != event || call.args[1] == null) return;
+                    Field trigger = HostFields.typed(call.args[1].getClass(), "LIZIZ", type -> type == String.class);
+                    Object name = HostFields.read(trigger, call.args[1]);
                     LiveComposer composer = NATIVE_DRAFTS.submitted(call.thisObject, call.args[0], event,
                             name instanceof String ? (String) name : null);
                     if (composer != null) composer.sentDraft();
@@ -536,7 +610,7 @@ final class LiveTranslationHooks {
             @Override protected void before(Hooks.Call call) {
                 if (Looper.myLooper() != Looper.getMainLooper()) return;
                 LiveComposer composer = nativeComposer(call.thisObject);
-                NATIVE_DRAFTS.begin(call, Reflect.get(call.thisObject, "LLJJJJ"), composer);
+                NATIVE_DRAFTS.begin(call, HostFields.read(channel, call.thisObject), composer);
             }
             @Override protected void after(Hooks.Call call) {
                 // Both normal early returns and exceptions leave no send scope behind.
@@ -547,9 +621,22 @@ final class LiveTranslationHooks {
         return true;
     }
 
+    private static Method declared(Class<?> owner, String name, Class<?> result, Class<?>... args) {
+        try {
+            Method method = owner.getDeclaredMethod(name, args);
+            return !Modifier.isStatic(method.getModifiers()) && method.getReturnType() == result ? method : null;
+        } catch (NoSuchMethodException | SecurityException | LinkageError ignored) {
+            return null;
+        }
+    }
+
     private static boolean installRoomLifecycle(ClassLoader loader) {
         Class<?> fragment = Hooks.findClass(ROOM_FRAGMENT, loader);
-        if (fragment == null || Reflect.method(fragment, "getRoomId") == null) return false;
+        if (fragment == null) return false;
+        if (Reflect.method(fragment, "getRoomId") == null) {
+            FeatureStatus.STREAM.problem(FeatureStatus.Evidence.NO_FIELDS);
+            return false;
+        }
         boolean visibleReady = false, hintReady = false, destroyedReady = false;
         for (Method method : Reflect.methods(fragment)) {
             boolean visible = method.getName().equals("onVisible") && method.getParameterTypes().length == 0;
@@ -575,6 +662,9 @@ final class LiveTranslationHooks {
             if (hint) hintReady |= ready;
             if (destroyed) destroyedReady |= ready;
         }
+        if (!visibleReady && !hintReady) FeatureStatus.STREAM.problem(FeatureStatus.Evidence.NO_HOOK);
+        else if (LiveAudioCaptions.roomField(fragment) == null) FeatureStatus.STREAM.problem(FeatureStatus.Evidence.NO_FIELDS);
+        else FeatureStatus.STREAM.installed();
         return visibleReady && hintReady && destroyedReady;
     }
 
@@ -599,7 +689,7 @@ final class LiveTranslationHooks {
             pruneVisible(true);
         }
         roomFragment = new WeakReference<>(fragment);
-        LiveAudioCaptions.roomVisible((Activity) owner, fragment, next);
+        Safe.run("LIVE captions", () -> LiveAudioCaptions.roomVisible((Activity) owner, fragment, next)).run();
         observeRoot(((Activity) owner).getWindow().getDecorView());
         refreshVisible();
     }
@@ -647,7 +737,7 @@ final class LiveTranslationHooks {
             // Resolve a late-loaded introduction from the object itself rather than a
             // possibly-null Class captured when the shared chat binder was installed.
             return type.isInstance(item)
-                    || item != null && INTRO.equals(item.getClass().getName()) ? item : null;
+                    || isIntro(item) ? item : null;
         }
         for (Object value : args) if (type.isInstance(value)) return value;
         // Generic holder binders often receive a small wrapper with a typed ChatMessage field.

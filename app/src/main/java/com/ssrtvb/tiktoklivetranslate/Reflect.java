@@ -6,17 +6,17 @@ import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** Cached reflective access; feed filtering touches every item, so lookups must not repeat. */
+/** A LIVE split can load an identically named class in a different loader. */
 final class Reflect {
     private static final Object MISSING = new Object();
-    private static final Map<String, Object> METHODS = new ConcurrentHashMap<>();
-    private static final Map<String, Object> FIELDS = new ConcurrentHashMap<>();
+    private static final Map<Class<?>, Map<String, Object>> METHODS = new ConcurrentHashMap<>();
+    private static final Map<Class<?>, Map<String, Object>> FIELDS = new ConcurrentHashMap<>();
 
     private Reflect() { }
 
     static Method method(Class<?> type, String name) {
-        String key = type.getName() + '#' + name;
-        Object cached = METHODS.get(key);
+        Map<String, Object> methods = METHODS.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>());
+        Object cached = methods.get(name);
         if (cached == null) {
             cached = MISSING;
             for (Class<?> current = type; current != null && cached == MISSING; current = current.getSuperclass()) {
@@ -26,7 +26,7 @@ final class Reflect {
                     cached = method;
                 } catch (Throwable ignored) { }
             }
-            METHODS.put(key, cached);
+            methods.put(name, cached);
         }
         return cached == MISSING ? null : (Method) cached;
     }
@@ -121,8 +121,8 @@ final class Reflect {
     }
 
     static Field field(Class<?> type, String name) {
-        String key = type.getName() + '.' + name;
-        Object cached = FIELDS.get(key);
+        Map<String, Object> fields = FIELDS.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>());
+        Object cached = fields.get(name);
         if (cached == null) {
             cached = MISSING;
             for (Class<?> current = type; current != null && cached == MISSING; current = current.getSuperclass()) {
@@ -132,7 +132,7 @@ final class Reflect {
                     cached = field;
                 } catch (Throwable ignored) { }
             }
-            FIELDS.put(key, cached);
+            fields.put(name, cached);
         }
         return cached == MISSING ? null : (Field) cached;
     }

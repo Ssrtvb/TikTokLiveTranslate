@@ -487,6 +487,7 @@ final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                             || !configured(profile, target, true) || !LiveTranslation.visible(current, true)
                             || !sameContext(context, draftContext(current))) return;
                     if (inserted) {
+                        FeatureStatus.COMPOSER.verified();
                         HISTORY.acceptDraft(key, value);
                         originalEmoji = emoji;
                         lastText = translated;

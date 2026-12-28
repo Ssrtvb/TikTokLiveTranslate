@@ -35,6 +35,7 @@ final class LiveCaptionSpeakers {
     private int covered, ambiguous, voiced, direct;
 
     private final Map<String, String> names = new HashMap<>();
+    private final Map<String, String> displayIds = new HashMap<>();
 
     private Map<String, String> windows = java.util.Collections.emptyMap();
     synchronized void windows(Map<String, String> current) {
@@ -75,37 +76,47 @@ final class LiveCaptionSpeakers {
         return nativeAt - nativeSince >= 120;
     }
 
-    private static boolean validId(String id) {
+    static boolean validId(String id) {
         return !id.isEmpty() && !id.equals("0") && !id.equals("null") && id.length() <= 128;
     }
 
     // The audience room carries guest and co-host rosters separately. Both use mic IDs.
     synchronized void roster(Object room) {
-        owner = nickname(Reflect.get(room, "owner"));
+        Object host = Reflect.get(room, "owner");
+        owner = text(host, "nickName");
+        if (owner.isEmpty()) owner = text(host, "displayId");
         Object settings = Reflect.get(room, "multiLiveUserSettings");
         Object apply = Reflect.get(settings, "multiLiveUserApplySettings");
         Object roomLinks = Reflect.get(apply, "roomMultiGuestLinkmicInfo");
         Object guestInfo = Reflect.get(roomLinks, "multiGuestLinkmicInfo");
         Object coHost = Reflect.get(settings, "coHost");
         names.clear();
+        displayIds.clear();
         register(Reflect.get(guestInfo, "linkedUsers"), "linkmicIdStr", true);
         register(Reflect.get(coHost, "linkedUsers"), "linkMicIdStr", false);
         Object guests = Reflect.get(coHost, "linkedGuestUsers");
         if (guests instanceof Map<?, ?>) register(((Map<?, ?>) guests).values(), "linkmicIdStr", false);
-        if (!names.isEmpty()) hasMicData = true;
+        if (!names.isEmpty() || !displayIds.isEmpty()) hasMicData = true;
     }
 
     private void register(Object members, String idField, boolean nested) {
         if (!(members instanceof Iterable<?>)) return;
         for (Object member : (Iterable<?>) members) {
-            Object key = Reflect.get(member, idField);
-            String name = nickname(nested ? Reflect.get(member, "user") : member);
-            if (key instanceof String && !((String) key).isEmpty() && !name.isEmpty()) names.put((String) key, name);
+            String id = text(member, idField);
+            if (!validId(id)) continue;
+            Object user = nested ? Reflect.get(member, "user") : member;
+            String name = text(user, "nickName");
+            if (!name.isEmpty()) {
+                names.put(id, name);
+            } else {
+                String displayId = text(user, "displayId");
+                if (!displayId.isEmpty()) displayIds.put(id, displayId);
+            }
         }
     }
 
-    private static String nickname(Object user) {
-        Object value = Reflect.get(user, "nickName");
+    private static String text(Object user, String field) {
+        Object value = Reflect.get(user, field);
         return value instanceof String ? ((String) value).trim() : "";
     }
 
@@ -199,7 +210,7 @@ final class LiveCaptionSpeakers {
             String id = nativeMic.id;
             if (layoutAt >= 0 && timestamp - layoutAt <= 6000) {
                 if (timestamp < layoutAt - 100 || !unmuted.contains(id)) return null;
-            } else if (!windows.containsKey(id) && !names.containsKey(id) && !id.equals(anchor)) return null;
+            } else if (!id.equals(anchor) && speakerName(id) == null) return null;
             return nativeMic;
         }
     }
@@ -261,10 +272,20 @@ final class LiveCaptionSpeakers {
         return label.equals(host) || label.equals("可能是 " + host);
     }
 
+    private String speakerName(String id) {
+        // A PK tile may show only the public account handle, even after the nickname arrives.
+        String nickname = names.get(id);
+        return nickname != null ? nickname : windows.getOrDefault(id, displayIds.get(id));
+    }
+
     private String label(String id) {
         if (id.equals(anchor)) return owner.isEmpty() ? "主播" : owner;
-        String name = windows.getOrDefault(id, names.get(id));
-        if (name != null) return name;
+        String name = speakerName(id);
+        if (name != null) {
+            FeatureStatus.GUEST.verified();
+            return name;
+        }
+        FeatureStatus.GUEST.problem(FeatureStatus.Evidence.NO_NAME);
         if (aliases.size() < 26) aliases.putIfAbsent(id, "麦位 " + (char) ('A' + aliases.size()));
         return aliases.get(id);
     }

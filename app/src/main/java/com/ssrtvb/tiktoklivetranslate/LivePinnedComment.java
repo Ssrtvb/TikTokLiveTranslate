@@ -11,7 +11,7 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-/** One 48.3.3 native pin-holder binding. */
+/** The exact native row and fields observed at bind time, revalidated before every update. */
 final class LivePinnedComment {
     private final WeakReference<Object> holder;
     private final WeakReference<Object> wrapper;
@@ -31,19 +31,55 @@ final class LivePinnedComment {
     private int originalLimit, appliedLimit;
     private final Runnable afterMeasure = this::finishNativeUpdate;
 
+    private final Method bodyGetter;
+    private final Field wrapperField, modelField, chatField, messageField;
+
+    static Method bodyGetter(Class<?> type) {
+        Method known = Reflect.method(type, "v6");
+        if (known != null && TextView.class.isAssignableFrom(known.getReturnType())) return known;
+        Method candidate = null;
+        for (Class<?> owner = type; owner != null && owner != Object.class; owner = owner.getSuperclass()) {
+            for (Method method : Reflect.methods(owner)) {
+                Class<?> body = method.getReturnType();
+                if (method.getParameterCount() != 0 || java.lang.reflect.Modifier.isStatic(method.getModifiers())
+                        || !TextView.class.isAssignableFrom(body) || Reflect.method(body, "getOriginText") == null
+                        || Reflect.method(body, "getSuffix") == null || Reflect.method(body, "getAutoExpand") == null) continue;
+                if (candidate != null) return null;
+                candidate = method;
+            }
+        }
+        return candidate;
+    }
+
     static LivePinnedComment from(Object holder, Object wrapper, Class<?>... chatTypes) {
-        if (holder == null || wrapper == null || Reflect.get(holder, "LLJJJIL") != wrapper) return null;
+        return holder == null ? null : bind(holder, wrapper, bodyGetter(holder.getClass()), chatTypes);
+    }
+
+    static LivePinnedComment bind(Object holder, Object wrapper, Method getter, Class<?>[] chatTypes) {
+        if (holder == null || wrapper == null || getter == null) return null;
         Object model = Reflect.call(wrapper, "LIZ");
-        Object message = Reflect.get(model, "LJIL");
-        Object view = Reflect.call(holder, "v6");
-        if (!supportsMessage(message, chatTypes) || !(view instanceof TextView) || view instanceof EditText
+        if (model == null) return null;
+        Field messageField = Reflect.field(model.getClass(), "LJIL");
+        if (messageField == null && chatTypes != null) {
+            messageField = HostFields.typed(model.getClass(), "LJIL", type -> {
+                if (type == Object.class) return false;
+                for (Class<?> chat : chatTypes) if (chat != null && type.isAssignableFrom(chat)) return true;
+                return false;
+            });
+        }
+        Object message = HostFields.read(messageField, model);
+        if (!supportsMessage(message, chatTypes)) return null;
+        Object view = Reflect.call(holder, getter.getName());
+        if (!(view instanceof TextView) || view instanceof EditText
                 || !(Reflect.call(view, "getOriginText") instanceof CharSequence)
                 || !(Reflect.call(view, "getSuffix") instanceof CharSequence)
                 || !(Reflect.call(view, "getAutoExpand") instanceof Boolean)) return null;
         try {
-            LivePinnedComment result = new LivePinnedComment(holder, wrapper, model, message, (TextView) view);
+            LivePinnedComment result = new LivePinnedComment(holder, wrapper, model, message, (TextView) view,
+                    getter, messageField);
             return result.current() ? result : null;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError incompatible) {
+            FeatureStatus.PIN.problem(FeatureStatus.Evidence.NO_FIELDS);
             return null;
         }
     }
@@ -56,8 +92,13 @@ final class LivePinnedComment {
         return false;
     }
 
-    private LivePinnedComment(Object holder, Object wrapper, Object model, Object message, TextView body)
-            throws ReflectiveOperationException {
+    private LivePinnedComment(Object holder, Object wrapper, Object model, Object message, TextView body,
+            Method bodyMethod, Field messageField) throws ReflectiveOperationException {
+        bodyGetter = bodyMethod;
+        this.messageField = messageField;
+        wrapperField = HostFields.binding(holder, "LLJJJIL", wrapper);
+        modelField = HostFields.binding(holder, "LLJLIL", model);
+        chatField = HostFields.binding(holder, "LLJLILLLLZIIL", message);
         this.holder = new WeakReference<>(holder);
         this.wrapper = new WeakReference<>(wrapper);
         this.model = new WeakReference<>(model);
@@ -102,13 +143,13 @@ final class LivePinnedComment {
         Object chat = message.get();
         TextView view = body.get();
         return owner != null && item != null && pinModel != null && chat != null && view != null
-                && Reflect.call(owner, "v6") == view
-                && Reflect.get(owner, "LLJJJIL") == item
+                && Reflect.call(owner, bodyGetter.getName()) == view
+                && HostFields.read(wrapperField, owner) == item
                 && Reflect.call(item, "LIZ") == pinModel
-                && Reflect.get(owner, "LLJLIL") == pinModel
-                && Reflect.get(pinModel, "LJIL") == chat
+                && HostFields.read(modelField, owner) == pinModel
+                && HostFields.read(messageField, pinModel) == chat
                 && !Reflect.getBoolean(item, "LJFF")
-                && Reflect.get(owner, "LLJLILLLLZIIL") == chat
+                && HostFields.read(chatField, owner) == chat
                 && !Reflect.getBoolean(item, "LJIIL");
     }
 

@@ -219,8 +219,9 @@ final class LiveTranslation {
             }
         }
         TranslationDispatcher.ProgressWork work = (remainingMillis, progress) -> {
-            try { return AiTranslationClient.translate(profile, key.original, target, options, remainingMillis, progress::accept); }
-            catch (AiTranslationClient.TranslationException failure) {
+            try {
+                return AiTranslationClient.translate(profile, key.original, target, options, remainingMillis, progress::accept);
+            } catch (AiTranslationClient.TranslationException failure) {
                 AiTranslationSettings.Profile active = AiTranslationSettings.active(outgoing);
                 // Apply throttling even if the row was recycled and its callback was cancelled.
                 if (failure.status == 429 && failure.retryable && active != null && profile != null
@@ -1013,6 +1014,10 @@ final class LiveTranslation {
             return siblings;
         }
 
+        private void translationDisplayed() {
+            (pin == null ? FeatureStatus.CHAT : FeatureStatus.PIN).verified();
+        }
+
         void showAccepted() {
             revealing = false;
             displayEntry.finish();
@@ -1182,7 +1187,7 @@ final class LiveTranslation {
             displayedColor = color;
             displayedActions = actions;
             if (actions == 0) {
-                render(text, result);
+                if (render(text, result) && complete) translationDisplayed();
                 return;
             }
             ArrayList<Object> targets = new ArrayList<>();
@@ -1200,6 +1205,7 @@ final class LiveTranslation {
                 activates.add(() -> copyTranslation(value));
             }
             if (!render(text, result)) return;
+            if (complete) translationDisplayed();
             if (!targets.isEmpty()) {
                 translationAction = TranslationAction.attach(text, pin, targets.toArray(), activates.toArray(new Runnable[0]));
             }

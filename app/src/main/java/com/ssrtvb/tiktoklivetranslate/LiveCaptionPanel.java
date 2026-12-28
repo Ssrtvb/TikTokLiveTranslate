@@ -34,8 +34,6 @@ import java.util.HashMap;
 import java.util.Map;
 import android.widget.TextView;
 
-import java.util.Collections;
-
 /** One visible room owns the text. Only the panel's geometry survives leaving a room. */
 @android.annotation.SuppressLint("ViewConstructor")
 final class LiveCaptionPanel extends FrameLayout {
@@ -92,8 +90,12 @@ final class LiveCaptionPanel extends FrameLayout {
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
         outside = new View(getContext());
         outside.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && mode == Mode.HISTORY) {
-                v.post(() -> animateTo(Mode.LIVE));
+            // This pass-through view only sees DOWN. Android may claim the swipe later.
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && mode == Mode.HISTORY
+                    && !isBackGestureEdge(event)) {
+                v.post(() -> {
+                    if (mode == Mode.HISTORY && v.getParent() == root) animateTo(Mode.LIVE);
+                });
             }
             return false;
         });
@@ -257,16 +259,24 @@ final class LiveCaptionPanel extends FrameLayout {
         grip.setContentDescription("拖动调整字幕大小");
         grip.setAlpha(.22f);
         grip.setOnTouchListener(new Drag(true));
-        // Near the edge Android's Back gesture can otherwise dismiss the whole LIVE room.
-        if (Build.VERSION.SDK_INT >= 29) {
-            grip.setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, dp(32), dp(32))));
-        }
         addView(grip, new LayoutParams(dp(32), dp(32), Gravity.BOTTOM | Gravity.END));
         int start = root.getLayoutDirection() == LAYOUT_DIRECTION_RTL ? Gravity.END : Gravity.START;
         root.addView(this, new LayoutParams(1, 1, Gravity.TOP | start));
         root.getViewTreeObserver().addOnGlobalLayoutListener(relayout);
         landscape = isLandscape();
         switchTo(prefs.getBoolean("folded", false) ? Mode.MINI : Mode.LIVE);
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean isBackGestureEdge(MotionEvent event) {
+        if (Build.VERSION.SDK_INT < 29) return false;
+        WindowInsets insets = root.getRootWindowInsets();
+        if (insets == null) return false;
+        android.graphics.Insets gestures = Build.VERSION.SDK_INT >= 30
+                ? insets.getInsets(WindowInsets.Type.systemGestures()) : insets.getSystemGestureInsets();
+        outside.getLocationInWindow(location);
+        float x = location[0] + event.getX();
+        return x < gestures.left || x >= root.getRootView().getWidth() - gestures.right;
     }
 
     void detach() {
@@ -408,6 +418,7 @@ final class LiveCaptionPanel extends FrameLayout {
         setStatus(translate ? "实时字幕" : "实时转写", false);
         changed(true);
         if (showOriginal) {
+            FeatureStatus.CAPTION.verified();
             shown = entry;
             reveal(false);
         }
@@ -439,6 +450,7 @@ final class LiveCaptionPanel extends FrameLayout {
             return;
         }
         finishReveal();
+        FeatureStatus.CAPTION.verified();
         shown = entry;
         changed(true);
         if (!CaptionOptions.ORIGINAL.equals(options.mode) && AiTranslationSettings.animatedTranslationEnabled()) {

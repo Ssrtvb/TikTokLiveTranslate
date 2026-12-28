@@ -17,21 +17,26 @@ final class Discovery {
     private static final String FILE = "tlt_index";
     private static final String NONE = "-";
     private static SharedPreferences cache;
-    private static ApplicationInfo info;
+    private static final int INDEX_SCHEMA = 2;
+    private static final java.util.Set<String> paths = new java.util.LinkedHashSet<>();
+    private static String hostVersion;
     private static DexFinder finder;
     /** Where compressed dex files are unpacked for the startup lookups; emptied afterwards. */
     private static java.io.File scratch;
-    /** The APKs TikTok's class loader really reads (differs from the installed APK under LSPatch). */
-    private static java.util.Set<String> loaded = java.util.Collections.emptySet();
 
     private Discovery() { }
 
     static synchronized void init(Context context) {
         if (cache != null) return;
-        info = context.getApplicationInfo();
+        ApplicationInfo info = context.getApplicationInfo();
         scratch = new java.io.File(context.getCacheDir(), "tlt_dex");
-        Relocated.init(context.getFilesDir(), scratch);
-        loaded = Relocated.codePaths(context.getClassLoader());
+        paths.add(info.sourceDir);
+        if (info.splitSourceDirs != null) {
+            for (String split : info.splitSourceDirs) {
+                if (!split.contains("split_config.")) paths.add(split);
+            }
+        }
+        paths.addAll(Relocated.codePaths(context.getClassLoader()));
         long version;
         try {
             android.content.pm.PackageInfo packageInfo = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
@@ -39,11 +44,32 @@ final class Discovery {
         } catch (Exception error) {
             version = 0;
         }
-        String build = version + ":" + new java.io.File(info.sourceDir).lastModified();
+        hostVersion = INDEX_SCHEMA + ":" + BuildConfig.VERSION_CODE + ":" + version;
         cache = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        Relocated.init(context.getFilesDir(), scratch);
+        checkBuild();
+    }
+
+    /** A separately delivered LIVE component may add code after Application.attach. */
+    static synchronized boolean include(ClassLoader loader) {
+        if (cache == null || !paths.addAll(Relocated.codePaths(loader))) return false;
+        release();
+        checkBuild();
+        return true;
+    }
+
+    private static void checkBuild() {
+        StringBuilder key = new StringBuilder(hostVersion);
+        for (String path : new java.util.TreeSet<>(paths)) {
+            java.io.File file = new java.io.File(path);
+            key.append('|').append(path).append(':').append(file.length()).append(':').append(file.lastModified());
+        }
+        String build = key.toString();
         if (!build.equals(cache.getString("build", null))) {
             cache.edit().clear().putString("build", build).apply();
+            RuntimeLog.log("LIVE code index refreshed for " + hostVersion);
         }
+        Relocated.useBuild(build, paths);
     }
 
     /** Classes whose code loads {@code literal}, in dex order. */
@@ -57,6 +83,21 @@ final class Discovery {
             saved = found.isEmpty() ? NONE : String.join(",", found);
             cache.edit().putString(key, saved).apply();
             RuntimeLog.log("indexed \"" + literal + "\" in " + (System.currentTimeMillis() - start) + " ms: " + saved);
+        }
+        return NONE.equals(saved) ? Collections.emptyList() : Arrays.asList(saved.split(","));
+    }
+
+    static synchronized List<String> methodsUsing(String literal) {
+        if (cache == null) return Collections.emptyList();
+        String key = "m:" + literal;
+        String saved = cache.getString(key, null);
+        if (saved == null) {
+            java.util.Set<String> found = new java.util.LinkedHashSet<>();
+            for (DexFinder.Hit hit : finder().methodsUsing(literal)) {
+                found.add(hit.className + "#" + hit.methodName);
+            }
+            saved = found.isEmpty() ? NONE : String.join(",", found);
+            cache.edit().putString(key, saved).apply();
         }
         return NONE.equals(saved) ? Collections.emptyList() : Arrays.asList(saved.split(","));
     }
@@ -91,19 +132,7 @@ final class Discovery {
     }
 
     private static DexFinder finder() {
-        if (finder == null) {
-            java.util.Set<String> paths = new java.util.LinkedHashSet<>();
-            paths.add(info.sourceDir);
-            if (info.splitSourceDirs != null) {
-                for (String split : info.splitSourceDirs) {
-                    // Configuration splits (abi, density, language) carry no code.
-                    if (!split.contains("split_config.")) paths.add(split);
-                }
-            }
-            // Patched installs (LSPatch) load TikTok's code from a copy elsewhere.
-            paths.addAll(loaded);
-            finder = new DexFinder(new ArrayList<>(paths), scratch);
-        }
+        if (finder == null) finder = new DexFinder(new ArrayList<>(paths), scratch);
         return finder;
     }
 
