@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -7,7 +7,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.BuildConfig;
+import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Palette;
 import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
@@ -44,11 +46,11 @@ public final class LiveTranslationSettingsPage extends LinearLayout {
         post(refreshTask);
     };
 
-    static String title(Locale locale) {
+    public static String title(Locale locale) {
         return "zh".equals(locale.getLanguage()) ? "直播翻译" : "LIVE translation";
     }
 
-    static View create(ModSettingsActivity activity, Palette palette, Locale locale) {
+    public static View create(ModSettingsActivity activity, Palette palette, Locale locale) {
         AiTranslationSettings.init(activity.getApplicationContext());
         return new LiveTranslationSettingsPage(activity, palette, locale);
     }
@@ -97,7 +99,7 @@ public final class LiveTranslationSettingsPage extends LinearLayout {
         refresh();
     }
 
-    public void showFeatureStatus(Map<FeatureStatus, FeatureStatus.Evidence> results) {
+    void showFeatureStatus(Map<FeatureStatus, FeatureStatus.Evidence> results) {
         new TranslationFeatureStatusPage(this).show(results);
     }
 

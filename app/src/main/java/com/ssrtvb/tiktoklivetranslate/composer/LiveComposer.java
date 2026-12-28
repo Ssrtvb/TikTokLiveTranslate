@@ -22,13 +22,13 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
-import com.ssrtvb.tiktoklivetranslate.SettingsSheet;
 import com.ssrtvb.tiktoklivetranslate.caption.LiveAudioCaptions;
 import com.ssrtvb.tiktoklivetranslate.comment.LiveEmojiSpans;
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslationPolicy;
 import com.ssrtvb.tiktoklivetranslate.comment.TranslationHistory;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.settings.SettingsSheet;
 import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
 import com.ssrtvb.tiktoklivetranslate.ui.Palette;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;

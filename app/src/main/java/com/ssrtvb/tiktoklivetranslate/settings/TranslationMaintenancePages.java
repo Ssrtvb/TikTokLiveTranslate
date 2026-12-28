@@ -1,10 +1,11 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.widget.LinearLayout;
 
-import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.BuildConfig;
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
 
 /** Settings transfer, reset and project information. */
 final class TranslationMaintenancePages {

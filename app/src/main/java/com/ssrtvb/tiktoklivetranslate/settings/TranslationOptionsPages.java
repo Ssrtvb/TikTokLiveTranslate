@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.text.InputFilter;
 import android.text.InputType;
@@ -8,9 +8,9 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionOptions;
-import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.DetailPage;
 import com.ssrtvb.tiktoklivetranslate.translation.LiveTranslationLanguagePolicy;
 import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
 
@@ -23,8 +23,8 @@ import java.util.Set;
 import java.util.function.Function;
 
 
-import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.index;
-import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.sync;
+import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.index;
+import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.sync;
 
 /** Comment, composer, audio caption and advanced settings. */
 final class TranslationOptionsPages {

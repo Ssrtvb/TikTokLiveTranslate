@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 /** Language choices shared by settings and the live composer. */
 public final class TranslationLanguages {
@@ -7,7 +7,7 @@ public final class TranslationLanguages {
 
     private TranslationLanguages() { }
 
-    public static boolean isPreset(String code) {
+    static boolean isPreset(String code) {
         return java.util.Arrays.asList(CODES).contains(code);
     }
 

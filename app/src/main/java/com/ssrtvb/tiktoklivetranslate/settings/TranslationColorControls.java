@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.text.InputFilter;
 import android.view.Gravity;
@@ -9,8 +9,7 @@ import android.widget.LinearLayout.LayoutParams;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
-import com.ssrtvb.tiktoklivetranslate.settings.TranslationAppearance;
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;
 
@@ -18,7 +17,7 @@ import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
-import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.watcher;
+import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.watcher;
 
 /** Shared HEX editor, presets and RGB sliders for comments and captions. */
 final class TranslationColorControls {

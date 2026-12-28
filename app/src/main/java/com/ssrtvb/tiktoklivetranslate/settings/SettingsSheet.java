@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -15,7 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Palette;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;
@@ -37,7 +37,7 @@ public abstract class SettingsSheet {
 
     public abstract void openSheet(View content);
     public abstract void closeSheet();
-    int verticalInsets() { return 0; }
+    protected int verticalInsets() { return 0; }
 
     public void chooseLanguage(boolean outgoing, Function<Runnable, Boolean> save) {
         String current = outgoing ? AiTranslationSettings.sendLanguage() : AiTranslationSettings.receiveLanguage();
@@ -85,11 +85,11 @@ public abstract class SettingsSheet {
         return panel;
     }
 
-    void panelPadding(View panel, int bottomInset) {
+    public void panelPadding(View panel, int bottomInset) {
         panel.setPadding(0, dp(10), 0, dp(8) + bottomInset);
     }
 
-    void heading(LinearLayout content, String title) {
+    protected void heading(LinearLayout content, String title) {
         TextView heading = new TextView(context);
         heading.setText(title);
         heading.setTextColor(colors.textPrimary);
@@ -99,7 +99,7 @@ public abstract class SettingsSheet {
         content.addView(heading);
     }
 
-    View capped(View body) {
+    protected View capped(View body) {
         ScrollView scroll = new ScrollView(context) {
             @Override protected void onMeasure(int width, int height) {
                 int cap = (int) (getResources().getDisplayMetrics().heightPixels * 0.5f);
@@ -114,7 +114,7 @@ public abstract class SettingsSheet {
         return scroll;
     }
 
-    LinearLayout row(LinearLayout card) {
+    public LinearLayout row(LinearLayout card) {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -132,7 +132,7 @@ public abstract class SettingsSheet {
         return row;
     }
 
-    LinearLayout texts(LinearLayout row, String title, String description) {
+    public LinearLayout texts(LinearLayout row, String title, String description) {
         LinearLayout texts = new LinearLayout(context);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView titleView = new TextView(context);
@@ -170,7 +170,7 @@ public abstract class SettingsSheet {
         return circle;
     }
 
-    void choice(LinearLayout parent, String title, boolean selected, Runnable pick) {
+    protected void choice(LinearLayout parent, String title, boolean selected, Runnable pick) {
         LinearLayout row = row(parent);
         texts(row, title, null);
         ImageView mark = new ImageView(context);
@@ -190,7 +190,7 @@ public abstract class SettingsSheet {
         }));
     }
 
-    void input(String title, String value, int type, Function<String, String> save) {
+    protected void input(String title, String value, int type, Function<String, String> save) {
         LinearLayout content = sheetColumn();
         heading(content, title);
         EditText input = field(content, null, value, false, false);
@@ -205,7 +205,7 @@ public abstract class SettingsSheet {
         openSheet(content);
     }
 
-    EditText field(LinearLayout parent, String title, String value, boolean password, boolean multiline) {
+    protected EditText field(LinearLayout parent, String title, String value, boolean password, boolean multiline) {
         LinearLayout row = row(parent);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setGravity(Gravity.START);
@@ -239,7 +239,7 @@ public abstract class SettingsSheet {
         return field;
     }
 
-    void button(LinearLayout parent, String text, Runnable action) {
+    protected void button(LinearLayout parent, String text, Runnable action) {
         TextView button = new TextView(context);
         button.setText(text);
         button.setTextColor(colors.background);
@@ -257,7 +257,7 @@ public abstract class SettingsSheet {
         parent.addView(button, params);
     }
 
-    String languageLabel(String value) {
+    protected String languageLabel(String value) {
         if ("zh-Hans".equals(value)) return t("简体中文", "Chinese (Simplified)");
         if ("zh-Hant".equals(value)) return t("繁体中文", "Chinese (Traditional)");
         return TranslationLanguages.name(value);
@@ -271,9 +271,9 @@ public abstract class SettingsSheet {
         }
     }
 
-    LinearLayout sheetColumn() { return new SheetColumn(context); }
+    protected LinearLayout sheetColumn() { return new SheetColumn(context); }
 
-    LinearLayout column() {
+    public LinearLayout column() {
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         return column;

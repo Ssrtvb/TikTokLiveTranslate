@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
@@ -6,6 +6,10 @@ import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.BuildConfig;
+import com.ssrtvb.tiktoklivetranslate.FeatureStatus;
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
+import com.ssrtvb.tiktoklivetranslate.Module;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 
 import java.util.Map;

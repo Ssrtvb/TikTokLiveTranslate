@@ -25,9 +25,9 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.TranslationLanguages;
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.settings.TranslationLanguages;
 import com.ssrtvb.tiktoklivetranslate.ui.LiveTheme;
 
 /** A compact composer surface with full-height touch targets and independent artwork. */

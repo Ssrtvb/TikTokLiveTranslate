@@ -9,14 +9,14 @@ import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Starts only this module's translation and settings inside supported TikTok processes. */
-final class Module {
+public final class Module {
     private static final String[] TARGETS = {"com.zhiliaoapp.musically", "com.ss.android.ugc.trill"};
     private static final AtomicBoolean LOADED = new AtomicBoolean();
     private static final AtomicBoolean STARTED = new AtomicBoolean();
 
     private Module() { }
 
-    static boolean targets(String packageName) {
+    public static boolean targets(String packageName) {
         return TARGETS[0].equals(packageName) || TARGETS[1].equals(packageName);
     }
 

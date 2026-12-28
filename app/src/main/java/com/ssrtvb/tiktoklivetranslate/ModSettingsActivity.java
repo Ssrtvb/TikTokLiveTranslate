@@ -35,6 +35,8 @@ import android.widget.Toast;
 
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage;
+import com.ssrtvb.tiktoklivetranslate.settings.SettingsSheet;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Glyph;
 import com.ssrtvb.tiktoklivetranslate.ui.Palette;
@@ -164,11 +166,11 @@ public final class ModSettingsActivity extends Activity {
     }
 
     /** Uses a document grant, so importing and exporting need no storage permission. */
-    void exportTranslationSettings() { pickSettingsDocument(REQUEST_EXPORT_SETTINGS); }
+    public void exportTranslationSettings() { pickSettingsDocument(REQUEST_EXPORT_SETTINGS); }
 
-    void importTranslationSettings() { pickSettingsDocument(REQUEST_IMPORT_SETTINGS); }
+    public void importTranslationSettings() { pickSettingsDocument(REQUEST_IMPORT_SETTINGS); }
 
-    boolean isSettingsTransferBusy() { return settingsDocumentRequest != 0 || settingsFileTransfer != null; }
+    public boolean isSettingsTransferBusy() { return settingsDocumentRequest != 0 || settingsFileTransfer != null; }
 
     @SuppressWarnings("deprecation")
     private void pickSettingsDocument(int request) {
@@ -559,17 +561,17 @@ public final class ModSettingsActivity extends Activity {
     public final class TranslationUi extends SettingsSheet {
         TranslationUi() { super(ModSettingsActivity.this, ModSettingsActivity.this.palette, locale); }
 
-        @Override int verticalInsets() { return topInset + bottomInset; }
-        LinearLayout card(LinearLayout parent) { return ModSettingsActivity.this.card(parent); }
-        void header(LinearLayout parent, String title) { ModSettingsActivity.this.header(parent, title); }
-        TextView navigation(LinearLayout parent, String title, String value, View.OnClickListener click) {
+        @Override protected int verticalInsets() { return topInset + bottomInset; }
+        public LinearLayout card(LinearLayout parent) { return ModSettingsActivity.this.card(parent); }
+        public void header(LinearLayout parent, String title) { ModSettingsActivity.this.header(parent, title); }
+        public TextView navigation(LinearLayout parent, String title, String value, View.OnClickListener click) {
             return ModSettingsActivity.this.navigation(parent, title, value, click);
         }
-        EditText searchBox(LinearLayout parent) { return ModSettingsActivity.this.searchBox(parent); }
+        public EditText searchBox(LinearLayout parent) { return ModSettingsActivity.this.searchBox(parent); }
         @Override public void openSheet(View content) { ModSettingsActivity.this.openSheet(content); }
         @Override public void closeSheet() { ModSettingsActivity.this.closeSheet(); }
 
-        void openPage(String title, View content) {
+        public void openPage(String title, View content) {
             hideKeyboard(root);
             Page page = new Page(title, false);
             page.content.addView(content);
@@ -578,7 +580,7 @@ public final class ModSettingsActivity extends Activity {
 
         public void closePage() { pop(); }
 
-        Toggle toggle(LinearLayout card, String title, String description,
+        public Toggle toggle(LinearLayout card, String title, String description,
                 java.util.function.BooleanSupplier current, java.util.function.Consumer<Boolean> save) {
             LinearLayout row = row(card);
             // Titles only; the description opens from the "i" next to the switch.
@@ -604,7 +606,7 @@ public final class ModSettingsActivity extends Activity {
             return toggle;
         }
 
-        TextView feature(LinearLayout card, String title, Runnable open, Toggle toggle,
+        public TextView feature(LinearLayout card, String title, Runnable open, Toggle toggle,
                          java.util.function.Consumer<Boolean> save) {
             LinearLayout group = new LinearLayout(ModSettingsActivity.this);
             group.setGravity(Gravity.CENTER_VERTICAL);
@@ -632,20 +634,20 @@ public final class ModSettingsActivity extends Activity {
             return status;
         }
 
-        void modelRow(LinearLayout card, String name, String uses, Runnable open) {
+        public void modelRow(LinearLayout card, String name, String uses, Runnable open) {
             LinearLayout row = row(card);
             texts(row, name, uses);
             addChevron(row);
             row.setOnClickListener(Safe.click("settings", v -> open.run()));
         }
 
-        void animateRows(ViewGroup page) {
+        public void animateRows(ViewGroup page) {
             if (motion() && page.isLaidOut())
                 android.transition.TransitionManager.beginDelayedTransition(page,
                         new android.transition.AutoTransition().setDuration(80));
         }
 
-        void showInfo(String title, String text) { openSheet(infoSheet(title, text)); }
+        public void showInfo(String title, String text) { openSheet(infoSheet(title, text)); }
 
         private void bindSwitch(View row, Toggle toggle, java.util.function.Consumer<Boolean> save) {
             // The switch reacts the moment the finger lands, not when it lifts.
@@ -687,7 +689,7 @@ public final class ModSettingsActivity extends Activity {
         }
     }
 
-    static void setAccessibilityChecked(AccessibilityNodeInfo info, boolean checked) {
+    public static void setAccessibilityChecked(AccessibilityNodeInfo info, boolean checked) {
         info.setCheckable(true);
         if (Build.VERSION.SDK_INT >= 36) {
             info.setChecked(checked ? AccessibilityNodeInfo.CHECKED_STATE_TRUE : AccessibilityNodeInfo.CHECKED_STATE_FALSE);
@@ -859,7 +861,7 @@ public final class ModSettingsActivity extends Activity {
         row.addView(chevron, params);
     }
 
-    static GradientDrawable rounded(int color, int radius) {
+    public static GradientDrawable rounded(int color, int radius) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
         drawable.setCornerRadius(radius);
@@ -871,7 +873,7 @@ public final class ModSettingsActivity extends Activity {
         if (manager != null) manager.hideSoftInputFromWindow(view.getWindowToken(), 0);
     }
 
-    int dp(float value) {
+    public int dp(float value) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
     }
 

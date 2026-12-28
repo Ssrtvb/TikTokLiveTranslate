@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
@@ -13,14 +13,13 @@ import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
 import com.ssrtvb.tiktoklivetranslate.caption.CaptionLines;
 import com.ssrtvb.tiktoklivetranslate.comment.TranslationCopyIcon;
 import com.ssrtvb.tiktoklivetranslate.comment.TranslationIcon;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionOptions;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionStyle;
-import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
-import com.ssrtvb.tiktoklivetranslate.settings.TranslationAppearance;
+import com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.DetailPage;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;
@@ -30,8 +29,8 @@ import java.util.function.Function;
 import java.util.function.IntConsumer;
 
 
-import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.index;
-import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.sync;
+import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.index;
+import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.sync;
 
 /** Appearance previews, reveal animation and quick actions. */
 final class TranslationDisplayPages {

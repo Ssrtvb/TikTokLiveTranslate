@@ -9,7 +9,7 @@ public final class TranslationAppearance {
     private TranslationAppearance() { }
 
     /** Empty restores the original light blue; alpha values are intentionally unsupported. */
-    public static String normalizeColor(String value) {
+    static String normalizeColor(String value) {
         String normalized = value == null ? "" : value.trim();
         if (normalized.isEmpty()) return "";
         if (!normalized.matches("#[0-9A-Fa-f]{6}")) {

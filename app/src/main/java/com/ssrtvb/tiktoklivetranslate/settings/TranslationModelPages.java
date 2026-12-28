@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.text.InputType;
 import android.view.View;
@@ -7,10 +7,10 @@ import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
-import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
+import com.ssrtvb.tiktoklivetranslate.ModSettingsActivity;
 import com.ssrtvb.tiktoklivetranslate.caption.LiveSpeechClient;
 import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
-import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
+import com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.DetailPage;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
 import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;
@@ -24,8 +24,8 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 
-import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.index;
-import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.watcher;
+import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.index;
+import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.watcher;
 
 /** Translation and speech profiles, configuration editor, model catalog and service tests. */
 final class TranslationModelPages {
