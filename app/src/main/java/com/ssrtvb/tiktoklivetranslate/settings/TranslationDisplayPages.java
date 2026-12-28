@@ -28,7 +28,6 @@ import java.util.Locale;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 
-
 import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.index;
 import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.sync;
 

@@ -28,7 +28,6 @@ import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.List;
 
-
 /**
  * Adds a native "LIVE translation" row at the top of TikTok's Settings and privacy screen
  * and hosts the module's own screen inside TikTok's settings activity.

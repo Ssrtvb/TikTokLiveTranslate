@@ -11,7 +11,7 @@ import java.lang.reflect.Modifier;
 
 /**
  * The few hook primitives the module needs, independent of the Xposed API flavour.
- * {@link ModuleMain} plugs in the modern libxposed API, {@link MainHook} the legacy one
+ * {@link com.ssrtvb.tiktoklivetranslate.ModuleMain} plugs in the modern libxposed API, {@link com.ssrtvb.tiktoklivetranslate.MainHook} the legacy one
  * for older LSPosed builds; feature code only ever talks to this class.
  */
 public final class Hooks {

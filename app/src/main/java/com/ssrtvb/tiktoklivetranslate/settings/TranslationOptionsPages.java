@@ -22,7 +22,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 
-
 import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.index;
 import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.sync;
 

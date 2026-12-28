@@ -23,7 +23,6 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-
 import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.index;
 import static com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage.watcher;
 
