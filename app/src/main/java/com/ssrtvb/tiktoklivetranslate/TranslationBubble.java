@@ -9,6 +9,8 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.ui.LiveTheme;
+
 @android.annotation.SuppressLint("ViewConstructor")
 final class TranslationBubble extends TextView {
     private static final int HOLD_MS = 1500;

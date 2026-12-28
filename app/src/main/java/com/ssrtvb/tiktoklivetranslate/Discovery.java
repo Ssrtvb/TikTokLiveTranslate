@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 
+import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;

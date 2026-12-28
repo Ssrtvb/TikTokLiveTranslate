@@ -7,6 +7,9 @@ import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
+import com.ssrtvb.tiktoklivetranslate.util.Safe;
+
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -15,7 +18,6 @@ import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
 
 import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.index;
 import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.watcher;

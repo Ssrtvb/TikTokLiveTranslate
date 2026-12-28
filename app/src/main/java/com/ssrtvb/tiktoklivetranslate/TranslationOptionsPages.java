@@ -8,6 +8,10 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
+import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
+import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -16,8 +20,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
-import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
 
 import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.index;
 import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.sync;

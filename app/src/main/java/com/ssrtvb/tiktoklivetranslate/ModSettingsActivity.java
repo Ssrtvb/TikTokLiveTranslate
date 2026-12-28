@@ -33,6 +33,12 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
+import com.ssrtvb.tiktoklivetranslate.ui.Glyph;
+import com.ssrtvb.tiktoklivetranslate.ui.Palette;
+import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
+import com.ssrtvb.tiktoklivetranslate.util.Safe;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;

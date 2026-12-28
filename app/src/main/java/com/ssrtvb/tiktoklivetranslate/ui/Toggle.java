@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.ui;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -11,7 +11,7 @@ import android.view.animation.PathInterpolator;
 
 /** The owning row handles clicks. The thumb widens on press and reverses smoothly on repeat taps. */
 @android.annotation.SuppressLint("ViewConstructor")
-final class Toggle extends View {
+public final class Toggle extends View {
     /** Strong ease-out, cubic-bezier(0.23, 1, 0.32, 1). */
     private static final Interpolator EASE = new PathInterpolator(0.23f, 1f, 0.32f, 1f);
 
@@ -25,15 +25,15 @@ final class Toggle extends View {
     /** How far the thumb has widened under the finger. */
     private float pressed;
 
-    Toggle(Context context, Palette palette) {
+    public Toggle(Context context, Palette palette) {
         super(context);
         this.palette = palette;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
-    boolean checked() { return checked; }
+    public boolean checked() { return checked; }
 
-    void setChecked(boolean value, boolean animate) {
+    public void setChecked(boolean value, boolean animate) {
         if (animator != null) animator.cancel();
         checked = value;
         float target = value ? 1f : 0f;
@@ -57,7 +57,7 @@ final class Toggle extends View {
     }
 
     /** The finger went down on (true) or left (false) the row. */
-    void press(boolean down) {
+    public void press(boolean down) {
         if (pressAnimator != null) pressAnimator.cancel();
         if (!ValueAnimator.areAnimatorsEnabled()) return;
         pressAnimator = ValueAnimator.ofFloat(pressed, down ? 1f : 0f);

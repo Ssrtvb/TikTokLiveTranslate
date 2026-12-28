@@ -1,5 +1,7 @@
 package com.ssrtvb.tiktoklivetranslate;
 
+import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
+
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;

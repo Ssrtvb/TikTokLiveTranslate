@@ -1,22 +1,22 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.ui;
 
 /** Colors for the module's monochrome settings surfaces. */
-final class Palette {
-    final boolean dark;
-    final int background;
-    final int card;
-    final int pressed;
-    final int textPrimary;
-    final int textSecondary;
-    final int textTertiary;
-    final int chevron;
-    final int field;
-    final int trackOff;
+public final class Palette {
+    public final boolean dark;
+    public final int background;
+    public final int card;
+    public final int pressed;
+    public final int textPrimary;
+    public final int textSecondary;
+    public final int textTertiary;
+    public final int chevron;
+    public final int field;
+    public final int trackOff;
     final int thumb;
     /** A thin line, for outlined marks. */
-    final int hairline;
+    public final int hairline;
 
-    Palette(boolean dark) {
+    public Palette(boolean dark) {
         this.dark = dark;
         if (dark) {
             background = 0xFF0A0A0B;

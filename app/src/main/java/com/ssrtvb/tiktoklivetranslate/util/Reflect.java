@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.util;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -7,14 +7,14 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** A LIVE split can load an identically named class in a different loader. */
-final class Reflect {
+public final class Reflect {
     private static final Object MISSING = new Object();
     private static final Map<Class<?>, Map<String, Object>> METHODS = new ConcurrentHashMap<>();
     private static final Map<Class<?>, Map<String, Object>> FIELDS = new ConcurrentHashMap<>();
 
     private Reflect() { }
 
-    static Method method(Class<?> type, String name) {
+    public static Method method(Class<?> type, String name) {
         Map<String, Object> methods = METHODS.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>());
         Object cached = methods.get(name);
         if (cached == null) {
@@ -36,7 +36,7 @@ final class Reflect {
      * that fails to resolve, and its getParameterTypes() throws NoClassDefFoundError (#12); one
      * such method must not hide the others.
      */
-    static Method[] methods(Class<?> type) {
+    public static Method[] methods(Class<?> type) {
         try {
             return usable(type, type.getDeclaredMethods());
         } catch (Throwable error) {
@@ -46,7 +46,7 @@ final class Reflect {
     }
 
     /** Declared fields whose types load; see {@link #methods}. */
-    static Field[] fields(Class<?> type) {
+    public static Field[] fields(Class<?> type) {
         Field[] all;
         try {
             all = type.getDeclaredFields();
@@ -69,7 +69,7 @@ final class Reflect {
     }
 
     /** Declared constructors whose parameters load; see {@link #methods}. */
-    static Constructor<?>[] constructors(Class<?> type) {
+    public static Constructor<?>[] constructors(Class<?> type) {
         Constructor<?>[] all;
         try {
             all = type.getDeclaredConstructors();
@@ -120,7 +120,7 @@ final class Reflect {
         } catch (Throwable ignored) { }
     }
 
-    static Field field(Class<?> type, String name) {
+    public static Field field(Class<?> type, String name) {
         Map<String, Object> fields = FIELDS.computeIfAbsent(type, ignored -> new ConcurrentHashMap<>());
         Object cached = fields.get(name);
         if (cached == null) {
@@ -137,7 +137,7 @@ final class Reflect {
         return cached == MISSING ? null : (Field) cached;
     }
 
-    static Object call(Object target, String name) {
+    public static Object call(Object target, String name) {
         if (target == null) return null;
         Method method = method(target.getClass(), name);
         if (method == null) return null;
@@ -148,7 +148,7 @@ final class Reflect {
         }
     }
 
-    static Object get(Object target, String name) {
+    public static Object get(Object target, String name) {
         if (target == null) return null;
         Field field = field(target.getClass(), name);
         if (field == null) return null;
@@ -159,7 +159,7 @@ final class Reflect {
         }
     }
 
-    static boolean getBoolean(Object target, String name) {
+    public static boolean getBoolean(Object target, String name) {
         return Boolean.TRUE.equals(get(target, name));
     }
 }

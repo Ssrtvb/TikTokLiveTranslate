@@ -9,6 +9,9 @@ import android.widget.LinearLayout.LayoutParams;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
+import com.ssrtvb.tiktoklivetranslate.util.Safe;
+
 import java.util.Locale;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;

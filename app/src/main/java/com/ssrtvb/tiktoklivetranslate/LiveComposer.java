@@ -21,6 +21,9 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.ui.Palette;
+import com.ssrtvb.tiktoklivetranslate.util.Safe;
+
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;

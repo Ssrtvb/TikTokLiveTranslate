@@ -9,6 +9,11 @@ import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.SystemClock;
 
+import com.ssrtvb.tiktoklivetranslate.ui.Views;
+import com.ssrtvb.tiktoklivetranslate.util.Reflect;
+import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
+import com.ssrtvb.tiktoklivetranslate.util.Safe;
+
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;

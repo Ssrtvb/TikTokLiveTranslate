@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.ui;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
@@ -12,12 +12,12 @@ import android.view.ViewParent;
 import android.widget.EditText;
 
 /** Colors shared by the composer and inline feedback in a LIVE room. */
-final class LiveTheme {
+public final class LiveTheme {
     private static final LiveTheme LIGHT = new LiveTheme(false);
     private static final LiveTheme DARK = new LiveTheme(true);
 
-    final boolean dark;
-    final int background, primary, border;
+    public final boolean dark;
+    public final int background, primary, border;
 
     private LiveTheme(boolean dark) {
         this.dark = dark;
@@ -28,12 +28,12 @@ final class LiveTheme {
 
     // TikTok's theme selector uses the night resource qualifier of the current screen.
     // White LIVE comment text appears in both themes.
-    static LiveTheme forHost(Context context) {
+    public static LiveTheme forHost(Context context) {
         int mode = context.getResources().getConfiguration().uiMode;
         return (mode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES ? DARK : LIGHT;
     }
 
-    static LiveTheme forInput(EditText input, Context context) {
+    public static LiveTheme forInput(EditText input, Context context) {
         View current = input;
         for (int depth = 0; current != null && depth <= 3; depth++) {
             Drawable background = current.getBackground();

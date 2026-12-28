@@ -14,6 +14,11 @@ import android.view.ViewTreeObserver;
 import android.widget.EditText;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.ui.Views;
+import com.ssrtvb.tiktoklivetranslate.util.Reflect;
+import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
+import com.ssrtvb.tiktoklivetranslate.util.Safe;
+
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;

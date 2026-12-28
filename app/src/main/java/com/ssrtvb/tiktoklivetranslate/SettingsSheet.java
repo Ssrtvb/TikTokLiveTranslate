@@ -15,6 +15,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
+import com.ssrtvb.tiktoklivetranslate.ui.Palette;
+import com.ssrtvb.tiktoklivetranslate.util.Safe;
+
 import java.util.Locale;
 import java.util.function.Function;
 

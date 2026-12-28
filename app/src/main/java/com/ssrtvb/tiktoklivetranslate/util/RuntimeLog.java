@@ -1,6 +1,8 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.util;
 
 import android.content.Context;
+
+import com.ssrtvb.tiktoklivetranslate.Hooks;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -15,7 +17,7 @@ import java.util.Locale;
  * TikTok's cache/tlt-runtime.log (rewritten on each launch, capped at 256 KB). The previous launch's
  * log is kept as tlt-runtime-prev.log, so a crash is still there after TikTok restarts.
  */
-final class RuntimeLog {
+public final class RuntimeLog {
     static final String FILE = "tlt-runtime.log";
     static final String PREVIOUS = "tlt-runtime-prev.log";
     private static final long LIMIT = 256 * 1024;
@@ -25,13 +27,13 @@ final class RuntimeLog {
 
     private RuntimeLog() { }
 
-    static void log(String message) {
+    public static void log(String message) {
         Hooks.log(message);
         write(message);
     }
 
     /** Called once the Application context exists; lines logged before that are written first. */
-    static synchronized void attach(Context context) {
+    public static synchronized void attach(Context context) {
         if (file != null) return;
         try {
             File target = new File(context.getCacheDir(), FILE);

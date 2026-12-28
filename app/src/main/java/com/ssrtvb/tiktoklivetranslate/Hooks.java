@@ -2,6 +2,8 @@ package com.ssrtvb.tiktoklivetranslate;
 
 import android.util.Log;
 
+import com.ssrtvb.tiktoklivetranslate.util.Reflect;
+
 import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -11,7 +13,7 @@ import java.lang.reflect.Modifier;
  * {@link ModuleMain} plugs in the modern libxposed API, {@link MainHook} the legacy one
  * for older LSPosed builds; feature code only ever talks to this class.
  */
-final class Hooks {
+public final class Hooks {
     interface Backend {
         void hook(Member target, Hook hook);
 
@@ -123,7 +125,7 @@ final class Hooks {
         }
     }
 
-    static void log(String message) {
+    public static void log(String message) {
         Backend active = backend;
         if (active != null) active.log(message);
         else Log.i(TAG, message);

@@ -6,6 +6,8 @@ import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
+
 import java.util.Map;
 
 /** Feature availability and failure details for the current host. */

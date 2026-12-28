@@ -25,6 +25,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.ui.LiveTheme;
+
 /** A compact composer surface with full-height touch targets and independent artwork. */
 final class ComposerToolbar extends LinearLayout {
     final TextView translate;

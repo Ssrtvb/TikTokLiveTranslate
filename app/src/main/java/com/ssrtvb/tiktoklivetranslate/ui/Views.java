@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.ui;
 
 import android.app.Activity;
 import android.content.Context;
@@ -8,11 +8,11 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
 
-final class Views {
+public final class Views {
     private Views() { }
 
     /** The activity behind a context, through its wrappers. */
-    static Activity activity(Context context) {
+    public static Activity activity(Context context) {
         if (context instanceof Activity) return (Activity) context;
         Set<Context> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         while (context instanceof ContextWrapper && visited.add(context)) {

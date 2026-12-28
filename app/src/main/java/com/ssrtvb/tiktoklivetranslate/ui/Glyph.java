@@ -1,4 +1,4 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.ui;
 
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -9,15 +9,15 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 
 /** Small stroke icons drawn in code, sized on a 24-unit grid like TikTok's icons. */
-final class Glyph extends Drawable {
-    enum Kind { BACK, CHEVRON, CHEVRON_DOWN, SEARCH, INFO }
+public final class Glyph extends Drawable {
+    public enum Kind { BACK, CHEVRON, CHEVRON_DOWN, SEARCH, INFO }
 
     private final Kind kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final int size;
 
-    Glyph(Kind kind, int color, int sizePx) {
+    public Glyph(Kind kind, int color, int sizePx) {
         this.kind = kind;
         this.size = sizePx;
         paint.setColor(color);

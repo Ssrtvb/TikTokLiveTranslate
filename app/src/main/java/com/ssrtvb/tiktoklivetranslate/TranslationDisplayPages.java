@@ -13,13 +13,17 @@ import android.widget.LinearLayout;
 import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
+import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionStyle;
+import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
+import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
+import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
+import com.ssrtvb.tiktoklivetranslate.util.Safe;
+
 import java.util.Locale;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
-import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionStyle;
-import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
 
 import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.index;
 import static com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.sync;

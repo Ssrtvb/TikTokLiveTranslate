@@ -1,11 +1,11 @@
-package com.ssrtvb.tiktoklivetranslate;
+package com.ssrtvb.tiktoklivetranslate.ui;
 
 import android.content.Context;
 import android.graphics.Typeface;
 import android.os.Build;
 
 /** TikTok Sans from TikTok's own font split, with system fallbacks. */
-final class Fonts {
+public final class Fonts {
     private static final String ASSET = "font/TikTokSans-VF.otf";
     private static volatile Typeface regular;
     private static volatile Typeface semibold;
@@ -13,17 +13,17 @@ final class Fonts {
 
     private Fonts() { }
 
-    static Typeface regular(Context context) {
+    public static Typeface regular(Context context) {
         if (regular == null) regular = load(context, 400);
         return regular;
     }
 
-    static Typeface semibold(Context context) {
+    public static Typeface semibold(Context context) {
         if (semibold == null) semibold = load(context, 600);
         return semibold;
     }
 
-    static Typeface bold(Context context) {
+    public static Typeface bold(Context context) {
         if (bold == null) bold = load(context, 700);
         return bold;
     }

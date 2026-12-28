@@ -7,6 +7,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
+import com.ssrtvb.tiktoklivetranslate.ui.Palette;
+import com.ssrtvb.tiktoklivetranslate.ui.Toggle;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;

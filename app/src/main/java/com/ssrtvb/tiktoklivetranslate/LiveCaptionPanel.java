@@ -24,6 +24,7 @@ import android.widget.TextView;
 
 import com.ssrtvb.tiktoklivetranslate.AiTranslationSettings.CaptionOptions;
 import com.ssrtvb.tiktoklivetranslate.LiveCaptionHistory.Entry;
+import com.ssrtvb.tiktoklivetranslate.ui.Glyph;
 
 /** One visible room owns the text. Only the panel's geometry survives leaving a room. */
 @android.annotation.SuppressLint("ViewConstructor")

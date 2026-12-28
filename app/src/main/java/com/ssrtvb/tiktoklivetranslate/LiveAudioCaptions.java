@@ -9,6 +9,9 @@ import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 
+import com.ssrtvb.tiktoklivetranslate.util.Reflect;
+import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;

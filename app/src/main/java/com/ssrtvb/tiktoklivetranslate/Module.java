@@ -3,6 +3,8 @@ package com.ssrtvb.tiktoklivetranslate;
 import android.app.Application;
 import android.content.Context;
 
+import com.ssrtvb.tiktoklivetranslate.util.RuntimeLog;
+
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Starts only this module's translation and settings inside supported TikTok processes. */
