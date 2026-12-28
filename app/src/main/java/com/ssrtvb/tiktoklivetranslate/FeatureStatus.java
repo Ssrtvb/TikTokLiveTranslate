@@ -85,13 +85,13 @@ public enum FeatureStatus {
         }
     }
 
-    synchronized void problem(Evidence issue) {
+    public synchronized void problem(Evidence issue) {
         if (evidence == Evidence.VERIFIED && (issue.state == State.MISSING
                 || issue == Evidence.NO_SEND || issue == Evidence.NO_MIC)) return;
         evidence = issue;
     }
 
-    synchronized void verified() {
+    public synchronized void verified() {
         evidence = Evidence.VERIFIED;
     }
 }

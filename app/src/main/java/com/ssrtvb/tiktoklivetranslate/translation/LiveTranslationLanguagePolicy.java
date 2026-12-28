@@ -1,6 +1,6 @@
 package com.ssrtvb.tiktoklivetranslate.translation;
 
-import com.ssrtvb.tiktoklivetranslate.LiveEmojiCodes;
+import com.ssrtvb.tiktoklivetranslate.comment.LiveEmojiCodes;
 
 import java.text.Normalizer;
 import java.util.Arrays;

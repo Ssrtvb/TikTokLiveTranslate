@@ -1,6 +1,6 @@
 package com.ssrtvb.tiktoklivetranslate.translation;
 
-import com.ssrtvb.tiktoklivetranslate.LiveCaptionPipeline;
+import com.ssrtvb.tiktoklivetranslate.caption.LiveCaptionPipeline;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.Request;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.ServiceHint;

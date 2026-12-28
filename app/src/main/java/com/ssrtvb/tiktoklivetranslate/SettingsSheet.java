@@ -24,22 +24,22 @@ import java.util.Locale;
 import java.util.function.Function;
 
 /** The same settings controls can be hosted by the settings page or a live input window. */
-abstract class SettingsSheet {
+public abstract class SettingsSheet {
     private final Context context;
     private final Palette colors;
     private final boolean chinese;
 
-    SettingsSheet(Context context, Palette colors, Locale locale) {
+    public SettingsSheet(Context context, Palette colors, Locale locale) {
         this.context = context;
         this.colors = colors;
         chinese = "zh".equals(locale.getLanguage());
     }
 
-    abstract void openSheet(View content);
-    abstract void closeSheet();
+    public abstract void openSheet(View content);
+    public abstract void closeSheet();
     int verticalInsets() { return 0; }
 
-    void chooseLanguage(boolean outgoing, Function<Runnable, Boolean> save) {
+    public void chooseLanguage(boolean outgoing, Function<Runnable, Boolean> save) {
         String current = outgoing ? AiTranslationSettings.sendLanguage() : AiTranslationSettings.receiveLanguage();
         Function<String, Boolean> select = code -> save.apply(() -> {
             if (outgoing) AiTranslationSettings.setSendLanguage(code);
@@ -64,7 +64,7 @@ abstract class SettingsSheet {
         openSheet(content);
     }
 
-    LinearLayout panel(View content, int bottomInset) {
+    public LinearLayout panel(View content, int bottomInset) {
         LinearLayout panel = new LinearLayout(context);
         panel.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable shape = new GradientDrawable();

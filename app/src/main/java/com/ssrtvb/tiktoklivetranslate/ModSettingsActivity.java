@@ -33,6 +33,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Glyph;
@@ -565,7 +566,7 @@ public final class ModSettingsActivity extends Activity {
             return ModSettingsActivity.this.navigation(parent, title, value, click);
         }
         EditText searchBox(LinearLayout parent) { return ModSettingsActivity.this.searchBox(parent); }
-        @Override void openSheet(View content) { ModSettingsActivity.this.openSheet(content); }
+        @Override public void openSheet(View content) { ModSettingsActivity.this.openSheet(content); }
         @Override public void closeSheet() { ModSettingsActivity.this.closeSheet(); }
 
         void openPage(String title, View content) {

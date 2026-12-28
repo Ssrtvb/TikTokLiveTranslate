@@ -1,6 +1,6 @@
 package com.ssrtvb.tiktoklivetranslate.translation;
 
-import com.ssrtvb.tiktoklivetranslate.LiveEmojiCodes;
+import com.ssrtvb.tiktoklivetranslate.comment.LiveEmojiCodes;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient.TranslationException;
 
 import java.io.IOException;

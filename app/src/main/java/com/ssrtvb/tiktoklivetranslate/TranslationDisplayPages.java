@@ -14,6 +14,9 @@ import android.widget.LinearLayout.LayoutParams;
 import android.widget.TextView;
 
 import com.ssrtvb.tiktoklivetranslate.LiveTranslationSettingsPage.DetailPage;
+import com.ssrtvb.tiktoklivetranslate.caption.CaptionLines;
+import com.ssrtvb.tiktoklivetranslate.comment.TranslationCopyIcon;
+import com.ssrtvb.tiktoklivetranslate.comment.TranslationIcon;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionOptions;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings.CaptionStyle;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;

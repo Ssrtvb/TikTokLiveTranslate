@@ -1,6 +1,6 @@
 package com.ssrtvb.tiktoklivetranslate.translation;
 
-import com.ssrtvb.tiktoklivetranslate.LiveCaptionPipeline;
+import com.ssrtvb.tiktoklivetranslate.caption.LiveCaptionPipeline;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 
 import org.json.JSONException;

@@ -14,6 +14,15 @@ import android.view.ViewTreeObserver;
 import android.widget.EditText;
 import android.widget.TextView;
 
+import com.ssrtvb.tiktoklivetranslate.caption.LiveAudioCaptions;
+import com.ssrtvb.tiktoklivetranslate.comment.LivePinnedComment;
+import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
+import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslationPolicy;
+import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslationScanGate;
+import com.ssrtvb.tiktoklivetranslate.comment.TranslationAction;
+import com.ssrtvb.tiktoklivetranslate.composer.LiveComposer;
+import com.ssrtvb.tiktoklivetranslate.composer.NativeDraftCallbacks;
+import com.ssrtvb.tiktoklivetranslate.composer.NativeDraftLifecycle;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.ui.Views;
 import com.ssrtvb.tiktoklivetranslate.util.Reflect;
@@ -61,7 +70,7 @@ public final class LiveTranslationHooks {
 
     private LiveTranslationHooks() { }
 
-    static void install(Application app, ClassLoader loader) {
+    public static void install(Application app, ClassLoader loader) {
         if (installed) return;
         installed = true;
         discover(loader);
@@ -727,7 +736,7 @@ public final class LiveTranslationHooks {
         }
     }
 
-    static boolean currentSelection(TextView text, Object model, String original) {
+    public static boolean currentSelection(TextView text, Object model, String original) {
         if (model == null || !original.equals(content(model)) || !belongsToCurrentRoom(model)) return false;
         Bound bound = VISIBLE.get(text);
         if (bound == null) return !installed;

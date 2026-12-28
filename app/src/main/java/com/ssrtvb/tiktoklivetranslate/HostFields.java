@@ -10,12 +10,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
 /** Cache class structure, never host objects or field values. */
-final class HostFields {
+public final class HostFields {
     private static final ConcurrentHashMap<Class<?>, List<Field>> CACHE = new ConcurrentHashMap<>();
 
     private HostFields() { }
 
-    static List<Field> instanceFields(Class<?> owner) {
+    public static List<Field> instanceFields(Class<?> owner) {
         return CACHE.computeIfAbsent(owner, type -> {
             List<Field> fields = new ArrayList<>();
             for (Class<?> c = type; c != null && c != Object.class; c = c.getSuperclass()) {
@@ -32,7 +32,7 @@ final class HostFields {
         });
     }
 
-    static Field typed(Class<?> owner, String preferred, Predicate<Class<?>> type) {
+    public static Field typed(Class<?> owner, String preferred, Predicate<Class<?>> type) {
         Field known = Reflect.field(owner, preferred);
         if (known != null && !Modifier.isStatic(known.getModifiers()) && type.test(known.getType())) return known;
         Field match = null;
@@ -44,7 +44,7 @@ final class HostFields {
         return match;
     }
 
-    static Object read(Field field, Object owner) {
+    public static Object read(Field field, Object owner) {
         if (field == null || owner == null) return null;
         try {
             return field.get(owner);
@@ -54,7 +54,7 @@ final class HostFields {
     }
 
     /** A recycled row with an existing but changed binding must never fall back to a stale field. */
-    static Field binding(Object owner, String preferred, Object expected) {
+    public static Field binding(Object owner, String preferred, Object expected) {
         if (owner == null || expected == null) return null;
         Field known = Reflect.field(owner.getClass(), preferred);
         if (known != null) return read(known, owner) == expected ? known : null;
