@@ -5,9 +5,11 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -40,9 +42,8 @@ public final class LiveCaptionPanel extends FrameLayout {
     private final ViewGroup root;
     private final SharedPreferences prefs;
     private final float density;
-    private final TextView collapse, cc, emptyMessage, historyError;
-    private final TextView pause;
-    private final ImageButton latest;
+    private final TextView cc, emptyMessage, historyError;
+    private final ImageButton pause, collapse, latest;
     private final LinearLayout header, empty;
     private final FrameLayout historyBody;
     private final View grip, outside, handle, waveform, connectingDots;
@@ -125,20 +126,13 @@ public final class LiveCaptionPanel extends FrameLayout {
         historyError.setEllipsize(TextUtils.TruncateAt.END);
         historyError.setVisibility(GONE);
         header.addView(historyError, new LinearLayout.LayoutParams(0, -2, 1f));
-        pause = label(20, SECONDARY);
-        pause.setGravity(Gravity.CENTER);
-        pause.setAlpha(CONTROL_ALPHA);
-        pause.setContentDescription("暂停字幕");
+        pause = headerButton();
         pause.setVisibility(pauseToggle == null ? GONE : VISIBLE);
         if (pauseToggle != null) pause.setOnClickListener(view -> pauseToggle.run());
-        header.addView(pause, new LinearLayout.LayoutParams(dp(40), -1));
-        collapse = label(22, SECONDARY);
-        collapse.setText("−");
+        collapse = headerButton();
+        collapse.setImageDrawable(new Glyph(Glyph.Kind.MINUS, SECONDARY, dp(20)));
         collapse.setContentDescription("收起字幕");
-        collapse.setGravity(Gravity.CENTER);
-        collapse.setAlpha(CONTROL_ALPHA);
         collapse.setOnClickListener(view -> animateTo(Mode.MINI));
-        header.addView(collapse, new LinearLayout.LayoutParams(dp(40), -1));
         addView(header, new LayoutParams(-1, dp(40)));
         handle = new View(getContext()) {
             private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -249,9 +243,23 @@ public final class LiveCaptionPanel extends FrameLayout {
         setPaused(this.pausedState.getAsBoolean());
     }
 
+    private ImageButton headerButton() {
+        ImageButton button = new ImageButton(getContext());
+        RippleDrawable ripple = new RippleDrawable(ColorStateList.valueOf(0x33ffffff), null, null);
+        ripple.setRadius(dp(17));
+        button.setBackground(ripple);
+        button.setPadding(0, 0, 0, 0);
+        button.setScaleType(ImageView.ScaleType.CENTER);
+        button.setImageTintList(null);
+        button.setAlpha(CONTROL_ALPHA);
+        header.addView(button, new LinearLayout.LayoutParams(dp(40), -1));
+        return button;
+    }
+
     public void setPaused(boolean value) {
         if (pauseToggle == null) return;
-        pause.setText(value ? "▶" : "Ⅱ");
+        pause.setImageDrawable(new Glyph(value ? Glyph.Kind.PLAY : Glyph.Kind.PAUSE, value ? ACCENT : SECONDARY, dp(20)));
+        pause.setAlpha(value ? 1f : CONTROL_ALPHA);
         pause.setContentDescription(value ? "继续字幕" : "暂停字幕");
         cc.setPadding(0, 0, value || error ? 0 : dp(14), 0);
         cc.setText(value ? "CC Ⅱ" : (error ? "CC !" : "CC"));

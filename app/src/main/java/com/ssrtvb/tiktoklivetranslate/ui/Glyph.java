@@ -8,9 +8,9 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 
-/** Small stroke icons drawn in code, sized on a 24-unit grid like TikTok's icons. */
+/** Small icons drawn in code, sized on a 24-unit grid like TikTok's icons. */
 public final class Glyph extends Drawable {
-    public enum Kind { BACK, CHEVRON, CHEVRON_DOWN, CHEVRON_UP, SEARCH, INFO }
+    public enum Kind { BACK, CHEVRON, CHEVRON_DOWN, CHEVRON_UP, SEARCH, INFO, PAUSE, PLAY, MINUS }
 
     private final Kind kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -21,7 +21,7 @@ public final class Glyph extends Drawable {
         this.kind = kind;
         this.size = sizePx;
         paint.setColor(color);
-        paint.setStyle(Paint.Style.STROKE);
+        paint.setStyle(kind == Kind.PLAY ? Paint.Style.FILL : Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeJoin(Paint.Join.ROUND);
     }
@@ -39,6 +39,27 @@ public final class Glyph extends Drawable {
         canvas.scale(unit, unit);
         path.reset();
         switch (kind) {
+            case PAUSE:
+                paint.setStrokeWidth(3.6f);
+                path.moveTo(8f, 6.5f);
+                path.lineTo(8f, 17.5f);
+                path.moveTo(16f, 6.5f);
+                path.lineTo(16f, 17.5f);
+                break;
+            case PLAY:
+                path.moveTo(6.8f, 6.4f);
+                path.quadTo(6.8f, 3.9f, 9f, 5.2f);
+                path.lineTo(18.6f, 10.8f);
+                path.quadTo(20.6f, 12f, 18.6f, 13.2f);
+                path.lineTo(9f, 18.8f);
+                path.quadTo(6.8f, 20.1f, 6.8f, 17.6f);
+                path.close();
+                break;
+            case MINUS:
+                paint.setStrokeWidth(2.6f);
+                path.moveTo(5.5f, 12f);
+                path.lineTo(18.5f, 12f);
+                break;
             case BACK:
                 paint.setStrokeWidth(2.2f);
                 path.moveTo(20.5f, 12f);
