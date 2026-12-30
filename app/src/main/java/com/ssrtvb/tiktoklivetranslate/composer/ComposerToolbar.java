@@ -35,12 +35,15 @@ public final class ComposerToolbar extends LinearLayout {
     public final TextView translate;
     public final TextView undo;
     public final TextView language;
+    public final TextView suggestion;
+    public final TextView backTranslate;
     private final LineIcon translationIcon;
     private final LineIcon undoIcon;
     private final LineIcon languageIcon;
+    private final LineIcon backIcon;
     private final LineIcon progressIcon;
     private ValueAnimator progress;
-    private boolean busy;
+    private boolean busy, temporaryLanguage;
     private LiveTheme theme;
 
     ComposerToolbar(Context context) {
@@ -55,17 +58,24 @@ public final class ComposerToolbar extends LinearLayout {
         translationIcon = new LineIcon(Glyph.TRANSLATE);
         undoIcon = new LineIcon(Glyph.UNDO);
         languageIcon = new LineIcon(Glyph.LANGUAGE);
+        backIcon = new LineIcon(Glyph.UNDO);
         progressIcon = new LineIcon(Glyph.PROGRESS);
         translate = button();
         undo = button();
         language = button();
+        suggestion = button();
+        backTranslate = button();
         language.setEllipsize(android.text.TextUtils.TruncateAt.END);
         language.setMinWidth(dp(56));
         language.setMaxWidth(dp(160));
         addView(translate, new LayoutParams(-2, dp(44)));
         addView(undo, new LayoutParams(-2, dp(44)));
+        addView(backTranslate, new LayoutParams(-2, dp(44)));
+        addView(suggestion, new LayoutParams(-2, dp(44)));
         addView(language, new LayoutParams(-2, dp(44)));
         undo.setVisibility(GONE);
+        suggestion.setVisibility(GONE);
+        backTranslate.setVisibility(GONE);
         update(null, false);
         // Animate only our controls. The native editor and its caret stay under TikTok's control.
         LayoutTransition changes = new LayoutTransition();
@@ -81,7 +91,9 @@ public final class ComposerToolbar extends LinearLayout {
 
     void update(EditText input, boolean busy) {
         Context context = input == null ? getContext() : input.getContext();
-        language.setVisibility(AiTranslationSettings.composerLanguageShortcutEnabled() ? VISIBLE : GONE);
+        language.setVisibility(AiTranslationSettings.composerLanguageShortcutEnabled() || temporaryLanguage ? VISIBLE : GONE);
+        if (!AiTranslationSettings.replySuggestionEnabled()) suggestion.setVisibility(GONE);
+        if (!AiTranslationSettings.backTranslationEnabled()) backTranslate.setVisibility(GONE);
         String idle = LiveTranslation.label(context, "翻译", "Translate");
         if (!idle.contentEquals(translate.getText())) {
             translate.setText(idle);
@@ -108,7 +120,7 @@ public final class ComposerToolbar extends LinearLayout {
             // InsetDrawable reports its insets as padding. Keep those visual-only so the
             // 44dp children stay inside the 44dp toolbar instead of being pushed down.
             setPadding(dp(2), 0, dp(2), 0);
-            for (TextView action : new TextView[]{translate, undo, language}) {
+            for (TextView action : new TextView[]{translate, undo, language, suggestion, backTranslate}) {
                 action.setBackground(inset(new RippleDrawable(ColorStateList.valueOf(ripple), null,
                         rounded(Color.WHITE))));
                 action.setPadding(dp(10), 0, dp(10), 0);
@@ -116,12 +128,15 @@ public final class ComposerToolbar extends LinearLayout {
             }
             translate.setTextColor(new ColorStateList(new int[][]{
                     new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{secondary, primary}));
+            suggestion.setTextColor(dark ? 0xff79b8ff : 0xff1465c4);
             translationIcon.color(primary);
             undoIcon.color(primary);
             languageIcon.color(primary);
+            backIcon.color(primary);
             progressIcon.color(secondary);
             undo.setCompoundDrawablesRelative(undoIcon, null, null, null);
             language.setCompoundDrawablesRelative(languageIcon, null, null, null);
+            backTranslate.setCompoundDrawablesRelative(backIcon, null, null, null);
         }
         if (this.busy != busy || appearanceChanged) {
             this.busy = busy;
@@ -135,9 +150,16 @@ public final class ComposerToolbar extends LinearLayout {
         syncProgress();
     }
 
-    void setLanguage(String target) {
+    void setLanguage(String target) { setLanguage(target, false); }
+
+    void setLanguage(String target, boolean temporary) {
         Context context = getContext();
+        if (temporaryLanguage != temporary) {
+            language.setEllipsize(temporary ? android.text.TextUtils.TruncateAt.MIDDLE : android.text.TextUtils.TruncateAt.END);
+        }
+        temporaryLanguage = temporary;
         String name = TranslationLanguages.name(target);
+        if (temporary) name += " · " + LiveTranslation.label(context, "本次", "once");
         if (!name.contentEquals(language.getText())) {
             boolean animate = language.length() > 0 && language.isShown() && ValueAnimator.areAnimatorsEnabled();
             language.setText(name);
@@ -148,6 +170,58 @@ public final class ComposerToolbar extends LinearLayout {
         }
         language.setContentDescription(LiveTranslation.label(context, "发送目标语言：", "Outgoing translation language: ")
                 + name);
+    }
+
+    void setSuggestion(String languageName, boolean visible) {
+        suggestion.setVisibility(visible ? VISIBLE : GONE);
+        if (!visible) return;
+        String text = LiveTranslation.label(getContext(), "建议", "Suggest ") + languageName;
+        if (text.contentEquals(suggestion.getText())) return;
+        suggestion.setText(text);
+        suggestion.setContentDescription(suggestion.getText());
+    }
+
+    void showBackTranslation(boolean visible) {
+        backTranslate.setVisibility(visible ? VISIBLE : GONE);
+        if (visible) {
+            String label = LiveTranslation.label(getContext(), "回译", "Back");
+            if (label.contentEquals(backTranslate.getText())) return;
+            backTranslate.setText(label);
+            backTranslate.setContentDescription(label);
+        }
+    }
+
+    @Override protected void onMeasure(int width, int height) {
+        int available = MeasureSpec.getMode(width) == MeasureSpec.UNSPECIFIED
+                ? getResources().getDisplayMetrics().widthPixels : MeasureSpec.getSize(width);
+        int count = 0;
+        for (int i = 0; i < getChildCount(); i++) if (getChildAt(i).getVisibility() != GONE) count++;
+        boolean compact = count >= 3 && available < dp(count * 94 + 18);
+        int padding = dp(compact ? 5 : 10);
+        int actions = count;
+        int divider = getDividerDrawable() == null ? 0 : getDividerDrawable().getIntrinsicWidth();
+        int space = available - getPaddingLeft() - getPaddingRight() - divider * Math.max(0, count - 1);
+        if (language.getVisibility() != GONE) {
+            actions--;
+            int label = (int) Math.ceil(language.getPaint().measureText(language.getText().toString()));
+            // Keep the language target stationary when Undo and Back appear beside it.
+            int desired = label + 2 * dp(10) + languageIcon.getIntrinsicWidth() + language.getCompoundDrawablePadding();
+            int reserved = Math.max(dp(56), Math.min(dp(160), desired));
+            space -= Math.min(reserved, Math.max(dp(56), space - actions * dp(44)));
+        }
+        int actionLimit = Math.max(dp(44), space / Math.max(1, actions));
+        for (int i = 0; i < getChildCount(); i++) {
+            TextView button = (TextView) getChildAt(i);
+            int inset = button == language ? dp(10) : padding;
+            if (button.getPaddingLeft() != inset) button.setPadding(inset, 0, inset, 0);
+            Drawable icon = button == translate ? (busy ? progressIcon : translationIcon)
+                    : button == language ? languageIcon : button == undo ? undoIcon : button == backTranslate ? backIcon : null;
+            if (compact && button != language && !(busy && button == translate)) icon = null;
+            if (button.getCompoundDrawablesRelative()[0] != icon) button.setCompoundDrawablesRelative(icon, null, null, null);
+            int limit = button == language ? dp(160) : actionLimit;
+            if (button.getMaxWidth() != limit) button.setMaxWidth(limit);
+        }
+        super.onMeasure(width, height);
     }
 
     public boolean isDark() { return theme.dark; }
@@ -210,6 +284,8 @@ public final class ComposerToolbar extends LinearLayout {
         button.setIncludeFontPadding(false);
         button.setCompoundDrawablePadding(dp(4));
         button.setMinHeight(dp(44));
+        button.setMinWidth(dp(44));
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setClickable(true);
         button.setFocusable(true);
         button.setAccessibilityDelegate(new AccessibilityDelegate() {

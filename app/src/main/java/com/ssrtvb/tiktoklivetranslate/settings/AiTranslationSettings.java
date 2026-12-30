@@ -105,6 +105,9 @@ public final class AiTranslationSettings {
     private static SharedPreferences preferences;
     private static boolean receive;
     private static boolean send;
+    private static boolean replySuggestion = true;
+    private static boolean backTranslation = true;
+    private static boolean quickTone = true;
     private static boolean composerLanguageShortcut = true;
     private static boolean manualTranslation = true;
     private static boolean manualRetry = true;
@@ -144,6 +147,9 @@ public final class AiTranslationSettings {
         preferences = context.getSharedPreferences("tlt_live_translation", Context.MODE_PRIVATE);
         receive = preferences.getBoolean("receive", false);
         send = preferences.getBoolean("send", false);
+        replySuggestion = readActionEnabled(preferences, "reply_suggestion");
+        backTranslation = readActionEnabled(preferences, "back_translation");
+        quickTone = readActionEnabled(preferences, "quick_tone");
         composerLanguageShortcut = readActionEnabled(preferences, "composer_language_shortcut_enabled");
         manualTranslation = readActionEnabled(preferences, "manual_translation_enabled");
         manualRetry = readActionEnabled(preferences, "manual_retry_enabled");
@@ -192,6 +198,9 @@ public final class AiTranslationSettings {
 
     public static synchronized boolean receiveEnabled() { return receive; }
     public static synchronized boolean sendEnabled() { return send; }
+    public static synchronized boolean replySuggestionEnabled() { return replySuggestion; }
+    public static synchronized boolean backTranslationEnabled() { return backTranslation; }
+    public static synchronized boolean quickToneEnabled() { return quickTone; }
     public static synchronized boolean composerLanguageShortcutEnabled() { return composerLanguageShortcut; }
     public static synchronized boolean manualTranslationEnabled() { return manualTranslation; }
     public static synchronized boolean manualRetryEnabled() { return manualRetry; }
@@ -202,6 +211,17 @@ public final class AiTranslationSettings {
     public static synchronized boolean audioCaptionsEnabled() { return audioCaptions; }
     static synchronized List<Profile> speechProfiles() { return new ArrayList<>(SPEECH_PROFILES.values()); }
     public static synchronized Profile activeSpeech() { return SPEECH_PROFILES.get(selectedSpeech); }
+    public static synchronized Profile fallback(boolean speech) {
+        if (preferences == null) return null;
+        String id = preferences.getString(speech ? "fallback_speech" : "fallback_translation", "");
+        return (speech ? SPEECH_PROFILES : PROFILES).get(id);
+    }
+
+    public static synchronized String fallbackFingerprint(boolean speech) {
+        Profile model = fallback(speech);
+        return model == null ? "" : model.fingerprint();
+    }
+
     static synchronized String captionSelection() { return selectedCaption; }
     public static synchronized Profile activeCaption() {
         return selectedCaption.isEmpty() ? active() : PROFILES.get(selectedCaption);
@@ -469,6 +489,33 @@ public final class AiTranslationSettings {
         changed();
     }
 
+    static void setReplySuggestionEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (replySuggestion == value) return;
+            store().edit().putBoolean("reply_suggestion", value).apply();
+            replySuggestion = value;
+        }
+        changed();
+    }
+
+    static void setBackTranslationEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (backTranslation == value) return;
+            store().edit().putBoolean("back_translation", value).apply();
+            backTranslation = value;
+        }
+        changed();
+    }
+
+    static void setQuickToneEnabled(boolean value) {
+        synchronized (AiTranslationSettings.class) {
+            if (quickTone == value) return;
+            store().edit().putBoolean("quick_tone", value).apply();
+            quickTone = value;
+        }
+        changed();
+    }
+
     static void setComposerLanguageShortcutEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
             if (composerLanguageShortcut == value) return;
@@ -663,6 +710,9 @@ public final class AiTranslationSettings {
             PROFILES.clear();
             receive = false;
             send = false;
+            replySuggestion = true;
+            backTranslation = true;
+            quickTone = true;
             composerLanguageShortcut = true;
             manualTranslation = true;
             manualRetry = true;
@@ -783,6 +833,9 @@ public final class AiTranslationSettings {
     private static String exportSettings(boolean includeCredentials) {
         try {
             JSONObject result = new JSONObject().put("version", includeCredentials ? 2 : 1).put("receive", receive).put("send", send)
+                    .put("reply_suggestion", replySuggestion)
+                    .put("back_translation", backTranslation)
+                    .put("quick_tone", quickTone)
                     .put("composer_language_shortcut_enabled", composerLanguageShortcut)
                     .put("manual_translation_enabled", manualTranslation)
                     .put("manual_retry_enabled", manualRetry)
@@ -830,6 +883,9 @@ public final class AiTranslationSettings {
                 selectedSend = restored.selectedSend;
                 receive = restored.receive;
                 send = restored.send;
+                replySuggestion = restored.replySuggestion;
+                backTranslation = restored.backTranslation;
+                quickTone = restored.quickTone;
                 composerLanguageShortcut = restored.composerLanguageShortcut;
                 manualTranslation = restored.manualTranslation;
                 manualRetry = restored.manualRetry;

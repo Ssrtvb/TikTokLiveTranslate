@@ -128,6 +128,9 @@ public final class LiveTranslationSettingsPage extends LinearLayout {
                 + (AiTranslationSettings.manualRetryEnabled() ? 1 : 0)
                 + (AiTranslationSettings.retranslationEnabled() ? 1 : 0)
                 + (AiTranslationSettings.copyTranslationEnabled() ? 1 : 0)
+                + (AiTranslationSettings.replySuggestionEnabled() ? 1 : 0)
+                + (AiTranslationSettings.backTranslationEnabled() ? 1 : 0)
+                + (AiTranslationSettings.quickToneEnabled() ? 1 : 0)
                 + (AiTranslationSettings.composerLanguageShortcutEnabled() ? 1 : 0);
         quickStatus.setText(String.format(Locale.ROOT, t("%d 项开启", "%d on"), enabled));
         String count = t("%d 个", "%d");

@@ -126,7 +126,7 @@ public final class LiveTranslationLanguagePolicy {
      * Shared Latin, Cyrillic, Arabic, Devanagari and Bengali scripts need distinctive vocabulary
      * plus supporting words. A script alone cannot identify the newly supported languages.
      */
-    static String detectedLanguage(String text) {
+    public static String detectedLanguage(String text) {
         if (text == null || text.isEmpty()) return "";
         String body = LiveEmojiCodes.strip(MENTION.matcher(URL.matcher(text).replaceAll(" ")).replaceAll(" "));
         int han = 0, kana = 0, hangul = 0, latin = 0, thai = 0, greek = 0, hebrew = 0, other = 0;

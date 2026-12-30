@@ -17,6 +17,7 @@ import com.ssrtvb.tiktoklivetranslate.composer.LiveComposer;
 import com.ssrtvb.tiktoklivetranslate.core.LiveTranslationHooks;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
+import com.ssrtvb.tiktoklivetranslate.translation.ApiUsage;
 import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
 import com.ssrtvb.tiktoklivetranslate.translation.TranslationRequests;
 
@@ -53,6 +54,7 @@ public final class LiveTranslation {
 
     public static synchronized void initialize(Context context) {
         AiTranslationSettings.init(context);
+        ApiUsage.init(context);
         if (initialized) return;
         initialized = true;
         REQUESTS.setConcurrency(AiTranslationSettings.concurrency());
@@ -71,6 +73,7 @@ public final class LiveTranslation {
         AiTranslationSettings.Profile sending = AiTranslationSettings.active(true);
         return (profile == null ? "" : profile.fingerprint()) + ':'
                 + (sending == null ? "" : sending.fingerprint()) + ':'
+                + AiTranslationSettings.fallbackFingerprint(false) + ':'
                 + AiTranslationSettings.receiveEnabled() + ':' + AiTranslationSettings.sendEnabled() + ':'
                 + AiTranslationSettings.receiveLanguage() + ':'
                 + AiTranslationSettings.excludedReceiveLanguages() + ':' + AiTranslationSettings.requestOptions().fingerprint();
@@ -167,21 +170,43 @@ public final class LiveTranslation {
 
     static String requestConfiguration(AiTranslationSettings.Profile profile, String target) {
         return (profile == null ? "unconfigured" : profile.fingerprint()) + '\0'
+                + AiTranslationSettings.fallbackFingerprint(false) + '\0'
                 + AiTranslationSettings.requestOptions().fingerprint() + '\0' + target;
     }
 
     public static TranslationHistory.ContentKey contentKey(long room, AiTranslationSettings.Profile profile,
             String target, String original) {
-        return new TranslationHistory.ContentKey(room, requestConfiguration(profile, target), original);
+        return contentKey(room, profile, target, original, "");
+    }
+
+    public static TranslationHistory.ContentKey contentKey(long room, AiTranslationSettings.Profile profile,
+            String target, String original, String instruction) {
+        return new TranslationHistory.ContentKey(room, requestConfiguration(profile, target), original, instruction);
     }
 
     public static TranslationDispatcher.Cancelable request(AiTranslationSettings.Profile profile,
             TranslationHistory.ContentKey key, String target, boolean outgoing,
             java.util.function.BooleanSupplier valid, Callback callback, boolean isolated) {
+        return request(profile, key, target, outgoing, valid, callback, isolated, "");
+    }
+
+    public static TranslationDispatcher.Cancelable request(AiTranslationSettings.Profile profile,
+            TranslationHistory.ContentKey key, String target, boolean outgoing,
+            java.util.function.BooleanSupplier valid, Callback callback, boolean isolated, String tone) {
+        return request(profile, key, target, outgoing, valid, callback, isolated, tone,
+                outgoing ? ApiUsage.Source.DRAFT : ApiUsage.Source.COMMENT);
+    }
+
+    public static TranslationDispatcher.Cancelable request(AiTranslationSettings.Profile profile,
+            TranslationHistory.ContentKey key, String target, boolean outgoing,
+            java.util.function.BooleanSupplier valid, Callback callback, boolean isolated, String tone,
+            ApiUsage.Source source) {
         AiTranslationSettings.RequestOptions options = AiTranslationSettings.requestOptions();
         long runtime = epoch;
         long history = HISTORY.generation();
         java.util.function.BooleanSupplier current = () -> runtime == epoch && valid.getAsBoolean();
+        boolean probe = outgoing && isolated && key.room == 0 && source == ApiUsage.Source.DRAFT;
+        String cached = !isolated && key.room > 0 && current.getAsBoolean() ? HISTORY.find(key) : null;
         TranslationDispatcher.Callback delivered = new TranslationDispatcher.Callback() {
             @Override public void completed(String value, Throwable error) {
                 if (runtime != epoch || history != HISTORY.generation() || !valid.getAsBoolean()) return;
@@ -195,20 +220,20 @@ public final class LiveTranslation {
                 if (runtime == epoch && history == HISTORY.generation() && valid.getAsBoolean()) callback.progressed(value);
             }
         };
-        if (!isolated && key.room > 0 && current.getAsBoolean()) {
-            String cached = HISTORY.find(key);
-            if (cached != null) {
-                delivered.completed(cached, null);
-                return () -> { };
-            }
+        if (cached != null) {
+            delivered.completed(cached, null);
+            return () -> { };
         }
         TranslationDispatcher.ProgressWork work = (remainingMillis, progress) -> {
             try {
-                return AiTranslationClient.translate(profile, key.original, target, options, remainingMillis, progress::accept);
+                if (probe) return AiTranslationClient.translate(profile, key.original, target, options, remainingMillis, progress::accept);
+                return AiTranslationClient.translateLive(profile, key.original, target, options, remainingMillis,
+                        progress::accept, tone, source);
             } catch (AiTranslationClient.TranslationException failure) {
                 AiTranslationSettings.Profile active = AiTranslationSettings.active(outgoing);
                 // Apply throttling even if the row was recycled and its callback was cancelled.
-                if (failure.status == 429 && failure.retryable && active != null && profile != null
+                if (!probe && failure.status == 429 && failure.retryable && active != null && profile != null
+                        && AiTranslationSettings.fallback(false) == null
                         && active.fingerprint().equals(profile.fingerprint())
                         && options.fingerprint().equals(AiTranslationSettings.requestOptions().fingerprint())) {
                     REQUESTS.pauseIncoming(Math.max(1000, failure.retryAfterMillis));

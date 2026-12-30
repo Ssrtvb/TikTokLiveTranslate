@@ -2,9 +2,7 @@ package com.ssrtvb.tiktoklivetranslate.composer;
 
 import android.app.Dialog;
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.Rect;
-import android.graphics.drawable.ColorDrawable;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.Spanned;
@@ -15,8 +13,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
-import android.view.Window;
-import android.view.WindowManager;
+import android.view.WindowInsets;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -28,9 +25,9 @@ import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslationPolicy;
 import com.ssrtvb.tiktoklivetranslate.comment.TranslationHistory;
 import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
-import com.ssrtvb.tiktoklivetranslate.settings.SettingsSheet;
 import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
-import com.ssrtvb.tiktoklivetranslate.ui.Palette;
+import com.ssrtvb.tiktoklivetranslate.translation.ApiUsage;
+import com.ssrtvb.tiktoklivetranslate.settings.TranslationLanguages;
 import com.ssrtvb.tiktoklivetranslate.util.Safe;
 
 import java.lang.ref.WeakReference;
@@ -56,6 +53,13 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     private String lastText;
     private String requestTarget;
     private String requestContext;
+    private static final ReplyLanguage REPLY = new ReplyLanguage();
+    private volatile String temporaryTarget;
+    private String suggestedTarget;
+    private Dialog actionDialog;
+    private boolean reversing;
+    private String draftOriginal;
+    private String translatedBody;
     private boolean restoreOnNextLayout = true;
     private boolean hostRestoring;
     private boolean hostClosing;
@@ -70,6 +74,8 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     int previousToolbarHeight = -1;
     int previousInputWidth = -1;
     int previousAnchorTop = Integer.MIN_VALUE;
+    private boolean toolbarFits = true;
+    private final ComposerDialogSpace dialogSpace = new ComposerDialogSpace();
     int anchorRight, previousAnchorRight;
     int anchorNodesRemaining;
     volatile boolean visible;
@@ -88,7 +94,14 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         undo = toolbar.undo;
         lastText = input.getText().toString();
         translate.setOnClickListener(v -> translate());
+        translate.setOnLongClickListener(v -> {
+            if (!AiTranslationSettings.quickToneEnabled()) return false;
+            chooseTone();
+            return true;
+        });
         toolbar.language.setOnClickListener(Safe.click("language picker", v -> chooseLanguage()));
+        toolbar.suggestion.setOnClickListener(Safe.click("reply language suggestion", v -> chooseSuggestedLanguage()));
+        toolbar.backTranslate.setOnClickListener(Safe.click("draft back translation", v -> backTranslate()));
         undo.setOnClickListener(v -> {
             EditText edit = this.input.get();
             if (edit == null) return;
@@ -96,6 +109,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                 invalidateDraft();
                 return;
             }
+            if (busy) cancel();
             String original = draft.undo(edit.getText().toString());
             if (original == null) return;
             RESTORATIONS.edited(restorationOwner);
@@ -103,26 +117,32 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                     ? LiveEmojiSpans.capture(edit.getText(), edit.getResources()) : originalEmoji)) {
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
-            originalEmoji = null;
-            acceptedContext = null;
-            undo.setVisibility(View.GONE);
+            invalidateDraft();
         });
     }
 
     public static void clearRoomState() {
+        REPLY.clear();
         RESTORATIONS.clear();
     }
 
     /** The native send operation can leave its old characters visible until dismissal. */
     public void sentDraft() {
+        REPLY.clear();
         RESTORATIONS.clear();
         invalidateDraft();
         restoreOnNextLayout = false;
         cancel();
+        temporaryTarget = null;
+        suggestedTarget = null;
+        if (actionDialog != null) actionDialog.dismiss();
+        draftOriginal = null;
+        translatedBody = null;
     }
 
     public void settingsChanged(boolean configurationChanged) {
-        if (configurationChanged || (busy && !AiTranslationSettings.sendLanguage().equals(requestTarget))) {
+        if (configurationChanged || (busy && (reversing ? !AiTranslationSettings.backTranslationEnabled()
+                : !effectiveTarget().equals(requestTarget) || temporaryTarget != null && !AiTranslationSettings.replySuggestionEnabled()))) {
             cancel();
         } else {
             refresh();
@@ -132,6 +152,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     /** These two narrow hooks bracket the host's own saved-draft initialization. */
     public void beginHostDraft() {
         hostRestoring = true;
+        if (busy) cancel();
         // The host may reuse an older editor after a newer one has owned the draft.
         // Its explicit initialization is a new claim; old layout callbacks are not.
         restorationOwner = RESTORATIONS.newOwner();
@@ -162,6 +183,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         draft.invalidate();
         originalEmoji = null;
         undo.setVisibility(View.GONE);
+        toolbar.showBackTranslation(false);
         toolbar.setVisibility(View.GONE);
         toolbar.stop();
     }
@@ -189,10 +211,14 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         if (saved == null) return;
         draft.begin(saved.original);
         if (!draft.accept(saved.original, saved.original, current)) return;
+        int prefix = replyPrefixLength(edit.getText());
+        draftOriginal = saved.original.substring(Math.min(prefix, saved.original.length()));
+        translatedBody = current.substring(prefix);
         originalEmoji = saved.payload;
         acceptedContext = context;
         lastText = current;
         undo.setVisibility(View.VISIBLE);
+        toolbar.showBackTranslation(AiTranslationSettings.backTranslationEnabled());
     }
 
     private boolean sameContext(String expected, String actual) {
@@ -205,6 +231,9 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         originalEmoji = null;
         acceptedContext = null;
         undo.setVisibility(View.GONE);
+        toolbar.showBackTranslation(false);
+        draftOriginal = null;
+        translatedBody = null;
     }
 
     /** Reply identity includes the exact protected recipient and the native quote above it. */
@@ -251,33 +280,20 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     private void chooseLanguage() {
         EditText edit = input.get();
         if (removed || edit == null || !AiTranslationSettings.sendEnabled()
-                || !AiTranslationSettings.composerLanguageShortcutEnabled()) return;
+                || temporaryTarget == null && !AiTranslationSettings.composerLanguageShortcutEnabled()) return;
         if (languageDialog != null) languageDialog.dismiss();
         if (busy) cancel();
         Context context = edit.getContext();
-        Dialog dialog = new Dialog(context);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setCanceledOnTouchOutside(true);
+        if (temporaryTarget != null) {
+            REPLY.select(restorationOwner, draftContext(edit), null);
+            temporaryTarget = null;
+            refresh();
+            return;
+        }
+        ComposerSheet sheet = new ComposerSheet(context, toolbar.isDark());
+        Dialog dialog = sheet.dialog;
         dialog.setOnDismissListener(ignored -> { if (languageDialog == dialog) languageDialog = null; });
-        Window window = dialog.getWindow();
-        if (window == null) return;
-        window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        window.setGravity(Gravity.BOTTOM);
-        window.setWindowAnimations(android.R.style.Animation_InputMethod);
-        window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        window.setDimAmount(.60f);
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         languageDialog = dialog;
-        SettingsSheet sheet = new SettingsSheet(context, new Palette(toolbar.isDark()),
-                context.getResources().getConfiguration().getLocales().get(0)) {
-            @Override public void openSheet(View content) {
-                dialog.setContentView(panel(content, 0));
-                if (!dialog.isShowing()) dialog.show();
-                window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            }
-
-            @Override public void closeSheet() { dialog.dismiss(); }
-        };
         sheet.chooseLanguage(true, save -> {
             if (removed || !AiTranslationSettings.sendEnabled()
                     || !AiTranslationSettings.composerLanguageShortcutEnabled()
@@ -324,6 +340,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     void unwatch() {
+        dialogSpace.release();
         LiveAudioCaptions.composerChanged(input.get(), null);
         ViewTreeObserver previous = observer.get();
         if (previous != null && previous.isAlive()) previous.removeOnPreDrawListener(this);
@@ -333,20 +350,29 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     @Override public boolean onPreDraw() {
         EditText edit = input.get();
         FrameLayout host = root.get();
-        visible = !removed && host != null && LiveTranslation.visible(edit, true, visibleBounds);
+        visible = !removed && !hostClosing && host != null && LiveTranslation.visible(edit, true, visibleBounds);
         if (visible && AiTranslationSettings.sendEnabled()) {
             if (!hostClosing && !hostRestoring) {
-                if (busy && !sameContext(requestContext, draftContext(edit))) cancel();
-                if (undo.getVisibility() == View.VISIBLE
-                        && !sameContext(acceptedContext, draftContext(edit))) invalidateDraft();
+                String identity = draftContext(edit);
+                updateReplySuggestion(identity);
+                if (busy && (!sameContext(requestContext, identity)
+                        || !reversing && !effectiveTarget().equals(requestTarget))) cancel();
+                if (undo.getVisibility() == View.VISIBLE && !sameContext(acceptedContext, identity)) invalidateDraft();
                 restoreRetained(edit);
             }
-            toolbar.setVisibility(View.VISIBLE);
             toolbar.update(edit, busy);
             // getGlobalVisibleRect uses the root/window coordinate space. Keep the
             // input and decor positions in that space too, including offset dialogs.
             edit.getLocationInWindow(inputLocation);
             int anchorTop = toolbarAnchorTop(edit, host);
+            host.getLocationInWindow(rootLocation);
+            int y = anchorTop - rootLocation[1] - dp(edit.getContext(), 44) - dp(edit.getContext(), 4);
+            WindowInsets insets = host.getRootWindowInsets();
+            int safeTop = Math.max(host.getPaddingTop(), insets == null ? 0 : insets.getSystemWindowInsetTop());
+            toolbarFits = y >= safeTop;
+            if (!toolbarFits) dialogSpace.reserve(host, edit, safeTop - y);
+            // Keep measuring during keyboard movement, without covering the native quote or input.
+            toolbar.setVisibility(toolbarFits ? View.VISIBLE : View.INVISIBLE);
             boolean geometryChanged = !visibleBounds.equals(previousBounds)
                     || host.getWidth() != previousRootWidth
                     || toolbar.getMeasuredWidth() != previousToolbarWidth
@@ -355,10 +381,8 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                     || anchorRight != previousAnchorRight
                     || anchorTop != previousAnchorTop;
             if (geometryChanged) {
-                host.getLocationInWindow(rootLocation);
                 int x = Math.max(0, Math.min(host.getWidth() - toolbar.getMeasuredWidth(),
                         anchorRight - rootLocation[0] - toolbar.getMeasuredWidth()));
-                int y = Math.max(0, anchorTop - rootLocation[1] - toolbar.getHeight() - dp(edit.getContext(), 4));
                 if (toolbar.getX() != x) toolbar.setX(x);
                 if (toolbar.getY() != y) toolbar.setY(y);
                 previousBounds.set(visibleBounds);
@@ -370,6 +394,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                 previousAnchorTop = anchorTop;
             }
         } else {
+            dialogSpace.release();
             previousBounds.setEmpty();
             toolbar.setVisibility(View.GONE);
             toolbar.stop();
@@ -431,12 +456,22 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         EditText edit = input.get();
         if (edit != null) {
             toolbar.update(edit, busy);
-            toolbar.setLanguage(AiTranslationSettings.sendLanguage());
+            if (visible && !hostRestoring && !hostClosing) updateReplySuggestion(draftContext(edit));
+            toolbar.setLanguage(effectiveTarget(), temporaryTarget != null);
+            toolbar.showBackTranslation(undo.getVisibility() == View.VISIBLE && translatedBody != null
+                    && AiTranslationSettings.backTranslationEnabled());
         }
-        toolbar.setVisibility(visible && AiTranslationSettings.sendEnabled() ? View.VISIBLE : View.GONE);
+        toolbar.setVisibility(!visible || !AiTranslationSettings.sendEnabled() ? View.GONE
+                : toolbarFits ? View.VISIBLE : View.INVISIBLE);
     }
 
-    void translate() {
+    private String effectiveTarget() {
+        return temporaryTarget == null ? AiTranslationSettings.sendLanguage() : temporaryTarget;
+    }
+
+    void translate() { translate(""); }
+
+    private void translate(String tone) {
         EditText edit = input.get();
         if (edit == null || busy || removed || !LiveTranslation.visible(edit, true)
                 || !AiTranslationSettings.sendEnabled()) return;
@@ -445,30 +480,37 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
             toast(edit.getContext(), label(edit.getContext(), "请先在直播翻译设置中配置 AI 模型", "Configure an AI model in LIVE translation settings first"));
             return;
         }
-        LiveEmojiSpans emoji = LiveEmojiSpans.capture(edit.getText(), edit.getResources());
-        String original = edit.getText().toString();
-        if (original.trim().isEmpty()) return;
+        String displayed = edit.getText().toString();
+        if (displayed.trim().isEmpty()) return;
+        final String context = draftContext(edit);
+        boolean again = undo.getVisibility() == View.VISIBLE && draftOriginal != null
+                && draft.matches(displayed) && sameContext(acceptedContext, context);
+        LiveEmojiSpans emoji = again && originalEmoji != null ? originalEmoji
+                : LiveEmojiSpans.capture(edit.getText(), edit.getResources());
         // The native reply recipient can be a display name containing spaces. Its span,
         // not a guess at username syntax, defines the prefix that must stay untouched.
-        final String prefix = original.substring(0, replyPrefixLength(edit.getText()));
-        final String body = original.substring(prefix.length());
+        final String prefix = displayed.substring(0, replyPrefixLength(edit.getText()));
+        final String body = again ? draftOriginal : displayed.substring(prefix.length());
+        final String original = prefix + body;
         if (!LiveTranslationPolicy.translatable(body)) return;
         translate.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         final long ticket = ++revision;
         final long room = epoch;
         final long history = HISTORY.generation();
-        final String target = AiTranslationSettings.sendLanguage();
+        updateReplySuggestion(context);
+        final String target = effectiveTarget();
         requestTarget = target;
-        final String context = draftContext(edit);
         requestContext = context;
-        final TranslationHistory.ContentKey key = contentKey(currentRoomId(), profile, target, body);
-        draft.begin(original);
-        undo.setVisibility(View.GONE);
+        DraftTranslation job = new DraftTranslation(profile, body, target, tone, ApiUsage.Source.DRAFT);
+        final TranslationHistory.ContentKey key = job.key;
+        boolean cached = HISTORY.find(key) != null;
+        // The last accepted translation owns Undo until the replacement actually commits.
+        reversing = false;
         busy = true;
         visible = true;
         refresh();
         TranslationDispatcher.Cancelable submitted = request(profile, key, target, true,
-                () -> visible && revision == ticket && !removed && configured(profile, target, true),
+                () -> visible && revision == ticket && !removed && (job.available() && target.equals(effectiveTarget())),
                 (value, error) -> {
                     EditText current = input.get();
                     if (removed || current == null || ticket != revision || room != epoch
@@ -476,7 +518,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                     busy = false;
                     pending = null;
                     refresh();
-                    if (!LiveTranslation.visible(current, true) || !configured(profile, target, true)
+                    if (!LiveTranslation.visible(current, true) || !(job.available() && target.equals(effectiveTarget()))
                             || !sameContext(context, draftContext(current))) {
                         draft.cancelPending();
                         return;
@@ -485,34 +527,38 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                         toast(current.getContext(), failureMessage(current.getContext(), error, true));
                         return;
                     }
+                    if (!displayed.contentEquals(current.getText()) || value == null || value.trim().isEmpty()) return;
                     String translated = prefix + value;
-                    if (!draft.accept(original, current.getText().toString(), translated)) return;
-                    if (original.equals(translated)) {
-                        HISTORY.acceptDraft(key, value);
-                        draft.invalidate();
-                        return;
-                    }
                     boolean inserted = replace(current, translated, emoji);
                     // Native watchers run synchronously during replacement and can leave
                     // the room or change settings. Such a completion cannot revive history.
                     if (removed || ticket != revision || room != epoch || history != HISTORY.generation()
-                            || !configured(profile, target, true) || !LiveTranslation.visible(current, true)
+                            || !(job.available() && target.equals(effectiveTarget())) || !LiveTranslation.visible(current, true)
                             || !sameContext(context, draftContext(current))) return;
                     if (inserted) {
                         FeatureStatus.COMPOSER.verified();
                         HISTORY.acceptDraft(key, value);
+                        job.delivery.accept(cached);
+                        if (original.equals(translated)) {
+                            invalidateDraft();
+                            return;
+                        }
+                        draft.begin(original);
+                        draft.accept(original, original, translated);
+                        draftOriginal = body;
                         originalEmoji = emoji;
                         lastText = translated;
                         acceptedContext = context;
                         RESTORATIONS.accept(restorationOwner, currentRoomId(), acceptedContext,
                                 original, translated, emoji);
                         undo.setVisibility(View.VISIBLE);
+                        translatedBody = value;
+                        toolbar.showBackTranslation(AiTranslationSettings.backTranslationEnabled());
                     }
                     else {
-                        draft.invalidate();
                         toast(current.getContext(), label(current.getContext(), "无法插入译文，原文已保留", "Could not insert the translation; your draft is unchanged"));
                     }
-                }, false);
+                }, false, job.tone, job.source);
         if (busy && revision == ticket && !removed) pending = submitted;
         else submitted.cancel();
     }
@@ -613,6 +659,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         if (pending != null) pending.cancel();
         pending = null;
         busy = false;
+        reversing = false;
         draft.cancelPending();
         refresh();
     }
@@ -628,6 +675,99 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         if (edit != null) { edit.removeTextChangedListener(this); edit.removeOnAttachStateChangeListener(this); }
         if (toolbar.getParent() instanceof ViewGroup) ((ViewGroup) toolbar.getParent()).removeView(toolbar);
         if (languageDialog != null) languageDialog.dismiss();
+        if (actionDialog != null) actionDialog.dismiss();
+    }
+
+    private void updateReplySuggestion(String identity) {
+        if (hostClosing || hostRestoring) return;
+        EditText edit = input.get();
+        // A newly attached editor can draw before the host restores its text and quote.
+        if (restoreOnNextLayout && AiTranslationSettings.replySuggestionEnabled()
+                && (identity == null || edit == null || edit.length() == 0)) {
+            if (temporaryTarget != null) toolbar.setLanguage(AiTranslationSettings.sendLanguage());
+            temporaryTarget = suggestedTarget = null;
+            toolbar.setSuggestion("", false);
+            return;
+        }
+        REPLY.observe(restorationOwner, currentRoomId(), identity, AiTranslationSettings.replySuggestionEnabled());
+        String target = REPLY.selection(restorationOwner);
+        if (!sameContext(temporaryTarget, target)) {
+            temporaryTarget = target;
+            toolbar.setLanguage(effectiveTarget(), target != null);
+        }
+        suggestedTarget = REPLY.suggestion(restorationOwner, AiTranslationSettings.sendLanguage());
+        boolean show = suggestedTarget != null && undo.getVisibility() != View.VISIBLE && !busy;
+        toolbar.setSuggestion(show ? TranslationLanguages.name(suggestedTarget) : "", show);
+    }
+
+    private void chooseSuggestedLanguage() {
+        EditText edit = input.get();
+        if (edit == null || removed || busy || !toolbar.suggestion.isShown()) return;
+        String identity = draftContext(edit);
+        String previous = suggestedTarget;
+        updateReplySuggestion(identity);
+        if (previous == null || !previous.equals(suggestedTarget)) return;
+        REPLY.select(restorationOwner, identity, previous);
+        refresh();
+    }
+
+    private ComposerSheet actionSheet(EditText edit) {
+        if (actionDialog != null) actionDialog.dismiss();
+        ComposerSheet sheet = new ComposerSheet(edit.getContext(), toolbar.isDark());
+        actionDialog = sheet.dialog;
+        sheet.dialog.setOnDismissListener(dialog -> { if (actionDialog == dialog) actionDialog = null; });
+        return sheet;
+    }
+
+    private void chooseTone() {
+        EditText edit = input.get();
+        if (edit == null || busy || removed || !visible) return;
+        String identity = draftContext(edit);
+        long ticket = revision;
+        actionSheet(edit).tones(tone -> edit.post(() -> {
+            if (ticket == revision && AiTranslationSettings.quickToneEnabled()
+                    && sameContext(identity, draftContext(edit))) translate(tone);
+        }));
+    }
+
+    private void backTranslate() {
+        EditText edit = input.get();
+        if (edit == null || translatedBody == null || draftOriginal == null || busy || removed
+                || !visible || !AiTranslationSettings.backTranslationEnabled()
+                || !sameContext(acceptedContext, draftContext(edit))) return;
+        AiTranslationSettings.Profile profile = AiTranslationSettings.active(true);
+        if (profile == null || !profile.ready()) {
+            toast(edit.getContext(), label(edit.getContext(), "请先配置翻译模型", "Configure a translation model first"));
+            return;
+        }
+        String original = draftOriginal;
+        String translated = translatedBody;
+        DraftTranslation job = DraftTranslation.reverse(profile, original, translated);
+        boolean cached = HISTORY.find(job.key) != null;
+        long ticket = ++revision;
+        requestContext = acceptedContext;
+        requestTarget = job.target;
+        reversing = busy = true;
+        refresh();
+        TranslationDispatcher.Cancelable submitted = request(profile, job.key, job.target, true,
+                () -> visible && revision == ticket && !removed && job.available()
+                        && AiTranslationSettings.backTranslationEnabled(), (value, error) -> {
+                    if (ticket != revision || removed) return;
+                    reversing = busy = false;
+                    pending = null;
+                    refresh();
+                    if (!LiveTranslation.visible(edit, true) || !sameContext(requestContext, draftContext(edit))
+                            || !draft.matches(edit.getText().toString())) return;
+                    if (error != null || value == null) {
+                        toast(edit.getContext(), failureMessage(edit.getContext(), error, true));
+                        return;
+                    }
+                    HISTORY.acceptDraft(job.key, value);
+                    actionSheet(edit).comparison(original, translated, value);
+                    job.delivery.accept(cached);
+                }, false, job.tone, job.source);
+        if (busy && ticket == revision && !removed) pending = submitted;
+        else submitted.cancel();
     }
 
     @Override public void afterTextChanged(Editable text) {

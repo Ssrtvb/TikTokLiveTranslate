@@ -25,6 +25,9 @@ final class AiSettingsBackup {
     final String selectedSend;
     final boolean receive;
     final boolean send;
+    final boolean replySuggestion;
+    final boolean backTranslation;
+    final boolean quickTone;
     final boolean composerLanguageShortcut;
     final boolean manualTranslation;
     final boolean manualRetry;
@@ -93,6 +96,9 @@ final class AiSettingsBackup {
         validateAutoRetryCount(autoRetryCount);
         receive = backupBoolean(json, "receive", false);
         send = backupBoolean(json, "send", false);
+        replySuggestion = backupBoolean(json, "reply_suggestion", true);
+        backTranslation = backupBoolean(json, "back_translation", true);
+        quickTone = backupBoolean(json, "quick_tone", true);
         composerLanguageShortcut = backupBoolean(json, "composer_language_shortcut_enabled", true);
         manualTranslation = backupBoolean(json, "manual_translation_enabled", true);
         manualRetry = backupBoolean(json, "manual_retry_enabled", true);
@@ -129,6 +135,9 @@ final class AiSettingsBackup {
                 .putString("profiles", publicProfiles(profiles.values()).toString()).putString("selected", selected)
                 .putString("selected_send", selectedSend)
                 .putBoolean("receive", receive).putBoolean("send", send)
+                .putBoolean("reply_suggestion", replySuggestion)
+                .putBoolean("back_translation", backTranslation)
+                .putBoolean("quick_tone", quickTone)
                 .putBoolean("composer_language_shortcut_enabled", composerLanguageShortcut)
                 .putBoolean("manual_translation_enabled", manualTranslation)
                 .putBoolean("manual_retry_enabled", manualRetry)

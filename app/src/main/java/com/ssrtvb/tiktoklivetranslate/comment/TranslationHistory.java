@@ -505,16 +505,22 @@ public final class TranslationHistory {
     public static final class ContentKey {
         final long room;
         public final String configuration, original;
+        private final String instruction;
         public ContentKey(long room, String configuration, String original) {
+            this(room, configuration, original, "");
+        }
+        public ContentKey(long room, String configuration, String original, String instruction) {
+            this.instruction = Objects.requireNonNull(instruction);
             this.room = room;
             this.configuration = Objects.requireNonNull(configuration);
             this.original = Objects.requireNonNull(original);
         }
-        @Override public int hashCode() { return Objects.hash(room, configuration, original); }
+        @Override public int hashCode() { return Objects.hash(room, configuration, original, instruction); }
         @Override public boolean equals(Object value) {
             if (!(value instanceof ContentKey)) return false;
             ContentKey other = (ContentKey) value;
-            return room == other.room && configuration.equals(other.configuration) && original.equals(other.original);
+            return room == other.room && configuration.equals(other.configuration) && original.equals(other.original)
+                    && instruction.equals(other.instruction);
         }
     }
 

@@ -28,6 +28,13 @@ final class TranslationProtocol {
     static Request request(AiTranslationSettings.Profile profile, ProtectedText protectedText, String target,
                                    AiTranslationSettings.RequestOptions options, String speaker,
                                    List<LiveCaptionPipeline.ContextLine> context) throws IOException {
+        return request(profile, protectedText, target, options, speaker, context, "");
+    }
+
+    /** Adds a one-shot composer tone without changing the stored global prompt. */
+    public static Request request(AiTranslationSettings.Profile profile, ProtectedText protectedText, String target,
+                                   AiTranslationSettings.RequestOptions options, String speaker,
+                                   List<LiveCaptionPipeline.ContextLine> context, String tone) throws IOException {
         String text = protectedText.masked;
         if (profile == null || !profile.ready()) throw new TranslationException(0, "Configure an AI model and API key first", 0, ServiceHint.NONE, false);
         if (profile.apiKey.indexOf('\n') >= 0 || profile.apiKey.indexOf('\r') >= 0) {
@@ -51,7 +58,9 @@ final class TranslationProtocol {
                     + "Use context and speaker labels only to resolve pronouns and conversational ambiguity. "
                     + "Output only the plain translation, with no context, labels, JSON, surrounding quotes, "
                     + "explanations, replies or reasoning.";
-        String instruction = options.promptTemplate
+        String toneRule = tone == null || tone.trim().isEmpty() ? "" : "\nOne-shot tone for this translation: " + tone.trim()
+                + ". Preserve meaning and output only the translated text.";
+        String instruction = options.promptTemplate + toneRule
                 + "\nMandatory translation rules: The target language is identified by BCP 47 tag " + target
                 + ", including its script and regional variant. " + rules + protectedText.instructions();
         Map<String, String> headers = new LinkedHashMap<>();

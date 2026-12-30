@@ -53,24 +53,32 @@ public final class AiTranslationClient {
     public static String translate(AiTranslationSettings.Profile profile, String text, String target,
                             AiTranslationSettings.RequestOptions options, long remainingMillis,
                             Progress progress) throws IOException {
-        return translate(profile, text, target, options, remainingMillis, progress, null, null);
+        return translate(profile, text, target, options, remainingMillis, progress, null, null, "", () -> { });
+    }
+
+    public static String translateLive(AiTranslationSettings.Profile profile, String text, String target,
+                            AiTranslationSettings.RequestOptions options, long remainingMillis,
+                            Progress progress, String tone, ApiUsage.Source source) throws IOException {
+        return new ServiceRequest(source, profile).execute(remainingMillis, 0, (model, budget, sending) ->
+                translate(model, text, target, options, budget, progress, null, null, tone, sending));
     }
 
     public static String translateCaption(AiTranslationSettings.Profile profile, String text, String speaker,
                                    List<LiveCaptionPipeline.ContextLine> context, String target,
                                    AiTranslationSettings.RequestOptions options, long remainingMillis) throws IOException {
-        return translate(profile, text, target, options, remainingMillis, null, speaker,
-                context == null ? Collections.emptyList() : context);
+        return new ServiceRequest(ApiUsage.Source.CAPTION, profile).execute(remainingMillis, 0, (model, budget, sending) ->
+                translate(model, text, target, options, budget, null, speaker,
+                        context == null ? Collections.emptyList() : context, "", sending));
     }
 
     private static String translate(AiTranslationSettings.Profile profile, String text, String target,
                                     AiTranslationSettings.RequestOptions options, long remainingMillis,
-                                    Progress progress, String speaker,
-                                    List<LiveCaptionPipeline.ContextLine> context) throws IOException {
+                                    Progress progress, String speaker, List<LiveCaptionPipeline.ContextLine> context,
+                                    String tone, Runnable sending) throws IOException {
         if (remainingMillis <= 0) throw new SocketTimeoutException("Translation timed out");
         int timeoutMillis = (int) Math.min(options.timeoutMillis(), remainingMillis);
         ProtectedText protectedText = new ProtectedText(text);
-        Request request = TranslationProtocol.request(profile, protectedText, target, options, speaker, context);
+        Request request = TranslationProtocol.request(profile, protectedText, target, options, speaker, context, tone);
         // Usernames, emoji and whitespace alone have no body to translate. Keep the exact draft.
         if (!protectedText.hasBodyLetters) return text;
         HttpURLConnection connection = (HttpURLConnection) request.url.openConnection();
@@ -86,11 +94,9 @@ public final class AiTranslationClient {
         byte[] payload = request.json.getBytes(StandardCharsets.UTF_8);
         connection.setFixedLengthStreamingMode(payload.length);
         AtomicBoolean timedOut = new AtomicBoolean();
-        ScheduledFuture<?> deadline = DEADLINES.schedule(() -> {
-            timedOut.set(true);
-            connection.disconnect();
-        }, timeoutMillis, TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> deadline = disconnectAfter(connection, timeoutMillis, timedOut);
         try {
+            sending.run();
             try (OutputStream out = connection.getOutputStream()) { out.write(payload); }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
@@ -123,12 +129,23 @@ public final class AiTranslationClient {
             if (timedOut.get()) throw new SocketTimeoutException("Translation timed out");
             // Network exception messages may contain a URL supplied by the user. Keep only type.
             if (error instanceof TranslationException || error instanceof SocketTimeoutException) throw error;
+            if (error instanceof javax.net.ssl.SSLException) {
+                throw new TranslationException(0, "Could not establish a secure connection", 0, ServiceHint.NONE, false);
+            }
             if (error instanceof InterruptedIOException) throw new InterruptedIOException("Translation interrupted");
             throw new TranslationException(0, "Could not connect to the translation service", 0, ServiceHint.NONE, true);
         } finally {
             deadline.cancel(false);
             connection.disconnect();
         }
+    }
+
+    public static ScheduledFuture<?> disconnectAfter(HttpURLConnection connection, int timeoutMillis,
+                                                      AtomicBoolean timedOut) {
+        return DEADLINES.schedule(() -> {
+            timedOut.set(true);
+            connection.disconnect();
+        }, timeoutMillis, TimeUnit.MILLISECONDS);
     }
 
     private static ScheduledThreadPoolExecutor deadlines() {
