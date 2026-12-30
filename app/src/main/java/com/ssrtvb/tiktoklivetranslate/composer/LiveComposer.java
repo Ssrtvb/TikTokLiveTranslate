@@ -56,7 +56,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     private static final ReplyLanguage REPLY = new ReplyLanguage();
     private volatile String temporaryTarget;
     private String suggestedTarget;
-    private Dialog actionDialog;
+    private final ComposerActions actions;
     private boolean reversing;
     private String draftOriginal;
     private String translatedBody;
@@ -90,6 +90,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         this.root = new WeakReference<>(root);
         Context context = input.getContext();
         toolbar = new ComposerToolbar(context);
+        actions = new ComposerActions(context);
         translate = toolbar.translate;
         undo = toolbar.undo;
         lastText = input.getText().toString();
@@ -135,12 +136,10 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         cancel();
         temporaryTarget = null;
         suggestedTarget = null;
-        if (actionDialog != null) actionDialog.dismiss();
-        draftOriginal = null;
-        translatedBody = null;
     }
 
     public void settingsChanged(boolean configurationChanged) {
+        actions.close();
         if (configurationChanged || (busy && (reversing ? !AiTranslationSettings.backTranslationEnabled()
                 : !effectiveTarget().equals(requestTarget) || temporaryTarget != null && !AiTranslationSettings.replySuggestionEnabled()))) {
             cancel();
@@ -151,6 +150,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
 
     /** These two narrow hooks bracket the host's own saved-draft initialization. */
     public void beginHostDraft() {
+        actions.close();
         hostRestoring = true;
         if (busy) cancel();
         // The host may reuse an older editor after a newer one has owned the draft.
@@ -172,12 +172,14 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
 
     /** TikTok clears its Editable while dismissing after saving the draft elsewhere. */
     public void beginHostClose() {
+        actions.close();
         retainForReopening();
         hostClosing = true;
         cancel();
     }
 
     public void finishHostClose() {
+        actions.close();
         visible = false;
         restoreOnNextLayout = true;
         draft.invalidate();
@@ -226,6 +228,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     private void invalidateDraft() {
+        actions.close();
         RESTORATIONS.edited(restorationOwner);
         draft.invalidate();
         originalEmoji = null;
@@ -278,6 +281,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     private void chooseLanguage() {
+        actions.close();
         EditText edit = input.get();
         if (removed || edit == null || !AiTranslationSettings.sendEnabled()
                 || temporaryTarget == null && !AiTranslationSettings.composerLanguageShortcutEnabled()) return;
@@ -324,6 +328,9 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         previousBounds.setEmpty();
         previousRootWidth = previousToolbarWidth = previousToolbarHeight = previousInputWidth = -1;
         previousAnchorTop = Integer.MIN_VALUE;
+        if (actions.getParent() instanceof ViewGroup && actions.getParent() != host) {
+            ((ViewGroup) actions.getParent()).removeView(actions);
+        }
         if (toolbar.getParent() instanceof ViewGroup && toolbar.getParent() != host) {
             ((ViewGroup) toolbar.getParent()).removeView(toolbar);
         }
@@ -340,6 +347,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     void unwatch() {
+        actions.close();
         dialogSpace.release();
         LiveAudioCaptions.composerChanged(input.get(), null);
         ViewTreeObserver previous = observer.get();
@@ -354,6 +362,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         if (visible && AiTranslationSettings.sendEnabled()) {
             if (!hostClosing && !hostRestoring) {
                 String identity = draftContext(edit);
+                if (actions.isOpen() && !sameContext(requestContext, identity)) actions.close();
                 updateReplySuggestion(identity);
                 if (busy && (!sameContext(requestContext, identity)
                         || !reversing && !effectiveTarget().equals(requestTarget))) cancel();
@@ -393,7 +402,9 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                 previousAnchorRight = anchorRight;
                 previousAnchorTop = anchorTop;
             }
+            actions.position(host, edit, toolbar, safeTop);
         } else {
+            actions.close();
             dialogSpace.release();
             previousBounds.setEmpty();
             toolbar.setVisibility(View.GONE);
@@ -401,6 +412,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
             if (busy) cancel();
         }
         View boundary = toolbar.isShown() && toolbar.getHeight() > 0 ? toolbar : edit;
+        if (actions.isShown()) boundary = actions;
         LiveAudioCaptions.composerChanged(edit, visible && edit.hasFocus() ? boundary : null);
         return true;
     }
@@ -472,6 +484,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     void translate() { translate(""); }
 
     private void translate(String tone) {
+        actions.close();
         EditText edit = input.get();
         if (edit == null || busy || removed || !LiveTranslation.visible(edit, true)
                 || !AiTranslationSettings.sendEnabled()) return;
@@ -675,7 +688,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         if (edit != null) { edit.removeTextChangedListener(this); edit.removeOnAttachStateChangeListener(this); }
         if (toolbar.getParent() instanceof ViewGroup) ((ViewGroup) toolbar.getParent()).removeView(toolbar);
         if (languageDialog != null) languageDialog.dismiss();
-        if (actionDialog != null) actionDialog.dismiss();
+        if (actions.getParent() instanceof ViewGroup) ((ViewGroup) actions.getParent()).removeView(actions);
     }
 
     private void updateReplySuggestion(String identity) {
@@ -701,6 +714,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     }
 
     private void chooseSuggestedLanguage() {
+        actions.close();
         EditText edit = input.get();
         if (edit == null || removed || busy || !toolbar.suggestion.isShown()) return;
         String identity = draftContext(edit);
@@ -711,26 +725,28 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         refresh();
     }
 
-    private ComposerSheet actionSheet(EditText edit) {
-        if (actionDialog != null) actionDialog.dismiss();
-        ComposerSheet sheet = new ComposerSheet(edit.getContext(), toolbar.isDark());
-        actionDialog = sheet.dialog;
-        sheet.dialog.setOnDismissListener(dialog -> { if (actionDialog == dialog) actionDialog = null; });
-        return sheet;
-    }
-
     private void chooseTone() {
         EditText edit = input.get();
         if (edit == null || busy || removed || !visible) return;
+        if (actions.isOpen() && !actions.isComparison()) {
+            actions.close();
+            return;
+        }
         String identity = draftContext(edit);
-        long ticket = revision;
-        actionSheet(edit).tones(tone -> edit.post(() -> {
-            if (ticket == revision && AiTranslationSettings.quickToneEnabled()
-                    && sameContext(identity, draftContext(edit))) translate(tone);
-        }));
+        requestContext = identity;
+        actions.tones(edit, tone -> {
+            if (AiTranslationSettings.quickToneEnabled() && sameContext(identity, draftContext(edit))) {
+                translate(tone);
+            }
+        });
     }
 
     private void backTranslate() {
+        if (actions.isComparison()) {
+            actions.close();
+            return;
+        }
+        actions.close();
         EditText edit = input.get();
         if (edit == null || translatedBody == null || draftOriginal == null || busy || removed
                 || !visible || !AiTranslationSettings.backTranslationEnabled()
@@ -763,7 +779,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                         return;
                     }
                     HISTORY.acceptDraft(job.key, value);
-                    actionSheet(edit).comparison(original, translated, value);
+                    actions.comparison(edit, original, translated, value);
                     job.delivery.accept(cached);
                 }, false, job.tone, job.source);
         if (busy && ticket == revision && !removed) pending = submitted;
@@ -803,6 +819,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                 if (toolbar.getParent() == parent
                         && (removed || edit == null || !edit.isAttachedToWindow())) {
                     parent.removeView(toolbar);
+                    if (actions.getParent() == parent) parent.removeView(actions);
                 }
             });
         }
