@@ -21,8 +21,8 @@ android {
         applicationId = "com.ssrtvb.tiktoklivetranslate"
         minSdk = 27
         targetSdk = 36
-        versionCode = 18
-        versionName = "1.2.5"
+        versionCode = 19
+        versionName = "1.2.6"
 
         // The injected module runs with TikTok's resources. Keep the short synthetic
         // “Hello everyone” sample in the module DEX so both loaders can run the probe.
