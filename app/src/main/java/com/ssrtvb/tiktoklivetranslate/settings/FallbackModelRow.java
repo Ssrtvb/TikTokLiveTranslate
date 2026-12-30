@@ -27,7 +27,7 @@ final class FallbackModelRow {
             }
             Profile selected = AiTranslationSettings.fallback(speech);
             String currentId = selected == null ? "" : selected.id;
-            host.modelPages.chooseProfile(title, profiles, currentId, off, description(speech), id -> {
+            host.modelPages.chooseProfile(title, profiles, currentId, off, id -> {
                 if (speech && !id.isEmpty() && !id.equals(currentId)) {
                     confirmAudio(id);
                 } else {
@@ -38,14 +38,6 @@ final class FallbackModelRow {
             Profile selected = AiTranslationSettings.fallback(speech);
             return selected == null ? off : selected.name;
         });
-    }
-
-    private String description(boolean speech) {
-        String rules = host.t("主模型连续两次出现临时故障时，改用备用模型 60 秒。主备相同时跳过切换，限流时按服务端要求等待。",
-                "After two temporary failures, switch for 60 seconds. Identical models are skipped. Rate limits follow the service’s wait time.");
-        if (speech) return rules;
-        return host.t("评论、输入框、回译和字幕翻译共用此设置。\n",
-                "Shared by comments, drafts, back translations and captions.\n") + rules;
     }
 
     private void confirmAudio(String id) {

@@ -194,13 +194,8 @@ public final class LiveTranslationSettingsPage extends LinearLayout {
     }
 
     void choose(String title, String[] values, String[] labels, String selected, Consumer<String> pick) {
-        choose(title, null, values, labels, selected, pick);
-    }
-
-    void choose(String title, String description, String[] values, String[] labels, String selected, Consumer<String> pick) {
         LinearLayout content = ui.sheetColumn();
         ui.heading(content, title);
-        if (description != null) note(content, description);
         LinearLayout list = ui.sheetColumn();
         for (int i = 0; i < values.length; i++) {
             String value = values[i];

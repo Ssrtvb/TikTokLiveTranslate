@@ -429,16 +429,13 @@ final class TranslationDisplayPages {
                     host.t("在输入框工具条显示目标语言入口。", "Show the target language in the composer toolbar."),
                     AiTranslationSettings::composerLanguageShortcutEnabled,
                     value -> host.save(() -> AiTranslationSettings.setComposerLanguageShortcutEnabled(value)));
-            replySuggestion = ui.toggle(composer, host.t("回复语言建议", "Reply language suggestions"),
-                    host.t("按原评论语言推荐本次回复的目标语言。", "Suggest a language for this reply based on the comment."),
+            replySuggestion = ui.toggle(composer, host.t("回复语言建议", "Reply language suggestions"), null,
                     AiTranslationSettings::replySuggestionEnabled,
                     value -> host.save(() -> AiTranslationSettings.setReplySuggestionEnabled(value)));
-            backTranslation = ui.toggle(composer, host.t("草稿回译", "Back-translation"),
-                    host.t("翻译后可回译，核对原意。", "Translate the result back to check its meaning."),
+            backTranslation = ui.toggle(composer, host.t("草稿回译", "Back-translation"), null,
                     AiTranslationSettings::backTranslationEnabled,
                     value -> host.save(() -> AiTranslationSettings.setBackTranslationEnabled(value)));
-            quickTone = ui.toggle(composer, host.t("快捷翻译语气", "Translation tone"),
-                    host.t("长按翻译，选择本次语气。", "Hold Translate to choose a tone for this draft."),
+            quickTone = ui.toggle(composer, host.t("快捷翻译语气", "Translation tone"), null,
                     AiTranslationSettings::quickToneEnabled,
                     value -> host.save(() -> AiTranslationSettings.setQuickToneEnabled(value)));
         }

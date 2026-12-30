@@ -87,7 +87,7 @@ final class TranslationModelPages {
         List<AiTranslationSettings.Profile> available = AiTranslationSettings.profiles();
         if (available.isEmpty()) { edit(null, false); return; }
         AiTranslationSettings.Profile current = AiTranslationSettings.active(outgoing);
-        chooseProfile(title, available, current == null ? "" : current.id, null, null,
+        chooseProfile(title, available, current == null ? "" : current.id, null,
                 id -> AiTranslationSettings.select(id, outgoing));
     }
 
@@ -98,7 +98,7 @@ final class TranslationModelPages {
         TextView speechModel = host.navigation(models, speechTitle, () -> {
             AiTranslationSettings.Profile current = AiTranslationSettings.activeSpeech();
             if (current == null) edit(null, true);
-            else chooseProfile(speechTitle, AiTranslationSettings.speechProfiles(), current.id, null, null, AiTranslationSettings::selectSpeech);
+            else chooseProfile(speechTitle, AiTranslationSettings.speechProfiles(), current.id, null, AiTranslationSettings::selectSpeech);
         });
         fallback.addTo(page, models, true);
         String follow = host.t("跟随评论翻译", "Use comment model");
@@ -106,7 +106,7 @@ final class TranslationModelPages {
         TextView translationModel = host.navigation(models, title, () -> {
             List<AiTranslationSettings.Profile> available = AiTranslationSettings.profiles();
             if (available.isEmpty()) edit(null, false);
-            else chooseProfile(title, available, AiTranslationSettings.captionSelection(), follow, null, AiTranslationSettings::selectCaption);
+            else chooseProfile(title, available, AiTranslationSettings.captionSelection(), follow, AiTranslationSettings::selectCaption);
         });
         TextView translationFallback = fallback.addTo(page, models, false);
         page.updates.add(() -> {
@@ -121,7 +121,7 @@ final class TranslationModelPages {
     }
 
     void chooseProfile(String title, List<AiTranslationSettings.Profile> available, String current,
-                       String defaultLabel, String description, Consumer<String> select) {
+                       String defaultLabel, Consumer<String> select) {
         int start = defaultLabel == null ? 0 : 1;
         String[] ids = new String[available.size() + start];
         String[] names = new String[ids.length];
@@ -133,7 +133,7 @@ final class TranslationModelPages {
             ids[i + start] = available.get(i).id;
             names[i + start] = available.get(i).name;
         }
-        host.choose(title, description, ids, names, current, id -> host.save(() -> select.accept(id)));
+        host.choose(title, ids, names, current, id -> host.save(() -> select.accept(id)));
     }
 
     private void profileMenu(AiTranslationSettings.Profile profile, boolean speech) {

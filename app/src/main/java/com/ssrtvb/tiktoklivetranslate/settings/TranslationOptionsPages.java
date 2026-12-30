@@ -45,10 +45,7 @@ final class TranslationOptionsPages {
         page.option(fields, host.t("目标语言", "Target language"), () -> ui.chooseLanguage(outgoing, host::save),
                 () -> ui.languageLabel(outgoing ? AiTranslationSettings.sendLanguage() : AiTranslationSettings.receiveLanguage()));
         host.modelPages.addTranslationModels(page, fields, outgoing);
-        if (outgoing) {
-            host.note(page, host.t("翻译后可以编辑或恢复原文，确认后再自行发送。",
-                    "You can edit the translation or restore your draft before sending it yourself."));
-        } else {
+        if (!outgoing) {
             String scope = host.t("翻译范围", "Translation scope");
             String[] scopes = {host.t("全部评论", "All comments"), host.t("仅主播评论", "Host comments only"),
                     host.t("仅回复或 @ 我的评论", "Replies and mentions of me"), host.t("仅手动翻译", "Manual only")};
@@ -56,9 +53,7 @@ final class TranslationOptionsPages {
                     value -> host.save(() -> AiTranslationSettings.setCommentScope(value))),
                     () -> scopes[index(COMMENT_SCOPES, AiTranslationSettings.commentScope())]);
             page.option(fields, host.t("不翻译语言", "Languages to skip"), this::chooseExcludedLanguages, this::excludedLanguagesLabel);
-            Toggle own = ui.toggle(fields, host.t("翻译自己的评论", "Translate my own comments"),
-                    host.t("仅在所选范围内自动翻译自己的评论。范围外的评论仍可手动翻译。",
-                            "Include your own comments within the selected scope. You can translate other comments manually."),
+            Toggle own = ui.toggle(fields, host.t("翻译自己的评论", "Translate my own comments"), null,
                     AiTranslationSettings::translateOwnCommentsEnabled,
                     value -> host.save(() -> AiTranslationSettings.setTranslateOwnCommentsEnabled(value)));
             ui.header(page, host.t("失败处理", "When translation fails"));

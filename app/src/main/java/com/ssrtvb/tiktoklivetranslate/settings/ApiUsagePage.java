@@ -45,8 +45,6 @@ final class ApiUsagePage extends LiveTranslationSettingsPage.DetailPage {
         hits = metric(metrics, host.t("缓存命中", "Cache hits"));
         fallbacks = metric(metrics, host.t("备用模型请求", "Fallback requests"));
         duration = metric(metrics, host.t("识别时长", "Audio submitted"));
-        host.note(this, host.t("重试和备用请求分别计数。缓存命中只计入交付。",
-                "Retries and fallback calls count separately. Cache hits count as deliveries only."));
         host.navigation(host.ui.card(this), host.t("清零统计", "Clear usage"), this::confirmClear);
     }
 
