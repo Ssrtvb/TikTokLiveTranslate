@@ -12,6 +12,7 @@ import android.widget.TextView;
 import com.ssrtvb.tiktoklivetranslate.core.LiveTranslationHooks;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.settings.TranslationAppearance;
+import com.ssrtvb.tiktoklivetranslate.translation.ApiUsage;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
 import com.ssrtvb.tiktoklivetranslate.translation.LiveTranslationLanguagePolicy;
 import com.ssrtvb.tiktoklivetranslate.translation.RetryPolicy;
@@ -35,7 +36,9 @@ final class LiveCommentRow implements View.OnAttachStateChangeListener, ViewTree
     private final String target;
     private final long generation;
     private final boolean ownComment;
-    private final boolean automatic;
+    private final String scope;
+    private final boolean languageAllowed;
+    private boolean automatic;
     private final String displayConfiguration;
     private final long displayRoom;
     private TranslationHistory.Entry displayEntry;
@@ -79,8 +82,8 @@ final class LiveCommentRow implements View.OnAttachStateChangeListener, ViewTree
         this.target = AiTranslationSettings.receiveLanguage();
         this.generation = epoch;
         this.ownComment = ownComment;
-        this.automatic = AiTranslationSettings.receiveEnabled()
-                && (!ownComment || AiTranslationSettings.translateOwnCommentsEnabled())
+        this.scope = AiTranslationSettings.commentScope();
+        this.languageAllowed = AiTranslationSettings.receiveEnabled() && !"manual".equals(scope)
                 && !LiveTranslationLanguagePolicy.isExcluded(original, AiTranslationSettings.excludedReceiveLanguages());
         this.displayConfiguration = requestConfiguration(profile, target);
         this.displayRoom = currentRoomId;
@@ -88,9 +91,21 @@ final class LiveCommentRow implements View.OnAttachStateChangeListener, ViewTree
         this.afterComplete = AiTranslationSettings.revealAfterComplete();
     }
 
+    private boolean automaticAllowed(Object model) {
+        if (!languageAllowed || model == null || !scope.equals(AiTranslationSettings.commentScope())
+                || !AiTranslationSettings.receiveEnabled()) return false;
+        boolean includeOwn = AiTranslationSettings.translateOwnCommentsEnabled();
+        long owner = "host".equals(scope) ? LiveTranslationHooks.currentRoomOwnerId(displayRoom) : -1;
+        long account = "me".equals(scope) || !includeOwn ? LiveCommentIdentity.currentUserId(model) : -1;
+        boolean own = !includeOwn && (ownComment || LiveCommentIdentity.isOwn(model, account));
+        return CommentScopePolicy.allows(scope, model, owner, account, own, includeOwn);
+    }
+
     boolean rebind(TextView text, Object model, String body, boolean own, long room, LivePinnedComment nextPin) {
         if (message.get() != model || ownComment != own || !original.equals(body) || (pin == null) != (nextPin == null)
-                || !current() || displayEntry == null || renderer.displayed != null && !renderer.showingTranslation(text)) {
+                || displayRoom > 0 && displayRoom != room || !current() || displayEntry == null
+                || !manual && automatic != automaticAllowed(model)
+                || renderer.displayed != null && !renderer.showingTranslation(text)) {
             return false;
         }
         // Resolve late room IDs before detaching so a native refresh keeps the reveal clock.
@@ -152,9 +167,11 @@ final class LiveCommentRow implements View.OnAttachStateChangeListener, ViewTree
         boolean wasVisible = visible;
         visible = LiveTranslation.visible(text, false, visibleBounds);
         if (visible && renderer.action != null) renderer.action.positionBubble(text);
-        if (visible && !displayAttached && (manual || automatic || !wasVisible)) {
+        if (visible && !displayAttached && (manual || !wasVisible)) {
             Object model = message.get();
             if (model == null) { remove(); return true; }
+            // Resolve identity before looking at shared history, including after a hidden row returns.
+            if (!manual) automatic = automaticAllowed(model);
             // An invisible row can outlive its evicted history record. Rejoin the
             // registry before attaching so another View cannot animate a separate
             // record for this same message; also observe IDs assigned while hidden.
@@ -183,8 +200,10 @@ final class LiveCommentRow implements View.OnAttachStateChangeListener, ViewTree
                 else showTranslation(accepted);
             }
         }
-        if (visible && displayAttached && !attempted && configured(profile, target, false, manual)) {
+        if (visible && displayAttached && !attempted && (manual || automatic) && configured(profile, target, false, manual)) {
             if (!manual) {
+                // A delayed retry can outlive a change of account, author or room owner.
+                if (wasVisible && !automaticAllowed(message.get())) { suspend(); return true; }
                 if (shareTerminalFailure()) return true;
                 if (joinScheduledRetry()) return true;
                 inheritRetryBudget();
@@ -195,14 +214,17 @@ final class LiveCommentRow implements View.OnAttachStateChangeListener, ViewTree
             showWaiting(text);
             if (removed || !displayAttached || displayEntry == null) return true;
             final long ticket = ++requestRevision;
+            ApiUsage.Delivery delivery = ApiUsage.delivery(ApiUsage.Source.COMMENT);
+            boolean cached = !forceRefresh && HISTORY.find(displayEntry.contentKey()) != null;
             TranslationDispatcher.Cancelable submitted = request(profile, displayEntry.contentKey(), target, false,
                     () -> visible && !removed && requestRevision == ticket && configured(profile, target, false, manual)
-                            && (manual || !ownComment || AiTranslationSettings.translateOwnCommentsEnabled()),
+                            && (manual || scope.equals(AiTranslationSettings.commentScope())
+                            && (!ownComment || AiTranslationSettings.translateOwnCommentsEnabled())),
                     new Callback() {
                         @Override public void progressed(String value) { queueProgress(ticket, value); }
                         @Override public void completed(String value, Throwable error) {
-                            if (Looper.myLooper() == Looper.getMainLooper()) complete(ticket, value, error);
-                            else MAIN.post(() -> complete(ticket, value, error));
+                            if (Looper.myLooper() == Looper.getMainLooper()) complete(ticket, value, error, delivery, cached);
+                            else MAIN.post(() -> complete(ticket, value, error, delivery, cached));
                         }
                     }, forceRefresh);
             if (waiting && requestRevision == ticket && !removed) pending = submitted;
@@ -405,10 +427,11 @@ final class LiveCommentRow implements View.OnAttachStateChangeListener, ViewTree
         if (!forceRefresh && !previewValue.isEmpty()) displayEntry.progress(previewValue);
     }
 
-    private void complete(long ticket, String value, Throwable error) {
+    private void complete(long ticket, String value, Throwable error, ApiUsage.Delivery delivery, boolean cached) {
         if (requestRevision != ticket || removed) return;
         pending = null;
         if (!current() || !configured(profile, target, false, manual)) { remove(); return; }
+        if (!manual && !automaticAllowed(message.get())) { suspend(); return; }
         TextView text = view.get();
         if (!LiveTranslation.visible(text, false)) { suspend(); return; }
         takeProgress();
@@ -423,9 +446,12 @@ final class LiveCommentRow implements View.OnAttachStateChangeListener, ViewTree
                 return;
             }
             if (error == null && replaceTranslation(value)) {
+                delivery.accept(false);
                 return;
             }
         }
+        // A row and its pinned copy may share an entry. Count the first accepted result only.
+        if (error == null && value != null && displayEntry.acceptedText() == null) delivery.accept(cached);
         // A sibling's retry can succeed before an older failure callback reaches this
         // View. The message's accepted result wins over that obsolete failure.
         if (error != null && displayEntry.acceptedText() != null) {

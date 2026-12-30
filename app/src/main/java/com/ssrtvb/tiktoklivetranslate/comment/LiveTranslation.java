@@ -75,7 +75,7 @@ public final class LiveTranslation {
                 + (sending == null ? "" : sending.fingerprint()) + ':'
                 + AiTranslationSettings.fallbackFingerprint(false) + ':'
                 + AiTranslationSettings.receiveEnabled() + ':' + AiTranslationSettings.sendEnabled() + ':'
-                + AiTranslationSettings.receiveLanguage() + ':'
+                + AiTranslationSettings.commentScope() + ':' + AiTranslationSettings.receiveLanguage() + ':'
                 + AiTranslationSettings.excludedReceiveLanguages() + ':' + AiTranslationSettings.requestOptions().fingerprint();
     }
 

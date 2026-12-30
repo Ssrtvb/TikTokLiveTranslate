@@ -404,7 +404,13 @@ final class TranslationDisplayPages {
             manualTranslation = ui.toggle(fields, host.t("手动翻译", "Manual translation"),
                     host.t("在未译评论末尾显示翻译图标。", "Show a translate icon after untranslated comments."),
                     AiTranslationSettings::manualTranslationEnabled,
-                    value -> host.save(() -> AiTranslationSettings.setManualTranslationEnabled(value)));
+                    value -> {
+                        if (!value && "manual".equals(AiTranslationSettings.commentScope())) {
+                            refresh();
+                            ui.showInfo(host.t("手动翻译", "Manual translation"),
+                                    host.t("请先在评论翻译中更改「仅手动翻译」范围。", "Change the manual-only comment scope first."));
+                        } else host.save(() -> AiTranslationSettings.setManualTranslationEnabled(value));
+                    });
             manualRetry = ui.toggle(fields, host.t("手动重试", "Manual retry"),
                     host.t("评论翻译失败时，点击「重试」再次翻译。", "Show Retry when a comment translation fails."),
                     AiTranslationSettings::manualRetryEnabled,

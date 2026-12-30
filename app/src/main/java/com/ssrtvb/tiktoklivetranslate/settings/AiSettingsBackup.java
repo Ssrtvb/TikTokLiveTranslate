@@ -29,6 +29,7 @@ final class AiSettingsBackup {
     final boolean backTranslation;
     final boolean quickTone;
     final boolean composerLanguageShortcut;
+    final String commentScope;
     final boolean manualTranslation;
     final boolean manualRetry;
     final boolean retranslation;
@@ -100,7 +101,9 @@ final class AiSettingsBackup {
         backTranslation = backupBoolean(json, "back_translation", true);
         quickTone = backupBoolean(json, "quick_tone", true);
         composerLanguageShortcut = backupBoolean(json, "composer_language_shortcut_enabled", true);
-        manualTranslation = backupBoolean(json, "manual_translation_enabled", true);
+        commentScope = backupString(json, "comment_scope", "all");
+        if (!validScope(commentScope)) throw new JSONException("Invalid comment scope");
+        manualTranslation = backupBoolean(json, "manual_translation_enabled", true) || "manual".equals(commentScope);
         manualRetry = backupBoolean(json, "manual_retry_enabled", true);
         retranslation = backupBoolean(json, "retranslation_enabled", true);
         copyTranslation = backupBoolean(json, "copy_translation_enabled", true);
@@ -139,6 +142,7 @@ final class AiSettingsBackup {
                 .putBoolean("back_translation", backTranslation)
                 .putBoolean("quick_tone", quickTone)
                 .putBoolean("composer_language_shortcut_enabled", composerLanguageShortcut)
+                .putString("comment_scope", commentScope)
                 .putBoolean("manual_translation_enabled", manualTranslation)
                 .putBoolean("manual_retry_enabled", manualRetry)
                 .putBoolean("retranslation_enabled", retranslation).putBoolean("copy_translation_enabled", copyTranslation)

@@ -109,6 +109,7 @@ public final class AiTranslationSettings {
     private static boolean backTranslation = true;
     private static boolean quickTone = true;
     private static boolean composerLanguageShortcut = true;
+    private static String commentScope = "all";
     private static boolean manualTranslation = true;
     private static boolean manualRetry = true;
     private static boolean retranslation = true;
@@ -151,7 +152,9 @@ public final class AiTranslationSettings {
         backTranslation = readActionEnabled(preferences, "back_translation");
         quickTone = readActionEnabled(preferences, "quick_tone");
         composerLanguageShortcut = readActionEnabled(preferences, "composer_language_shortcut_enabled");
-        manualTranslation = readActionEnabled(preferences, "manual_translation_enabled");
+        String scope = preferences.getString("comment_scope", "all");
+        commentScope = validScope(scope) ? scope : "all";
+        manualTranslation = "manual".equals(commentScope) || readActionEnabled(preferences, "manual_translation_enabled");
         manualRetry = readActionEnabled(preferences, "manual_retry_enabled");
         retranslation = readActionEnabled(preferences, "retranslation_enabled");
         copyTranslation = readActionEnabled(preferences, "copy_translation_enabled");
@@ -202,6 +205,7 @@ public final class AiTranslationSettings {
     public static synchronized boolean backTranslationEnabled() { return backTranslation; }
     public static synchronized boolean quickToneEnabled() { return quickTone; }
     public static synchronized boolean composerLanguageShortcutEnabled() { return composerLanguageShortcut; }
+    public static synchronized String commentScope() { return commentScope; }
     public static synchronized boolean manualTranslationEnabled() { return manualTranslation; }
     public static synchronized boolean manualRetryEnabled() { return manualRetry; }
     public static synchronized boolean retranslationEnabled() { return retranslation; }
@@ -525,9 +529,26 @@ public final class AiTranslationSettings {
         changed();
     }
 
+    static boolean validScope(String value) {
+        return "all".equals(value) || "host".equals(value) || "me".equals(value) || "manual".equals(value);
+    }
+
+    static void setCommentScope(String value) {
+        if (!validScope(value)) throw new IllegalArgumentException("Invalid comment scope");
+        synchronized (AiTranslationSettings.class) {
+            if (commentScope.equals(value)) return;
+            SharedPreferences.Editor editor = store().edit().putString("comment_scope", value);
+            boolean manual = manualTranslation || "manual".equals(value);
+            editor.putBoolean("manual_translation_enabled", manual).apply();
+            commentScope = value;
+            manualTranslation = manual;
+        }
+        changed();
+    }
+
     static void setManualTranslationEnabled(boolean value) {
         synchronized (AiTranslationSettings.class) {
-            if (manualTranslation == value) return;
+            if (manualTranslation == value || "manual".equals(commentScope)) return;
             store().edit().putBoolean("manual_translation_enabled", value).apply();
             manualTranslation = value;
         }
@@ -714,6 +735,7 @@ public final class AiTranslationSettings {
             backTranslation = true;
             quickTone = true;
             composerLanguageShortcut = true;
+            commentScope = "all";
             manualTranslation = true;
             manualRetry = true;
             retranslation = true;
@@ -837,6 +859,7 @@ public final class AiTranslationSettings {
                     .put("back_translation", backTranslation)
                     .put("quick_tone", quickTone)
                     .put("composer_language_shortcut_enabled", composerLanguageShortcut)
+                    .put("comment_scope", commentScope)
                     .put("manual_translation_enabled", manualTranslation)
                     .put("manual_retry_enabled", manualRetry)
                     .put("retranslation_enabled", retranslation).put("copy_translation_enabled", copyTranslation)
@@ -887,6 +910,7 @@ public final class AiTranslationSettings {
                 backTranslation = restored.backTranslation;
                 quickTone = restored.quickTone;
                 composerLanguageShortcut = restored.composerLanguageShortcut;
+                commentScope = restored.commentScope;
                 manualTranslation = restored.manualTranslation;
                 manualRetry = restored.manualRetry;
                 retranslation = restored.retranslation;

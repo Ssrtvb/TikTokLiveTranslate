@@ -23,6 +23,7 @@ import com.ssrtvb.tiktoklivetranslate.comment.TranslationAction;
 import com.ssrtvb.tiktoklivetranslate.compat.Discovery;
 import com.ssrtvb.tiktoklivetranslate.compat.FeatureStatus;
 import com.ssrtvb.tiktoklivetranslate.compat.HostFields;
+import com.ssrtvb.tiktoklivetranslate.compat.NativeCommentIdentity;
 import com.ssrtvb.tiktoklivetranslate.composer.LiveComposer;
 import com.ssrtvb.tiktoklivetranslate.composer.NativeDraftCallbacks;
 import com.ssrtvb.tiktoklivetranslate.composer.NativeDraftLifecycle;
@@ -258,6 +259,17 @@ public final class LiveTranslationHooks {
         }
         FeatureStatus.SPEAKER.problem(FeatureStatus.Evidence.NO_MIC);
         return false;
+    }
+
+    /** Read the visible room on the UI thread. A pager may already have loaded a neighbour. */
+    public static long currentRoomOwnerId(long expectedRoomId) {
+        if (!roomResumed || expectedRoomId <= 0 || LiveTranslation.currentRoomId() != expectedRoomId) return -1;
+        Object fragment = roomFragment.get();
+        Activity activity = active.get();
+        if (fragment == null || activity == null || Reflect.call(fragment, "getActivity") != activity
+                || NativeCommentIdentity.positiveId(Reflect.call(fragment, "getRoomId")) != expectedRoomId) return -1;
+        Object room = HostFields.read(LiveAudioCaptions.roomField(fragment.getClass()), fragment);
+        return NativeCommentIdentity.roomOwnerId(room, expectedRoomId);
     }
 
     private static boolean belongsToCurrentRoom(Object message) {
