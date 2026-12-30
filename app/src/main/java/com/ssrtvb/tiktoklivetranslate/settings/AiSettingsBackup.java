@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.ssrtvb.tiktoklivetranslate.settings.AiProfileStore.legacySpeech;
 import static com.ssrtvb.tiktoklivetranslate.settings.AiProfileStore.publicProfile;
@@ -38,6 +39,8 @@ final class AiSettingsBackup {
     final CaptionOptions captions;
     final String selectedSpeech;
     final String selectedCaption;
+    final String fallbackSpeech;
+    final String fallbackTranslation;
     final boolean animatedTranslation;
     final boolean revealAfterComplete;
     final int revealDurationMillis;
@@ -58,15 +61,24 @@ final class AiSettingsBackup {
     final Map<String, Profile> profiles;
     final Map<String, Profile> speechProfiles;
 
-    AiSettingsBackup(String input, boolean fullBackup) throws JSONException {
-        if (input == null || input.isEmpty() || input.length() > MAX_BACKUP_BYTES
-                || input.getBytes(StandardCharsets.UTF_8).length > MAX_BACKUP_BYTES) throw new JSONException("Invalid settings backup");
+    static JSONObject parseDocument(String input, int limit) throws JSONException {
+        if (input == null || input.isEmpty() || input.length() > limit || input.indexOf('\0') >= 0
+                || input.getBytes(StandardCharsets.UTF_8).length > limit) throw new JSONException("Invalid settings backup");
         JSONTokener source = new JSONTokener(input);
-        Object value = source.nextValue();
-        if (!(value instanceof JSONObject) || source.nextClean() != 0) throw new JSONException("Invalid settings backup");
-        JSONObject json = (JSONObject) value;
-        int version = backupInt(json, "version", 0);
-        if (version != (fullBackup ? 2 : 1)) throw new JSONException("Invalid settings backup");
+        try {
+            Object value = source.nextValue();
+            if (value instanceof JSONObject && source.nextClean() == 0) return (JSONObject) value;
+        } catch (StackOverflowError ignored) {
+            // Android's JSONTokener recurses without a nesting limit on deeply nested input.
+        }
+        throw new JSONException("Invalid settings backup");
+    }
+
+    AiSettingsBackup(JSONObject json, boolean fullBackup) throws JSONException {
+        // A damaged encrypted document must never be treated as a credential-free snapshot.
+        if (json.has("format") || json.has("ciphertext") || json.has("kdf") || json.has("iv") || json.has("salt")) {
+            throw new JSONException("Invalid settings backup");
+        }
         profiles = importProfiles(json.getJSONArray("profiles"), fullBackup, false);
         speechProfiles = importProfiles(json.has("speech_profiles") ? json.getJSONArray("speech_profiles")
                 : new JSONArray(), fullBackup, true);
@@ -78,6 +90,12 @@ final class AiSettingsBackup {
             speechProfiles.put(legacy.id, legacy);
         }
         selectedSpeech = selectedOrFirst(speechProfiles, backupString(json, "selected_speech", ""));
+        fallbackTranslation = backupString(json, "fallback_translation", "");
+        fallbackSpeech = backupString(json, "fallback_speech", "");
+        if ((!fallbackTranslation.isEmpty() && !profiles.containsKey(fallbackTranslation))
+                || (!fallbackSpeech.isEmpty() && !speechProfiles.containsKey(fallbackSpeech))) {
+            throw new JSONException("Invalid fallback profile");
+        }
         String captionId = backupString(json, "selected_caption", "");
         selectedCaption = profiles.containsKey(captionId) ? captionId : "";
         receiveLanguage = language(backupString(json, "receive_language", "zh-Hans"), "");
@@ -149,6 +167,7 @@ final class AiSettingsBackup {
                 .putBoolean("audio_captions_enabled", audioCaptions).putString("caption_options", captions.json().toString())
                 .putString("speech_profiles", publicProfiles(speechProfiles.values()).toString())
                 .putString("selected_speech", selectedSpeech).putString("selected_caption", selectedCaption)
+                .putString("fallback_translation", fallbackTranslation).putString("fallback_speech", fallbackSpeech)
                 .putBoolean("animated_translation", animatedTranslation)
                 .putBoolean("reveal_after_complete", revealAfterComplete).putInt("reveal_duration_ms", revealDurationMillis)
                 .putBoolean("reveal_by_character", revealByCharacter).putInt("display_record_limit", displayRecordLimit)
@@ -161,7 +180,33 @@ final class AiSettingsBackup {
         if (excludedReceiveLanguages != null) editor.putString("excluded_receive_languages", new JSONArray(excludedReceiveLanguages).toString());
         for (Profile profile : profiles.values()) AiProfileCredentials.write(editor, profile.id, false, profile.apiKey);
         for (Profile profile : speechProfiles.values()) AiProfileCredentials.write(editor, profile.id, true, profile.apiKey);
-        return editor.commit();
+        // Android updates its in-process map before commit() reports a disk write failure.
+        // Keep the original encrypted values verbatim until the whole import succeeds.
+        Map<String, ?> previous = new LinkedHashMap<>(preferences.getAll());
+        boolean committed = false;
+        try {
+            committed = editor.commit();
+            return committed;
+        } finally {
+            if (!committed && !previous.equals(preferences.getAll())) restorePreferences(preferences, previous);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void restorePreferences(SharedPreferences preferences, Map<String, ?> previous) {
+        SharedPreferences.Editor rollback = preferences.edit().clear();
+        for (Map.Entry<String, ?> entry : previous.entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            if (value instanceof String) rollback.putString(key, (String) value);
+            else if (value instanceof Boolean) rollback.putBoolean(key, (Boolean) value);
+            else if (value instanceof Integer) rollback.putInt(key, (Integer) value);
+            else if (value instanceof Long) rollback.putLong(key, (Long) value);
+            else if (value instanceof Float) rollback.putFloat(key, (Float) value);
+            else if (value instanceof Set) rollback.putStringSet(key, (Set<String>) value);
+        }
+        // Restore the process map even if storage remains unavailable.
+        rollback.commit();
     }
 
     // Imported files must contain the expected types; org.json's opt methods would

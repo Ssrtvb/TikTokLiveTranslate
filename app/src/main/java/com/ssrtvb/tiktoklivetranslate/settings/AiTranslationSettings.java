@@ -2,6 +2,8 @@ package com.ssrtvb.tiktoklivetranslate.settings;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
 import com.ssrtvb.tiktoklivetranslate.translation.LiveTranslationLanguagePolicy;
@@ -103,12 +105,13 @@ public final class AiTranslationSettings {
     private static final LinkedHashMap<String, Profile> PROFILES = new LinkedHashMap<>();
     private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
     private static SharedPreferences preferences;
+    private static volatile Handler mainHandler;
     private static boolean receive;
     private static boolean send;
+    private static boolean composerLanguageShortcut = true;
     private static boolean replySuggestion = true;
     private static boolean backTranslation = true;
     private static boolean quickTone = true;
-    private static boolean composerLanguageShortcut = true;
     private static String commentScope = "all";
     private static boolean manualTranslation = true;
     private static boolean manualRetry = true;
@@ -145,13 +148,18 @@ public final class AiTranslationSettings {
 
     public static synchronized void init(Context context) {
         if (preferences != null || context == null) return;
-        preferences = context.getSharedPreferences("tlt_live_translation", Context.MODE_PRIVATE);
+        mainHandler = new Handler(context.getMainLooper());
+        load(context.getSharedPreferences("tlt_live_translation", Context.MODE_PRIVATE));
+    }
+
+    private static void load(SharedPreferences source) {
+        preferences = source;
         receive = preferences.getBoolean("receive", false);
         send = preferences.getBoolean("send", false);
+        composerLanguageShortcut = readActionEnabled(preferences, "composer_language_shortcut_enabled");
         replySuggestion = readActionEnabled(preferences, "reply_suggestion");
         backTranslation = readActionEnabled(preferences, "back_translation");
         quickTone = readActionEnabled(preferences, "quick_tone");
-        composerLanguageShortcut = readActionEnabled(preferences, "composer_language_shortcut_enabled");
         String scope = preferences.getString("comment_scope", "all");
         commentScope = validScope(scope) ? scope : "all";
         manualTranslation = "manual".equals(commentScope) || readActionEnabled(preferences, "manual_translation_enabled");
@@ -201,10 +209,10 @@ public final class AiTranslationSettings {
 
     public static synchronized boolean receiveEnabled() { return receive; }
     public static synchronized boolean sendEnabled() { return send; }
+    public static synchronized boolean composerLanguageShortcutEnabled() { return composerLanguageShortcut; }
     public static synchronized boolean replySuggestionEnabled() { return replySuggestion; }
     public static synchronized boolean backTranslationEnabled() { return backTranslation; }
     public static synchronized boolean quickToneEnabled() { return quickTone; }
-    public static synchronized boolean composerLanguageShortcutEnabled() { return composerLanguageShortcut; }
     public static synchronized String commentScope() { return commentScope; }
     public static synchronized boolean manualTranslationEnabled() { return manualTranslation; }
     public static synchronized boolean manualRetryEnabled() { return manualRetry; }
@@ -782,6 +790,15 @@ public final class AiTranslationSettings {
     static void unlisten(Runnable listener) { LISTENERS.remove(listener); }
 
     private static void changed() {
+        Handler main = mainHandler;
+        if (main != null && Looper.myLooper() != main.getLooper()) {
+            main.post(AiTranslationSettings::notifyListeners);
+        } else {
+            notifyListeners();
+        }
+    }
+
+    private static void notifyListeners() {
         for (Runnable listener : LISTENERS) {
             try { listener.run(); }
             catch (RuntimeException ignored) { /* One screen must not prevent other listeners. */ }
@@ -852,12 +869,12 @@ public final class AiTranslationSettings {
         changed();
     }
 
-    /** A credential-free snapshot for internal checks. */
-    static synchronized String exportPublic() {
+    /** Public backup containing settings and model metadata without API keys. */
+    public static synchronized String exportPublic() {
         return exportSettings(false);
     }
 
-    /** A user-requested portable backup; the caller must first disclose its plaintext API keys. */
+    /** In-memory full backup payload. Encrypt before writing it to a document. */
     public static synchronized String exportBackup() {
         return exportSettings(true);
     }
@@ -876,6 +893,8 @@ public final class AiTranslationSettings {
                     .put("audio_captions_enabled", audioCaptions).put("caption_options", captions.json())
                     .put("speech_profiles", AiProfileStore.exportProfiles(SPEECH_PROFILES, includeCredentials))
                     .put("selected_speech", selectedSpeech).put("selected_caption", selectedCaption)
+                    .put("fallback_translation", fallback(false) == null ? "" : fallback(false).id)
+                    .put("fallback_speech", fallback(true) == null ? "" : fallback(true).id)
                     .put("animated_translation", animatedTranslation)
                     .put("reveal_after_complete", revealAfterComplete).put("reveal_duration_ms", revealDurationMillis)
                     .put("reveal_by_character", revealByCharacter).put("display_record_limit", displayRecordLimit)
@@ -894,19 +913,29 @@ public final class AiTranslationSettings {
         } catch (JSONException error) { throw new IllegalStateException("Could not export AI settings", error); }
     }
 
-    /** Restoring a different endpoint never borrows the previous profile's credential. */
-    static boolean importPublic(String input) {
-        return importSettings(input, false);
+    /** A public snapshot can only reuse a local credential for the same profile and endpoint. */
+    public static boolean importPublic(String input) {
+        return importSettings(input, 1);
     }
 
-    /** User backups require version 2 and explicit credentials for every profile. */
+    /** Full payloads require explicit credentials for every profile, including explicit empty keys. */
     public static boolean importBackup(String input) {
-        return importSettings(input, true);
+        return importSettings(input, 2);
     }
 
-    private static boolean importSettings(String input, boolean fullBackup) {
+    /** The file picker accepts public snapshots and legacy plaintext full backups. */
+    public static boolean importDocument(String input) {
+        return importSettings(input, 0);
+    }
+
+    private static boolean importSettings(String input, int requiredVersion) {
         try {
-            AiSettingsBackup restored = new AiSettingsBackup(input, fullBackup);
+            JSONObject json = AiSettingsBackup.parseDocument(input, MAX_BACKUP_BYTES);
+            int version = AiSettingsBackup.backupInt(json, "version", 0);
+            if (version != 1 && version != 2) return false;
+            if (requiredVersion != 0 && requiredVersion != version) return false;
+            boolean fullBackup = version == 2;
+            AiSettingsBackup restored = new AiSettingsBackup(json, fullBackup);
             synchronized (AiTranslationSettings.class) {
                 if (!fullBackup) restored.preserveKeys(PROFILES, SPEECH_PROFILES);
                 if (!restored.commit(store())) return false;

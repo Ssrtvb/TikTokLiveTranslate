@@ -37,6 +37,7 @@ import com.ssrtvb.tiktoklivetranslate.comment.LiveTranslation;
 import com.ssrtvb.tiktoklivetranslate.core.SettingsEntry;
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.settings.LiveTranslationSettingsPage;
+import com.ssrtvb.tiktoklivetranslate.settings.SecureSettingsBackup;
 import com.ssrtvb.tiktoklivetranslate.settings.SettingsSheet;
 import com.ssrtvb.tiktoklivetranslate.ui.Fonts;
 import com.ssrtvb.tiktoklivetranslate.ui.Glyph;
@@ -50,9 +51,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Locale;
 
 /**
@@ -81,9 +82,7 @@ public final class ModSettingsActivity extends Activity {
     private static final int R_ID_CONTENT = 0x7f0b0002;
     private static final int REQUEST_EXPORT_SETTINGS = 0x4c01;
     private static final int REQUEST_IMPORT_SETTINGS = 0x4c02;
-    private static final String STATE_DOCUMENT_REQUEST = EXTRA + ".DOCUMENT_REQUEST";
-    private static final String STATE_TRANSFER_ACTION = EXTRA + ".TRANSFER_ACTION";
-    private static final String STATE_TRANSFER_URI = EXTRA + ".TRANSFER_URI";
+    private static final String STATE_TRANSFER_PENDING = EXTRA + ".TRANSFER_PENDING";
     private int settingsDocumentRequest;
     private SettingsFileTransfer settingsFileTransfer;
     private static final android.view.animation.Interpolator EASE =
@@ -136,45 +135,51 @@ public final class ModSettingsActivity extends Activity {
         });
         setContentView(root);
         push(liveTranslationPage(), false);
-        if (saved != null) settingsDocumentRequest = saved.getInt(STATE_DOCUMENT_REQUEST);
         Object retained = getLastNonConfigurationInstance();
         if (retained instanceof SettingsFileTransfer) {
             settingsFileTransfer = (SettingsFileTransfer) retained;
-            settingsFileTransfer.attach(this);
-        } else if (saved != null) {
-            String uri = saved.getString(STATE_TRANSFER_URI);
-            int action = saved.getInt(STATE_TRANSFER_ACTION);
-            if (uri != null && (action == REQUEST_IMPORT_SETTINGS || action == REQUEST_EXPORT_SETTINGS)) {
-                startSettingsFileTransfer(action, Uri.parse(uri));
+            if (settingsFileTransfer.state == TransferState.PICKING) {
+                settingsDocumentRequest = settingsFileTransfer.action;
             }
+            settingsFileTransfer.attach(this);
+        } else if (saved != null && saved.getBoolean(STATE_TRANSFER_PENDING)) {
+            // Never replay writes or downgrade an encrypted export after process death.
+            transferToast(t("设置文件操作已中断，请重试", "Settings transfer interrupted. Please try again."));
         }
     }
 
     @Override protected void onSaveInstanceState(Bundle saved) {
         super.onSaveInstanceState(saved);
-        saved.putInt(STATE_DOCUMENT_REQUEST, settingsDocumentRequest);
-        if (settingsFileTransfer != null) {
-            saved.putInt(STATE_TRANSFER_ACTION, settingsFileTransfer.action);
-            saved.putString(STATE_TRANSFER_URI, settingsFileTransfer.uri.toString());
-        }
+        saved.putBoolean(STATE_TRANSFER_PENDING, isSettingsTransferBusy());
     }
 
     @Override public Object onRetainNonConfigurationInstance() { return settingsFileTransfer; }
 
     @Override protected void onDestroy() {
-        if (settingsFileTransfer != null) settingsFileTransfer.detach(this);
+        if (settingsFileTransfer != null) {
+            settingsFileTransfer.detach(this);
+            if (!isChangingConfigurations()) settingsFileTransfer.clearPending();
+        }
         super.onDestroy();
     }
 
     /** Uses a document grant, so importing and exporting need no storage permission. */
-    public void exportTranslationSettings() { pickSettingsDocument(REQUEST_EXPORT_SETTINGS); }
+    public void exportTranslationSettings() { exportTranslationSettings(false, null); }
 
-    public void importTranslationSettings() { pickSettingsDocument(REQUEST_IMPORT_SETTINGS); }
+    public void exportTranslationSettings(boolean secure, char[] password) {
+        if (secure && (password == null || !SecureSettingsBackup.validPasswordLength(password.length))) {
+            transferToast(t("密码需为 6 到 256 个字符", "Password must contain 6 to 256 characters"));
+            return;
+        }
+        pickSettingsDocument(REQUEST_EXPORT_SETTINGS, secure ? password : null);
+    }
 
-    public boolean isSettingsTransferBusy() { return settingsDocumentRequest != 0 || settingsFileTransfer != null; }
+    public void importTranslationSettings() { pickSettingsDocument(REQUEST_IMPORT_SETTINGS, null); }
+
+    public boolean isSettingsTransferBusy() { return settingsFileTransfer != null; }
 
     @SuppressWarnings("deprecation")
-    private void pickSettingsDocument(int request) {
+    private void pickSettingsDocument(int request, char[] password) {
         if (isSettingsTransferBusy()) {
             transferToast(t("正在处理设置文件，请稍候", "A settings file is being processed. Please wait."));
             return;
@@ -190,11 +195,21 @@ public final class ModSettingsActivity extends Activity {
             intent.setType("*/*");
         }
         settingsDocumentRequest = request;
+        settingsFileTransfer = new SettingsFileTransfer(getApplicationContext(), request, password);
+        settingsFileTransfer.attach(this);
         try {
             startActivityForResult(intent, request);
         } catch (RuntimeException error) {
-            settingsDocumentRequest = 0;
+            cancelPendingTransfer();
             transferToast(t("无法打开系统文件选择器", "Could not open the system file picker."));
+        }
+    }
+
+    private void cancelPendingTransfer() {
+        settingsDocumentRequest = 0;
+        if (settingsFileTransfer != null) {
+            settingsFileTransfer.clearPending();
+            settingsFileTransfer = null;
         }
     }
 
@@ -205,73 +220,103 @@ public final class ModSettingsActivity extends Activity {
             super.onActivityResult(request, result, data);
             return;
         }
+        if (request != settingsDocumentRequest || settingsFileTransfer == null) return;
         settingsDocumentRequest = 0;
-        if (result == RESULT_CANCELED) return;
+        if (result == RESULT_CANCELED) {
+            cancelPendingTransfer();
+            return;
+        }
         Uri uri = data == null ? null : data.getData();
         if (result != RESULT_OK || uri == null) {
+            cancelPendingTransfer();
             transferToast(t("未获得可用的设置文件", "No usable settings file was selected."));
             return;
         }
-        startSettingsFileTransfer(request, uri);
-    }
-
-    private void startSettingsFileTransfer(int action, Uri uri) {
-        try {
-            byte[] contents = action == REQUEST_EXPORT_SETTINGS
-                    ? AiTranslationSettings.exportBackup().getBytes(StandardCharsets.UTF_8) : null;
-            if (contents != null && contents.length > AiTranslationSettings.MAX_BACKUP_BYTES) {
-                transferToast(t("设置文件超过 1 MiB，无法导出", "Settings exceed the 1 MiB backup limit."));
-                return;
-            }
-            settingsFileTransfer = new SettingsFileTransfer(getApplicationContext(), action, uri, contents);
-            settingsFileTransfer.attach(this);
-            settingsFileTransfer.start();
-        } catch (RuntimeException error) {
-            settingsFileTransfer = null;
-            transferToast(t("无法准备设置文件，请重试", "Could not prepare the settings file. Please try again."));
-        }
+        settingsFileTransfer.start(uri);
     }
 
     private void finishSettingsFileTransfer(SettingsFileTransfer transfer) {
         if (settingsFileTransfer != transfer) return;
-        settingsFileTransfer = null;
-        if (!transfer.success) {
-            transferToast(transfer.tooLarge
-                    ? t("设置文件超过 1 MiB，未导入", "The settings file exceeds 1 MiB and was not imported.")
-                    : t("无法读写设置文件，请检查文件和访问权限", "Could not read or write the settings file. Check the file and access permission."));
-        } else if (transfer.action == REQUEST_EXPORT_SETTINGS) {
-            transferToast(t("设置已导出，文件包含 API Key，请妥善保管", "Settings exported with API keys. Keep the file private."));
-        } else {
-            // Serialize preference changes with the rest of the settings UI.
-            boolean imported = AiTranslationSettings.importBackup(transfer.importedJson);
-            transferToast(imported
-                    ? t("设置已导入，请检查模型配置和 API Key", "Settings imported. Check your model configurations and API keys.")
-                    : t("设置文件无效或版本不受支持，未导入", "The settings file is invalid or unsupported and was not imported."));
+        if (transfer.awaitingPassword()) {
+            askSecureBackupPassword(transfer);
+            return;
         }
-        transfer.importedJson = null;
+        settingsFileTransfer = null;
+        transfer.clearPending();
+        switch (transfer.state) {
+            case EXPORTED:
+                transferToast(transfer.secureExport
+                        ? t("完整备份已加密导出", "Encrypted full backup exported")
+                        : t("普通备份已导出，不包含 API Key", "Public backup exported without API keys"));
+                break;
+            case IMPORTED:
+                transferToast(t("设置已导入，请检查模型配置", "Settings imported. Check your model configurations."));
+                break;
+            case INVALID:
+                transferToast(t("设置文件无效或无法保存，未导入", "The settings file is invalid or could not be saved."));
+                break;
+            case TOO_LARGE:
+                transferToast(t("设置内容超过 1 MiB 或文件超过 2 MiB", "Settings exceed 1 MiB or the file exceeds 2 MiB."));
+                break;
+            case ENCRYPTION_FAILED:
+                transferToast(t("无法加密设置，请重试", "Could not encrypt settings. Please try again."));
+                break;
+            default:
+                transferToast(t("无法读写设置文件，请检查文件和访问权限", "Could not read or write the settings file. Check the file and access permission."));
+        }
+    }
+
+    private void askSecureBackupPassword(SettingsFileTransfer transfer) {
+        LinearLayout content = ui.sheetColumn();
+        ui.heading(content, t("输入备份密码", "Enter backup password"));
+        TextView note = new TextView(this);
+        note.setText(t("完整备份使用密码加密。密码错误时不会修改当前设置。", "The full backup is password protected. A wrong password leaves current settings unchanged."));
+        note.setTextColor(palette.textSecondary);
+        note.setTextSize(14);
+        note.setPadding(dp(20), 0, dp(20), dp(8));
+        content.addView(note);
+        EditText password = ui.field(content, null, "", true, false);
+        if (transfer.state == TransferState.RETRY_PASSWORD) {
+            password.setError(t("密码错误或备份已损坏", "Wrong password or corrupted backup"));
+        }
+        ui.button(content, t("解密并导入", "Decrypt and import"), () -> {
+            if (settingsFileTransfer != transfer || !transfer.awaitingPassword()) return;
+            if (!SecureSettingsBackup.validPasswordLength(password.length())) {
+                password.setError(t("密码需为 6 到 256 个字符", "Password must contain 6 to 256 characters"));
+                return;
+            }
+            transfer.password = new char[password.length()];
+            password.getText().getChars(0, password.length(), transfer.password, 0);
+            password.getText().clear();
+            transfer.start(null);
+            ui.closeSheet();
+        });
+        ui.navigation(content, t("取消", "Cancel"), null, view -> ui.closeSheet());
+        ui.openSheet(content);
     }
 
     private void transferToast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
 
-    /** Keeps slow providers off the UI thread and survives a settings activity rotation. */
+    private enum TransferState {
+        PICKING, RUNNING, PASSWORD, RETRY_PASSWORD, IMPORTED, EXPORTED, INVALID, TOO_LARGE, ENCRYPTION_FAILED, IO_ERROR
+    }
+
+    /** Only a live process retains the picker, encrypted input and worker across configuration changes. */
     private static final class SettingsFileTransfer {
         final int action;
-        final Uri uri;
-        private final Context context;
-        private byte[] exportedBytes;
+        final boolean secureExport;
+        final Context context;
         private final Handler main = new Handler(Looper.getMainLooper());
         private WeakReference<ModSettingsActivity> owner = new WeakReference<>(null);
-        private boolean complete;
-        private boolean delivered;
-        boolean success;
-        boolean tooLarge;
-        String importedJson;
+        private TransferState state = TransferState.PICKING;
+        private char[] password;
+        private String envelope;
 
-        SettingsFileTransfer(Context context, int action, Uri uri, byte[] contents) {
+        SettingsFileTransfer(Context context, int action, char[] password) {
             this.context = context;
             this.action = action;
-            this.uri = uri;
-            exportedBytes = contents;
+            secureExport = password != null;
+            this.password = password == null ? null : password.clone();
         }
 
         void attach(ModSettingsActivity activity) {
@@ -283,51 +328,103 @@ public final class ModSettingsActivity extends Activity {
             if (owner.get() == activity) owner.clear();
         }
 
-        void start() {
-            new Thread(() -> {
-                try {
-                    if (action == REQUEST_EXPORT_SETTINGS) {
-                        try (OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
-                            if (output == null) throw new IOException("Document is unavailable");
-                            output.write(exportedBytes);
-                        }
-                    } else {
-                        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-                            if (input == null) throw new IOException("Document is unavailable");
-                            ByteArrayOutputStream output = new ByteArrayOutputStream();
-                            byte[] buffer = new byte[8192];
-                            int count;
-                            while ((count = input.read(buffer)) != -1) {
-                                if (count > AiTranslationSettings.MAX_BACKUP_BYTES - output.size()) {
-                                    tooLarge = true;
-                                    throw new IOException("Backup exceeds size limit");
-                                }
-                                output.write(buffer, 0, count);
-                            }
-                            importedJson = StandardCharsets.UTF_8.newDecoder()
-                                    .onMalformedInput(CodingErrorAction.REPORT)
-                                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                                    .decode(ByteBuffer.wrap(output.toByteArray())).toString();
-                            if (importedJson.startsWith("\uFEFF")) importedJson = importedJson.substring(1);
-                        }
+        boolean awaitingPassword() {
+            return state == TransferState.PASSWORD || state == TransferState.RETRY_PASSWORD;
+        }
+
+        void clearPending() {
+            if (password != null) Arrays.fill(password, '\0');
+            password = null;
+            envelope = null;
+        }
+
+        void start(Uri uri) {
+            state = TransferState.RUNNING;
+            char[] secret = password;
+            password = null;
+            String encrypted = envelope;
+            try {
+                new Thread(() -> {
+                    TransferState result;
+                    try {
+                        if (action == REQUEST_EXPORT_SETTINGS) result = exportFile(uri, secret);
+                        else if (encrypted != null) result = decryptAndImport(encrypted, secret);
+                        else result = importFile(uri);
+                    } catch (IOException | RuntimeException ignored) {
+                        // Provider exceptions can include document paths or contents. Never log them.
+                        result = TransferState.IO_ERROR;
+                    } finally {
+                        if (secret != null) Arrays.fill(secret, '\0');
                     }
-                    success = true;
-                } catch (IOException | RuntimeException ignored) {
-                    // Provider errors can contain document paths or contents; never log them.
-                } finally {
-                    exportedBytes = null;
+                    TransferState completed = result;
                     main.post(() -> {
-                        complete = true;
+                        state = completed;
                         deliver();
                     });
+                }, "translation-settings-file").start();
+            } catch (RuntimeException ignored) {
+                if (secret != null) Arrays.fill(secret, '\0');
+                state = TransferState.IO_ERROR;
+                deliver();
+            }
+        }
+
+        private TransferState exportFile(Uri uri, char[] secret) throws IOException {
+            String payload = secureExport ? AiTranslationSettings.exportBackup() : AiTranslationSettings.exportPublic();
+            if (payload.getBytes(StandardCharsets.UTF_8).length > AiTranslationSettings.MAX_BACKUP_BYTES) {
+                return TransferState.TOO_LARGE;
+            }
+            if (secureExport) {
+                try {
+                    payload = SecureSettingsBackup.encrypt(payload, secret);
+                } catch (Exception ignored) {
+                    return TransferState.ENCRYPTION_FAILED;
                 }
-            }, "translation-settings-file").start();
+            }
+            byte[] contents = payload.getBytes(StandardCharsets.UTF_8);
+            if (contents.length > SecureSettingsBackup.MAX_FILE_BYTES) return TransferState.TOO_LARGE;
+            try (OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
+                if (output == null) throw new IOException("Document is unavailable");
+                output.write(contents);
+            }
+            return TransferState.EXPORTED;
+        }
+
+        private TransferState importFile(Uri uri) throws IOException {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new IOException("Document is unavailable");
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    if (count > SecureSettingsBackup.MAX_FILE_BYTES - output.size()) return TransferState.TOO_LARGE;
+                    output.write(buffer, 0, count);
+                }
+            }
+            String payload = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString();
+            if (payload.startsWith("\uFEFF")) payload = payload.substring(1);
+            if (SecureSettingsBackup.isEnvelope(payload)) {
+                envelope = payload;
+                return TransferState.PASSWORD;
+            }
+            if (output.size() > AiTranslationSettings.MAX_BACKUP_BYTES) return TransferState.TOO_LARGE;
+            return AiTranslationSettings.importDocument(payload) ? TransferState.IMPORTED : TransferState.INVALID;
+        }
+
+        private TransferState decryptAndImport(String encrypted, char[] secret) {
+            String payload;
+            try {
+                payload = SecureSettingsBackup.decrypt(encrypted, secret);
+            } catch (Exception ignored) {
+                return TransferState.RETRY_PASSWORD;
+            }
+            return AiTranslationSettings.importBackup(payload) ? TransferState.IMPORTED : TransferState.INVALID;
         }
 
         private void deliver() {
+            if (state == TransferState.PICKING || state == TransferState.RUNNING) return;
             ModSettingsActivity activity = owner.get();
-            if (!complete || delivered || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-            delivered = true;
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
             activity.finishSettingsFileTransfer(this);
         }
     }
@@ -569,6 +666,12 @@ public final class ModSettingsActivity extends Activity {
             return ModSettingsActivity.this.navigation(parent, title, value, click);
         }
         public EditText searchBox(LinearLayout parent) { return ModSettingsActivity.this.searchBox(parent); }
+        public LinearLayout sheetColumn() { return super.sheetColumn(); }
+        public void heading(LinearLayout parent, String title) { super.heading(parent, title); }
+        public EditText field(LinearLayout parent, String title, String value, boolean password, boolean multiline) {
+            return super.field(parent, title, value, password, multiline);
+        }
+        public void button(LinearLayout parent, String text, Runnable action) { super.button(parent, text, action); }
         @Override public void openSheet(View content) { ModSettingsActivity.this.openSheet(content); }
         @Override public void closeSheet() { ModSettingsActivity.this.closeSheet(); }
 
@@ -763,6 +866,7 @@ public final class ModSettingsActivity extends Activity {
     }
 
     private void closeSheet() {
+        if (settingsFileTransfer != null && settingsFileTransfer.awaitingPassword()) cancelPendingTransfer();
         FrameLayout layer = sheet;
         if (layer == null) return;
         sheet = null;
