@@ -369,7 +369,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                 if (undo.getVisibility() == View.VISIBLE && !sameContext(acceptedContext, identity)) invalidateDraft();
                 restoreRetained(edit);
             }
-            toolbar.update(edit, busy);
+            toolbar.update(edit, busy, actions.isComparison());
             // getGlobalVisibleRect uses the root/window coordinate space. Keep the
             // input and decor positions in that space too, including offset dialogs.
             edit.getLocationInWindow(inputLocation);
@@ -381,7 +381,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
             toolbarFits = y >= safeTop;
             if (!toolbarFits) dialogSpace.reserve(host, edit, safeTop - y);
             // Keep measuring during keyboard movement, without covering the native quote or input.
-            toolbar.setVisibility(toolbarFits ? View.VISIBLE : View.INVISIBLE);
+            toolbar.setVisibility(toolbarVisibility());
             boolean geometryChanged = !visibleBounds.equals(previousBounds)
                     || host.getWidth() != previousRootWidth
                     || toolbar.getMeasuredWidth() != previousToolbarWidth
@@ -461,20 +461,24 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
         return top;
     }
 
+    private int toolbarVisibility() {
+        if (!visible || !AiTranslationSettings.sendEnabled()) return View.GONE;
+        return toolbarFits && !actions.isTonePicker() ? View.VISIBLE : View.INVISIBLE;
+    }
+
     void refresh() {
         if (removed) return;
         if (languageDialog != null && (!AiTranslationSettings.sendEnabled()
                 || !AiTranslationSettings.composerLanguageShortcutEnabled())) languageDialog.dismiss();
         EditText edit = input.get();
         if (edit != null) {
-            toolbar.update(edit, busy);
+            toolbar.update(edit, busy, actions.isComparison());
             if (visible && !hostRestoring && !hostClosing) updateReplySuggestion(draftContext(edit));
             toolbar.setLanguage(effectiveTarget(), temporaryTarget != null);
             toolbar.showBackTranslation(undo.getVisibility() == View.VISIBLE && translatedBody != null
                     && AiTranslationSettings.backTranslationEnabled());
         }
-        toolbar.setVisibility(!visible || !AiTranslationSettings.sendEnabled() ? View.GONE
-                : toolbarFits ? View.VISIBLE : View.INVISIBLE);
+        toolbar.setVisibility(toolbarVisibility());
     }
 
     private String effectiveTarget() {
@@ -728,7 +732,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
     private void chooseTone() {
         EditText edit = input.get();
         if (edit == null || busy || removed || !visible) return;
-        if (actions.isOpen() && !actions.isComparison()) {
+        if (actions.isTonePicker()) {
             actions.close();
             return;
         }
@@ -779,7 +783,7 @@ public final class LiveComposer implements ViewTreeObserver.OnPreDrawListener,
                         return;
                     }
                     HISTORY.acceptDraft(job.key, value);
-                    actions.comparison(edit, original, translated, value);
+                    actions.comparison(edit, original, value);
                     job.delivery.accept(cached);
                 }, false, job.tone, job.source);
         if (busy && ticket == revision && !removed) pending = submitted;

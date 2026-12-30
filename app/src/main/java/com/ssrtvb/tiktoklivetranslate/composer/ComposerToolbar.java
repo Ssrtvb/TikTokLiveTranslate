@@ -32,6 +32,7 @@ import com.ssrtvb.tiktoklivetranslate.ui.LiveTheme;
 
 /** A compact composer surface with full-height touch targets and independent artwork. */
 public final class ComposerToolbar extends LinearLayout {
+    static final int COMPARISON_MIN_WIDTH_DP = 264;
     public final TextView translate;
     public final TextView undo;
     public final TextView language;
@@ -43,13 +44,13 @@ public final class ComposerToolbar extends LinearLayout {
     private final LineIcon backIcon;
     private final LineIcon progressIcon;
     private ValueAnimator progress;
-    private boolean busy, temporaryLanguage;
+    private boolean busy, temporaryLanguage, comparing;
     private LiveTheme theme;
 
     ComposerToolbar(Context context) {
         super(context);
         setOrientation(HORIZONTAL);
-        setGravity(Gravity.CENTER_VERTICAL);
+        setGravity(Gravity.CENTER);
         setBaselineAligned(false);
         setShowDividers(SHOW_DIVIDER_MIDDLE);
         setDividerPadding(dp(15));
@@ -76,7 +77,7 @@ public final class ComposerToolbar extends LinearLayout {
         undo.setVisibility(GONE);
         suggestion.setVisibility(GONE);
         backTranslate.setVisibility(GONE);
-        update(null, false);
+        update(null, false, false);
         // Animate only our controls. The native editor and its caret stay under TikTok's control.
         LayoutTransition changes = new LayoutTransition();
         changes.setAnimateParentHierarchy(false);
@@ -89,7 +90,7 @@ public final class ComposerToolbar extends LinearLayout {
         setLayoutTransition(changes);
     }
 
-    void update(EditText input, boolean busy) {
+    void update(EditText input, boolean busy, boolean comparing) {
         Context context = input == null ? getContext() : input.getContext();
         language.setVisibility(AiTranslationSettings.composerLanguageShortcutEnabled() || temporaryLanguage ? VISIBLE : GONE);
         if (!AiTranslationSettings.replySuggestionEnabled()) suggestion.setVisibility(GONE);
@@ -102,9 +103,10 @@ public final class ComposerToolbar extends LinearLayout {
             undo.setContentDescription(LiveTranslation.label(context, "恢复原文", "Original"));
         }
         LiveTheme current = LiveTheme.forInput(input, context);
-        boolean appearanceChanged = theme != current;
+        boolean appearanceChanged = theme != current || this.comparing != comparing;
         if (appearanceChanged) {
             theme = current;
+            this.comparing = comparing;
             boolean dark = theme.dark;
             int primary = theme.primary;
             int secondary = dark ? 0xffb8bbc3 : 0xff70747e;
@@ -112,7 +114,15 @@ public final class ComposerToolbar extends LinearLayout {
             int hairline = Math.max(1, dp(1) / 2);
             GradientDrawable fill = rounded(theme.background);
             fill.setStroke(hairline, theme.border);
-            setBackground(inset(fill));
+            // The comparison and the toolbar form one capsule, even without the language shortcut.
+            setMinimumWidth(comparing ? dp(COMPARISON_MIN_WIDTH_DP) : 0);
+            if (comparing) {
+                float radius = dp(16);
+                fill.setCornerRadii(new float[]{0, 0, 0, 0, radius, radius, radius, radius});
+                setBackground(new InsetDrawable(fill, 0, 0, 0, dp(6)));
+            } else {
+                setBackground(inset(fill));
+            }
             GradientDrawable divider = new GradientDrawable();
             divider.setSize(hairline, dp(14));
             divider.setColor(dark ? 0x38ffffff : 0x29000000);
@@ -128,11 +138,13 @@ public final class ComposerToolbar extends LinearLayout {
             }
             translate.setTextColor(new ColorStateList(new int[][]{
                     new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{secondary, primary}));
-            suggestion.setTextColor(dark ? 0xff79b8ff : 0xff1465c4);
+            int accent = dark ? 0xff79b8ff : 0xff1465c4;
+            suggestion.setTextColor(accent);
+            if (comparing) backTranslate.setTextColor(accent);
             translationIcon.color(primary);
             undoIcon.color(primary);
             languageIcon.color(primary);
-            backIcon.color(primary);
+            backIcon.color(comparing ? accent : primary);
             progressIcon.color(secondary);
             undo.setCompoundDrawablesRelative(undoIcon, null, null, null);
             language.setCompoundDrawablesRelative(languageIcon, null, null, null);

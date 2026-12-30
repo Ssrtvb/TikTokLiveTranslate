@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable;
 
 /** Small stroke icons drawn in code, sized on a 24-unit grid like TikTok's icons. */
 public final class Glyph extends Drawable {
-    public enum Kind { BACK, CHEVRON, CHEVRON_DOWN, SEARCH, INFO }
+    public enum Kind { BACK, CHEVRON, CHEVRON_DOWN, CHEVRON_UP, SEARCH, INFO }
 
     private final Kind kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -49,7 +49,9 @@ public final class Glyph extends Drawable {
                 break;
             case CHEVRON:
             case CHEVRON_DOWN:
+            case CHEVRON_UP:
                 if (kind == Kind.CHEVRON_DOWN) canvas.rotate(90f, 12f, 12f);
+                if (kind == Kind.CHEVRON_UP) canvas.rotate(-90f, 12f, 12f);
                 paint.setStrokeWidth(1.9f);
                 path.moveTo(9f, 5f);
                 path.lineTo(16f, 12f);
