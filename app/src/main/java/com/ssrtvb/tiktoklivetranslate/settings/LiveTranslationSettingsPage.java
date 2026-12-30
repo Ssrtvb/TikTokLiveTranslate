@@ -89,11 +89,13 @@ public final class LiveTranslationSettingsPage extends LinearLayout {
         LinearLayout services = ui.card(this);
         modelCount = navigation(services, t("翻译模型", "Translation models"), () -> modelPages.editModels(false));
         speechCount = navigation(services, t("语音识别模型", "Speech models"), () -> modelPages.editModels(true));
+        navigation(services, t("备用模型", "Fallback models"), () -> new FallbackModelsPage(this).show());
         navigation(services, t("高级设置", "Advanced settings"), optionsPages::editAdvanced);
 
         ui.header(this, t("其他", "Other"));
         LinearLayout other = ui.card(this);
         navigation(other, t("功能状态", "Feature status"), () -> showFeatureStatus(FeatureStatus.snapshot()));
+        navigation(other, t("用量统计", "Usage"), () -> new ApiUsagePage(this).show());
         navigation(other, t("备份与恢复", "Backup and restore"), maintenance::editBackup);
         navigation(other, t("关于", "About"), maintenance::editAbout).setText(BuildConfig.VERSION_NAME);
         refresh();

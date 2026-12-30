@@ -2,6 +2,8 @@ package com.ssrtvb.tiktoklivetranslate.caption;
 
 import com.ssrtvb.tiktoklivetranslate.settings.AiTranslationSettings;
 import com.ssrtvb.tiktoklivetranslate.translation.AiTranslationClient;
+import com.ssrtvb.tiktoklivetranslate.translation.ApiUsage;
+import com.ssrtvb.tiktoklivetranslate.translation.ServiceRequest;
 
 import org.json.JSONObject;
 
@@ -14,6 +16,8 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** OpenAI-compatible speech-to-text request. The selected caption model translates its result. */
 public final class LiveSpeechClient {
@@ -58,7 +62,18 @@ public final class LiveSpeechClient {
         }
     }
 
+    static String recognize(AiTranslationSettings.Profile speech, byte[] wav) throws IOException {
+        long duration = Math.max(0, wav.length - 44) * 1000L / (2 * LiveSpeechBuffer.RATE);
+        return new ServiceRequest(ApiUsage.Source.SPEECH, speech).execute(TIMEOUT_MILLIS, duration,
+                (model, budget, sending) -> transcribe(model, wav, budget, sending));
+    }
+
     public static String transcribe(AiTranslationSettings.Profile speech, byte[] wav, int timeoutMillis) throws IOException {
+        return transcribe(speech, wav, timeoutMillis, () -> { });
+    }
+
+    private static String transcribe(AiTranslationSettings.Profile speech, byte[] wav, int timeoutMillis,
+                                     Runnable sending) throws IOException {
         if (speech == null || wav == null || wav.length < 48 || timeoutMillis <= 0) throw new IOException("Speech API is not configured");
         StringBuilder base = new StringBuilder(speech.baseUrl);
         while (base.length() > 0 && base.charAt(base.length() - 1) == '/') base.setLength(base.length() - 1);
@@ -84,8 +99,11 @@ public final class LiveSpeechClient {
         if (!speech.userAgent.isEmpty()) connection.setRequestProperty("User-Agent", speech.userAgent);
         if (!speech.apiKey.isEmpty()) connection.setRequestProperty("Authorization", "Bearer " + speech.apiKey);
         connection.setFixedLengthStreamingMode(body.size());
+        AtomicBoolean timedOut = new AtomicBoolean();
+        ScheduledFuture<?> deadline = AiTranslationClient.disconnectAfter(connection, timeoutMillis, timedOut);
         Stage stage = Stage.CONNECT;
         try {
+            sending.run();
             try (OutputStream output = connection.getOutputStream()) {
                 stage = Stage.UPLOAD;
                 body.writeTo(output);
@@ -105,12 +123,17 @@ public final class LiveSpeechClient {
                     throw new InvalidResponse("Speech API returned invalid JSON");
                 }
                 if (result.length() > 4096) throw new InvalidResponse("Speech API response is too long");
+                if (timedOut.get()) throw new Timeout(stage);
                 return result;
             }
-        } catch (SocketTimeoutException timeout) {
-            // The original network error can contain the API address. Report only the phase.
-            throw new Timeout(stage);
-        } finally { connection.disconnect(); }
+        } catch (IOException error) {
+            // A deadline disconnect may surface as a closed socket rather than a read timeout.
+            if (timedOut.get() || error instanceof SocketTimeoutException) throw new Timeout(stage);
+            throw error;
+        } finally {
+            deadline.cancel(false);
+            connection.disconnect();
+        }
     }
 
     private static void write(ByteArrayOutputStream output, String value) throws IOException {

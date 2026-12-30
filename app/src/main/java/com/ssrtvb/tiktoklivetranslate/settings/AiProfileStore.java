@@ -62,6 +62,8 @@ final class AiProfileStore {
             } else {
                 editor.putString("selected_send", outgoing).putString("selected_caption", caption);
             }
+            String fallback = speech ? "fallback_speech" : "fallback_translation";
+            if (!next.containsKey(preferences.getString(fallback, ""))) editor.remove(fallback);
             AiProfileCredentials.write(editor, id, speech, replacement == null ? "" : replacement.apiKey);
             if (!editor.commit()) throw new IllegalStateException("Could not save AI settings");
         } catch (Exception error) {

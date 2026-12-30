@@ -120,7 +120,8 @@ public final class LiveAudioCaptions {
         AiTranslationSettings.Profile translation = bilingual ? AiTranslationSettings.activeCaption() : null;
         String target = AiTranslationSettings.receiveLanguage();
         AiTranslationSettings.RequestOptions options = AiTranslationSettings.requestOptions();
-        String identity = (speech == null ? "" : speech.fingerprint()) + (bilingual
+        String identity = (speech == null ? "" : speech.fingerprint()) + ":" + AiTranslationSettings.fallbackFingerprint(true)
+                + ":" + (bilingual ? AiTranslationSettings.fallbackFingerprint(false) : "") + (bilingual
                 ? ":" + (translation == null ? "missing" : translation.fingerprint()) + ":" + target + ":" + options.fingerprint()
                 : ":transcript");
         Session old;
@@ -641,7 +642,7 @@ public final class LiveAudioCaptions {
                         if (isPaused() || android.os.SystemClock.elapsedRealtime() < nextSpeechRequest) return "";
                         if (!hasTranscript) update(panel -> panel.setRecognizing(true));
                         long generation = playbackGeneration;
-                        String text = LiveSpeechClient.transcribe(speech, wav, LiveSpeechClient.TIMEOUT_MILLIS);
+                        String text = LiveSpeechClient.recognize(speech, wav);
                         if (!hasTranscript && text.isEmpty()) update(generation, panel -> panel.setRecognizing(false));
                         return text;
                     },

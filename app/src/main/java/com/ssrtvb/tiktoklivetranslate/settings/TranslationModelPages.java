@@ -59,6 +59,7 @@ final class TranslationModelPages {
                     if (AiTranslationSettings.translateCaptions() && selected(profile, AiTranslationSettings.activeCaption()))
                         uses.add(host.t("字幕翻译", "Captions"));
                 }
+                if (selected(profile, AiTranslationSettings.fallback(speech))) uses.add(host.t("备用", "Fallback"));
                 ui.modelRow(list, profile.name, uses.isEmpty() ? host.t("未使用", "Unused") : String.join(" · ", uses),
                         () -> profileMenu(profile, speech));
             }
@@ -109,7 +110,7 @@ final class TranslationModelPages {
         });
     }
 
-    private void chooseProfile(String title, List<AiTranslationSettings.Profile> available, String current,
+    void chooseProfile(String title, List<AiTranslationSettings.Profile> available, String current,
                                String defaultLabel, Consumer<String> select) {
         int start = defaultLabel == null ? 0 : 1;
         String[] ids = new String[available.size() + start];

@@ -226,6 +226,16 @@ public final class AiTranslationSettings {
         return model == null ? "" : model.fingerprint();
     }
 
+    static void setFallback(boolean speech, String id) {
+        synchronized (AiTranslationSettings.class) {
+            if (!id.isEmpty() && !(speech ? SPEECH_PROFILES : PROFILES).containsKey(id)) {
+                throw new IllegalArgumentException("Unknown fallback profile");
+            }
+            store().edit().putString(speech ? "fallback_speech" : "fallback_translation", id).apply();
+        }
+        changed();
+    }
+
     static synchronized String captionSelection() { return selectedCaption; }
     public static synchronized Profile activeCaption() {
         return selectedCaption.isEmpty() ? active() : PROFILES.get(selectedCaption);
