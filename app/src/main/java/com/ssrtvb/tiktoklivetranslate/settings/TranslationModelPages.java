@@ -37,10 +37,12 @@ final class TranslationModelPages {
 
     private final LiveTranslationSettingsPage host;
     private final ModSettingsActivity.TranslationUi ui;
+    private final FallbackModelRow fallback;
 
     TranslationModelPages(LiveTranslationSettingsPage host) {
         this.host = host;
         ui = host.ui;
+        fallback = new FallbackModelRow(host);
     }
 
     void editModels(boolean speech) {
@@ -72,17 +74,21 @@ final class TranslationModelPages {
         return active != null && active.id.equals(profile.id);
     }
 
-    String profileLabel(boolean outgoing) {
-        AiTranslationSettings.Profile profile = AiTranslationSettings.active(outgoing);
-        return profile == null ? host.t("未选择", "Not selected") : profile.name;
+    void addTranslationModels(DetailPage page, LinearLayout fields, boolean outgoing) {
+        String title = host.t("翻译模型", "Translation model");
+        page.option(fields, title, () -> chooseTranslationProfile(title, outgoing), () -> {
+            AiTranslationSettings.Profile profile = AiTranslationSettings.active(outgoing);
+            return profile == null ? host.t("未选择", "Not selected") : profile.name;
+        });
+        fallback.addTo(page, fields, false);
     }
 
-    void chooseProfile(boolean outgoing) {
+    private void chooseTranslationProfile(String title, boolean outgoing) {
         List<AiTranslationSettings.Profile> available = AiTranslationSettings.profiles();
         if (available.isEmpty()) { edit(null, false); return; }
         AiTranslationSettings.Profile current = AiTranslationSettings.active(outgoing);
-        chooseProfile(host.t("翻译模型", "Translation model"),
-                available, current == null ? "" : current.id, null, id -> AiTranslationSettings.select(id, outgoing));
+        chooseProfile(title, available, current == null ? "" : current.id, null, null,
+                id -> AiTranslationSettings.select(id, outgoing));
     }
 
     void addCaptionModels(DetailPage page) {
@@ -92,26 +98,30 @@ final class TranslationModelPages {
         TextView speechModel = host.navigation(models, speechTitle, () -> {
             AiTranslationSettings.Profile current = AiTranslationSettings.activeSpeech();
             if (current == null) edit(null, true);
-            else chooseProfile(speechTitle, AiTranslationSettings.speechProfiles(), current.id, null, AiTranslationSettings::selectSpeech);
+            else chooseProfile(speechTitle, AiTranslationSettings.speechProfiles(), current.id, null, null, AiTranslationSettings::selectSpeech);
         });
+        fallback.addTo(page, models, true);
         String follow = host.t("跟随评论翻译", "Use comment model");
         String title = host.t("字幕翻译模型", "Caption translation model");
         TextView translationModel = host.navigation(models, title, () -> {
             List<AiTranslationSettings.Profile> available = AiTranslationSettings.profiles();
             if (available.isEmpty()) edit(null, false);
-            else chooseProfile(title, available, AiTranslationSettings.captionSelection(), follow, AiTranslationSettings::selectCaption);
+            else chooseProfile(title, available, AiTranslationSettings.captionSelection(), follow, null, AiTranslationSettings::selectCaption);
         });
+        TextView translationFallback = fallback.addTo(page, models, false);
         page.updates.add(() -> {
             AiTranslationSettings.Profile speech = AiTranslationSettings.activeSpeech();
             speechModel.setText(speech == null ? host.t("未选择", "Not selected") : speech.name);
-            ((View) translationModel.getParent()).setVisibility(AiTranslationSettings.translateCaptions() ? View.VISIBLE : View.GONE);
+            int visibility = AiTranslationSettings.translateCaptions() ? View.VISIBLE : View.GONE;
+            ((View) translationModel.getParent()).setVisibility(visibility);
+            ((View) translationFallback.getParent()).setVisibility(visibility);
             AiTranslationSettings.Profile caption = AiTranslationSettings.activeCaption();
             translationModel.setText(caption == null || AiTranslationSettings.captionSelection().isEmpty() ? follow : caption.name);
         });
     }
 
     void chooseProfile(String title, List<AiTranslationSettings.Profile> available, String current,
-                               String defaultLabel, Consumer<String> select) {
+                       String defaultLabel, String description, Consumer<String> select) {
         int start = defaultLabel == null ? 0 : 1;
         String[] ids = new String[available.size() + start];
         String[] names = new String[ids.length];
@@ -123,7 +133,7 @@ final class TranslationModelPages {
             ids[i + start] = available.get(i).id;
             names[i + start] = available.get(i).name;
         }
-        host.choose(title, ids, names, current, id -> host.save(() -> select.accept(id)));
+        host.choose(title, description, ids, names, current, id -> host.save(() -> select.accept(id)));
     }
 
     private void profileMenu(AiTranslationSettings.Profile profile, boolean speech) {

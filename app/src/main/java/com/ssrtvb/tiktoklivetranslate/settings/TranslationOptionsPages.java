@@ -44,7 +44,7 @@ final class TranslationOptionsPages {
         LinearLayout fields = ui.card(page);
         page.option(fields, host.t("目标语言", "Target language"), () -> ui.chooseLanguage(outgoing, host::save),
                 () -> ui.languageLabel(outgoing ? AiTranslationSettings.sendLanguage() : AiTranslationSettings.receiveLanguage()));
-        page.option(fields, host.t("翻译模型", "Translation model"), () -> host.modelPages.chooseProfile(outgoing), () -> host.modelPages.profileLabel(outgoing));
+        host.modelPages.addTranslationModels(page, fields, outgoing);
         if (outgoing) {
             host.note(page, host.t("翻译后可以编辑或恢复原文，确认后再自行发送。",
                     "You can edit the translation or restore your draft before sending it yourself."));

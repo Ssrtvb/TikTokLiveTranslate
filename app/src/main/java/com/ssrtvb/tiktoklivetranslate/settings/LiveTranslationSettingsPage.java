@@ -89,7 +89,6 @@ public final class LiveTranslationSettingsPage extends LinearLayout {
         LinearLayout services = ui.card(this);
         modelCount = navigation(services, t("翻译模型", "Translation models"), () -> modelPages.editModels(false));
         speechCount = navigation(services, t("语音识别模型", "Speech models"), () -> modelPages.editModels(true));
-        navigation(services, t("备用模型", "Fallback models"), () -> new FallbackModelsPage(this).show());
         navigation(services, t("高级设置", "Advanced settings"), optionsPages::editAdvanced);
 
         ui.header(this, t("其他", "Other"));
@@ -172,9 +171,10 @@ public final class LiveTranslationSettingsPage extends LinearLayout {
             for (Runnable update : updates) update.run();
         }
 
-        void option(LinearLayout card, String title, Runnable open, java.util.function.Supplier<String> value) {
+        TextView option(LinearLayout card, String title, Runnable open, java.util.function.Supplier<String> value) {
             TextView label = owner.navigation(card, title, open);
             updates.add(() -> label.setText(value.get()));
+            return label;
         }
     }
 
@@ -194,8 +194,13 @@ public final class LiveTranslationSettingsPage extends LinearLayout {
     }
 
     void choose(String title, String[] values, String[] labels, String selected, Consumer<String> pick) {
+        choose(title, null, values, labels, selected, pick);
+    }
+
+    void choose(String title, String description, String[] values, String[] labels, String selected, Consumer<String> pick) {
         LinearLayout content = ui.sheetColumn();
         ui.heading(content, title);
+        if (description != null) note(content, description);
         LinearLayout list = ui.sheetColumn();
         for (int i = 0; i < values.length; i++) {
             String value = values[i];
