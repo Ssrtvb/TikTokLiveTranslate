@@ -212,8 +212,10 @@ final class TranslationModelPages {
         if (protocol != null) ((View) protocol.getParent()).setOnClickListener(Safe.click("settings", view ->
                 host.choose(host.t("接口协议", "Protocol"), PROTOCOLS, PROTOCOL_NAMES, draft.protocol, value -> {
                     sync.run();
-                    int before = index(PROTOCOLS, draft.protocol);
-                    if (before >= 0 && draft.url.equals(DEFAULT_URLS[before])) url.setText(DEFAULT_URLS[index(PROTOCOLS, value)]);
+                    if (isProviderDefaultUrl(draft.url)) {
+                        draft.url = defaultUrl(value);
+                        url.setText(draft.url);
+                    }
                     draft.protocol = value;
                     protocol.setText(protocolName(value));
                 })));
@@ -433,6 +435,16 @@ final class TranslationModelPages {
     private static String label(String[] values, String[] labels, String value) { int index = index(values, value); return index < 0 ? value : labels[index]; }
 
     private static boolean isOpenAi(String protocol) { return "openai".equals(protocol) || "openai_responses".equals(protocol); }
+    static String defaultUrl(String protocol) {
+        int value = index(PROTOCOLS, protocol);
+        return value < 0 ? "" : DEFAULT_URLS[value];
+    }
+
+    private static boolean isProviderDefaultUrl(String url) {
+        if (url == null || url.isEmpty()) return true;
+        for (String value : DEFAULT_URLS) if (value.equals(url)) return true;
+        return false;
+    }
     private static boolean jsonObject(String value) { try { new JSONObject(value.isEmpty() ? "{}" : value); return true; } catch (org.json.JSONException error) { return false; } }
 
     private static final class Draft {
@@ -446,7 +458,7 @@ final class TranslationModelPages {
             id = value == null ? UUID.randomUUID().toString() : value.id;
             name = value == null ? "" : value.name;
             protocol = value == null ? "openai" : value.protocol;
-            url = value == null ? DEFAULT_URLS[0] : value.baseUrl;
+            url = value == null ? defaultUrl(protocol) : value.baseUrl;
             model = value == null ? "" : value.model;
             ua = value == null ? "" : value.userAgent;
             effort = value == null ? "auto" : value.thinking;
