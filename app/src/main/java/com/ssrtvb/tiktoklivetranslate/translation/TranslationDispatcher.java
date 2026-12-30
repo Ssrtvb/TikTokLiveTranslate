@@ -218,7 +218,7 @@ public final class TranslationDispatcher implements AutoCloseable {
     }
 
     /** Invalidates queued work and subscribers while retaining running HTTP slots until completion. */
-    synchronized void clear() {
+    public synchronized void clear() {
         clearLocked();
     }
 

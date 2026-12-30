@@ -1,5 +1,7 @@
 package com.ssrtvb.tiktoklivetranslate.caption;
 
+import com.ssrtvb.tiktoklivetranslate.translation.ApiUsage;
+
 import com.ssrtvb.tiktoklivetranslate.translation.TranslationDispatcher;
 
 import java.util.ArrayDeque;
@@ -54,9 +56,9 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
     }
 
     interface Listener {
-        void recognized(long id, String source, String speaker);
+        void recognized(long id, String source, String speaker, ApiUsage.Delivery delivery);
         void recognitionFailed(Exception error);
-        void translated(long id, String target, Throwable error);
+        void translated(long id, String target, Throwable error, ApiUsage.Delivery delivery);
     }
 
     private final class Clip implements Runnable {
@@ -64,6 +66,7 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
         final String speaker;
         final Phrase phrase;
         final boolean continuation;
+        final long ticket = generation;
 
         Clip(byte[] wav, String speaker, Phrase phrase, boolean continuation) {
             this.wav = wav;
@@ -72,7 +75,7 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
             this.continuation = continuation;
         }
 
-        @Override public void run() { transcribe(wav, speaker, phrase, continuation); }
+        @Override public void run() { transcribe(wav, speaker, phrase, continuation, ticket); }
     }
 
     // enqueue holds the pipeline lock. Dropping either half closes its merge
@@ -100,6 +103,10 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
     private final Map<String, String> anonymousSpeakers = new HashMap<>();
     private long nextId;
     private volatile boolean closed;
+    private volatile boolean paused;
+    private volatile long generation;
+
+    private boolean active(long ticket) { return !closed && !paused && generation == ticket; }
 
     LiveCaptionPipeline(Recognizer recognizer, Translator translator, int concurrency,
                         long timeoutMillis, Listener listener) {
@@ -116,7 +123,7 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
     }
 
     @Override public synchronized void enqueue(byte[] wav, String speaker, String key, boolean shortPause) {
-        if (closed) return;
+        if (closed || paused) return;
         boolean eligible = shortPause && key != null;
         boolean continuation = eligible && collecting != null && collecting.resumed && collecting.key.equals(key);
         Phrase phrase;
@@ -136,7 +143,7 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
     }
 
     @Override public synchronized void resumed() {
-        if (collecting == null || collecting.resumed) return;
+        if (closed || paused || collecting == null || collecting.resumed) return;
         collecting.resumed = true;
         arm(collecting, CAPTURE_TIMEOUT_MS);
     }
@@ -146,6 +153,7 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
     }
 
     synchronized void streamEnded() {
+        if (paused) return;
         // A queued pair no longer occupies collecting. Seal those pairs too.
         for (Phrase phrase : new ArrayList<>(pending)) finish(phrase);
     }
@@ -162,24 +170,28 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
         }, delay, TimeUnit.MILLISECONDS);
     }
 
-    private void transcribe(byte[] wav, String speaker, Phrase phrase, boolean continuation) {
-        if (closed) return;
+    private void transcribe(byte[] wav, String speaker, Phrase phrase, boolean continuation, long ticket) {
+        if (!active(ticket)) return;
+        ApiUsage.Delivery delivery = ApiUsage.delivery(ApiUsage.Source.SPEECH);
         String source;
         try {
             source = recognizer.recognize(wav).trim();
         } catch (Exception error) {
             synchronized (this) {
-                if (closed) return;
+                if (!active(ticket)) return;
                 finish(phrase);
                 listener.recognitionFailed(error);
             }
             return;
         }
-        recognized(phrase, continuation, speaker, source);
+        synchronized (this) {
+            if (active(ticket)) recognized(phrase, continuation, speaker, source, delivery);
+        }
     }
 
-    private synchronized void recognized(Phrase phrase, boolean continuation, String speaker, String source) {
-        if (closed) return;
+    private synchronized void recognized(Phrase phrase, boolean continuation, String speaker, String source,
+                                         ApiUsage.Delivery delivery) {
+        if (closed || paused) return;
         if (displayed != null && displayed != phrase) finish(displayed);
         if (source.isEmpty()) {
             finish(phrase);
@@ -192,7 +204,7 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
             phrase.source = source;
             displayed = phrase;
         }
-        listener.recognized(phrase.id, phrase.source, speaker);
+        listener.recognized(phrase.id, phrase.source, speaker, delivery);
         if (continuation || phrase.deadline == null) finish(phrase);
     }
 
@@ -215,20 +227,24 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
         }
         if (displayed != phrase) return;
         displayed = null;
-        if (translations == null || closed) return;
+        if (translations == null || closed || paused) return;
         long id = phrase.id;
         String source = phrase.source;
         String contextSpeaker = anonymousSpeaker(phrase.key);
         List<ContextLine> context = Collections.unmodifiableList(new ArrayList<>(recent));
         recent.addLast(new ContextLine(contextSpeaker, source));
         while (recent.size() > 3) recent.removeFirst();
+        long ticket = generation;
+        ApiUsage.Delivery delivery = ApiUsage.delivery(ApiUsage.Source.CAPTION);
         try {
-            translations.submit(Long.toString(id), false, () -> !closed, timeoutMillis,
+            translations.submit(Long.toString(id), false, () -> active(ticket), timeoutMillis,
                     remaining -> translator.translate(source, contextSpeaker, context, remaining), (value, error) -> {
-                        if (!closed) listener.translated(id, value == null ? "" : value.trim(), error);
+                        synchronized (LiveCaptionPipeline.this) {
+                            if (active(ticket)) listener.translated(id, value == null ? "" : value.trim(), error, delivery);
+                        }
                     });
         } catch (RejectedExecutionException error) {
-            if (!closed) listener.translated(id, "", error);
+            if (active(ticket)) listener.translated(id, "", error, delivery);
         }
     }
 
@@ -244,6 +260,7 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
 
     @Override public synchronized void close() {
         closed = true;
+        paused = true;
         displayed = collecting = null;
         pending.clear();
         recent.clear();
@@ -251,5 +268,25 @@ public final class LiveCaptionPipeline implements LiveSpeechBuffer.Sink, AutoClo
         timer.shutdownNow();
         audio.shutdownNow();
         if (translations != null) translations.close();
+    }
+
+    synchronized void pause() {
+        if (closed) return;
+        paused = true;
+        generation++;
+        recent.clear();
+        collecting = null;
+        displayed = null;
+        for (Phrase phrase : pending) {
+            if (phrase.deadline != null) phrase.deadline.cancel(false);
+            phrase.deadline = null;
+        }
+        pending.clear();
+        audio.getQueue().clear();
+        if (translations != null) translations.clear();
+    }
+
+    synchronized void resume() {
+        if (!closed) paused = false;
     }
 }

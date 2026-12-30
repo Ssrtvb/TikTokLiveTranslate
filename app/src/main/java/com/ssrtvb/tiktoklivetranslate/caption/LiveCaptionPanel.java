@@ -41,6 +41,7 @@ public final class LiveCaptionPanel extends FrameLayout {
     private final SharedPreferences prefs;
     private final float density;
     private final TextView collapse, cc, emptyMessage, historyError;
+    private final TextView pause;
     private final ImageButton latest;
     private final LinearLayout header, empty;
     private final FrameLayout historyBody;
@@ -61,14 +62,30 @@ public final class LiveCaptionPanel extends FrameLayout {
     private boolean touching, error, connected;
     private final float[] meter = new float[3];
     private String title;
+    private final Runnable pauseToggle;
+    private final java.util.function.BooleanSupplier pausedState;
+    private boolean ccPending;
+    private final Runnable expandCc = this::expandFromCc;
+
+    private void expandFromCc() {
+        ccPending = false;
+        animateTo(mode == Mode.MINI && history.isEmpty() && !pausedState.getAsBoolean() ? Mode.LIVE : Mode.HISTORY);
+    }
+
+    public LiveCaptionPanel(ViewGroup root, String initialStatus) {
+        this(root, initialStatus, null, () -> false);
+    }
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
-    public LiveCaptionPanel(ViewGroup root, String initialStatus) {
+    public LiveCaptionPanel(ViewGroup root, String initialStatus, Runnable pauseToggle,
+            java.util.function.BooleanSupplier pausedState) {
         super(root.getContext());
         this.root = root;
         density = getResources().getDisplayMetrics().density;
         prefs = getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         title = initialStatus;
+        this.pauseToggle = pauseToggle;
+        this.pausedState = pausedState == null ? () -> false : pausedState;
         setClickable(false);
         setLayoutDirection(LAYOUT_DIRECTION_LTR);
         outside = new View(getContext());
@@ -83,7 +100,7 @@ public final class LiveCaptionPanel extends FrameLayout {
             private final Paint bars = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas canvas) {
                 super.onDraw(canvas);
-                if (error) return;
+                if (error || pausedState.getAsBoolean()) return;
                 bars.setColor(ACCENT);
                 bars.setStrokeWidth(dp(2));
                 bars.setStrokeCap(Paint.Cap.ROUND);
@@ -108,6 +125,13 @@ public final class LiveCaptionPanel extends FrameLayout {
         historyError.setEllipsize(TextUtils.TruncateAt.END);
         historyError.setVisibility(GONE);
         header.addView(historyError, new LinearLayout.LayoutParams(0, -2, 1f));
+        pause = label(20, SECONDARY);
+        pause.setGravity(Gravity.CENTER);
+        pause.setAlpha(CONTROL_ALPHA);
+        pause.setContentDescription("暂停字幕");
+        pause.setVisibility(pauseToggle == null ? GONE : VISIBLE);
+        if (pauseToggle != null) pause.setOnClickListener(view -> pauseToggle.run());
+        header.addView(pause, new LinearLayout.LayoutParams(dp(40), -1));
         collapse = label(22, SECONDARY);
         collapse.setText("−");
         collapse.setContentDescription("收起字幕");
@@ -185,7 +209,18 @@ public final class LiveCaptionPanel extends FrameLayout {
         latest.setContentDescription("回到最新");
         history = new LiveCaptionHistory(this, scroll, latest, () -> mode == Mode.HISTORY, options);
         geometry = new LiveCaptionLayout(root, this, live, prefs, history::scheduleFollow);
-        cc.setOnClickListener(v -> animateTo(mode == Mode.MINI && history.isEmpty() ? Mode.LIVE : Mode.HISTORY));
+        cc.setOnClickListener(v -> {
+            if (pauseToggle == null) {
+                expandCc.run();
+            } else if (ccPending) {
+                removeCallbacks(expandCc);
+                ccPending = false;
+                pauseToggle.run();
+            } else {
+                ccPending = true;
+                postDelayed(expandCc, android.view.ViewConfiguration.getDoubleTapTimeout());
+            }
+        });
         // Keep the entire tap target in the footer, clear of text and scroll gestures.
         historyBody.addView(latest, new LayoutParams(dp(64), body.bottomMargin, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         grip = new View(getContext()) {
@@ -211,9 +246,21 @@ public final class LiveCaptionPanel extends FrameLayout {
         root.addView(this, new LayoutParams(1, 1, Gravity.TOP | start));
         root.getViewTreeObserver().addOnGlobalLayoutListener(relayout);
         switchTo(prefs.getBoolean("folded", false) ? Mode.MINI : Mode.LIVE);
+        setPaused(this.pausedState.getAsBoolean());
+    }
+
+    public void setPaused(boolean value) {
+        if (pauseToggle == null) return;
+        pause.setText(value ? "▶" : "Ⅱ");
+        pause.setContentDescription(value ? "继续字幕" : "暂停字幕");
+        cc.setPadding(0, 0, value || error ? 0 : dp(14), 0);
+        cc.setText(value ? "CC Ⅱ" : (error ? "CC !" : "CC"));
+        cc.setContentDescription((value ? "继续字幕，" : "回看字幕，") + title);
     }
 
     public void detach() {
+        removeCallbacks(expandCc);
+        ccPending = false;
         if (surfaceAnimator != null) surfaceAnimator.cancel();
         history.detach();
         historyBody.animate().cancel();
@@ -281,7 +328,7 @@ public final class LiveCaptionPanel extends FrameLayout {
         title = message;
         error = failed;
         if (history.isEmpty()) {
-            boolean loading = !connected && !error;
+            boolean loading = !connected && !error && !pausedState.getAsBoolean();
             connectingDots.setVisibility(loading ? VISIBLE : GONE);
             waveform.setVisibility(loading ? GONE : VISIBLE);
             waveform.invalidate();
@@ -291,10 +338,10 @@ public final class LiveCaptionPanel extends FrameLayout {
         historyError.setVisibility(showWarning ? VISIBLE : GONE);
         if (showWarning) historyError.setText(message);
         handle.setAlpha(showWarning ? 0f : .42f);
-        cc.setPadding(0, 0, error ? 0 : dp(14), 0);
-        cc.setText(error ? "CC !" : "CC");
+        cc.setPadding(0, 0, error || pausedState.getAsBoolean() ? 0 : dp(14), 0);
+        cc.setText(pausedState.getAsBoolean() ? "CC Ⅱ" : (error ? "CC !" : "CC"));
         if (mode == Mode.IDLE && !touching) setAlpha(error ? 1f : .55f);
-        cc.setContentDescription((mode == Mode.MINI ? "恢复字幕，" : "回看字幕，") + title);
+        cc.setContentDescription((pausedState.getAsBoolean() ? "字幕已暂停，" : mode == Mode.MINI ? "恢复字幕，" : "回看字幕，") + title);
         if (mode == Mode.LIVE && shown == null) render(false);
     }
 
@@ -337,20 +384,20 @@ public final class LiveCaptionPanel extends FrameLayout {
         }
     }
 
-    public void finishTranslation(long id, String text) {
-        finishTranslation(id, text, "翻译暂时失败");
+    public boolean finishTranslation(long id, String text) {
+        return finishTranslation(id, text, "翻译暂时失败");
     }
 
-    void finishTranslation(long id, String text, String failure) {
+    boolean finishTranslation(long id, String text, String failure) {
         Entry entry = history.complete(id, text, failure);
-        if (entry == null) return;
+        if (entry == null) return false;
         boolean translatedOnly = CaptionOptions.TRANSLATED.equals(options.mode);
         boolean advance = translatedOnly && (shown == null || entry.id > shown.id);
         if (text.isEmpty() && entry == history.tail()) setStatus(failure, true);
         if (text.isEmpty() || !(advance || shown == entry)) {
             // A late result updates its history row without replaying the latest caption.
             history.changed(false);
-            return;
+            return true;
         }
         finishReveal();
         FeatureStatus.CAPTION.verified();
@@ -362,6 +409,7 @@ public final class LiveCaptionPanel extends FrameLayout {
             entry.revealedTarget = text;
             reveal(CaptionOptions.BOTH.equals(options.mode));
         }
+        return true;
     }
 
     private void reveal(boolean targetOnly) {
